@@ -13,8 +13,9 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
   - Decision: **Glide → D3D11**. Glide path already runs faster and smoother than the D3D7 path, the game uses a small API surface (48 functions, ~15 per frame), draws arrive as pre-transformed vertices through a handful of entry points we fully own, and the HUD/world distinction is visible via filter/texture state. D3D7 would mean wrapping DirectDraw + D3D7 (much larger surface, already covered poorly by the GOG wrapper).
 
 ## M1 — Base renderer (Glide → D3D11)
-- [ ] Implement used Glide 2.x subset (state, textures, vertex draws, LFB if used)
-- [ ] Native resolution, borderless fullscreen, correct w-buffer → reversed-Z float depth
+- [x] Implement used Glide 2.x subset (state, textures, vertex draws, LFB if used)
+  - All 48 functions u9.exe imports. LFB read/write emulated but not yet seen in use. Mouse mapping replicates stock nGlide (see RE_NOTES); swap paced to the requested Voodoo refresh like nGlide.
+- [x] Native resolution, borderless fullscreen, correct w-buffer → reversed-Z float depth
 - [ ] Vsync / fps cap / frame-time overlay (toggle key)
 - [ ] Parity check vs nGlide via screenshots at fixed locations
 

@@ -30,7 +30,17 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - Steady gameplay per frame: grDrawTriangle ~1750, grDrawPolygonVertexList ~660, grFogMode ~660 (set per polygon), grTexSource ~420, grTexFilterMode ~93, grTexCombineFunction ~64, grTexClampMode ~46, alpha blend/test ~32, grBufferClear 1, grTexDownloadMipMap ~0.4.
 - Not seen per frame in gameplay: grLfbLock/grLfbReadRegion (LFB only outside gameplay ?), grDrawLine/Point. grAADrawLine ~225/frame during the first seconds (menu/loading screen).
 - First window after start had a 1034 ms frame (load).
+- `grSstWinOpen(hwnd=0, GR_RESOLUTION_640x480, refresh 0, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2 color, 1 aux)`: Glide path renders at 640x480 regardless of `GameScreenWidth/Height`; hwnd 0 → active window.
+- `GrVertex` stride is 60 bytes (SDK with GLIDE_NUM_TMU = 2), detected at runtime by the D3D11 renderer.
 - User observation vs D3D path: Glide mode has better frame rate, almost no stutter, HUD drawn unfiltered (point sampled).
+
+## Stock nGlide behavior (glide2x_nglide.dll, image base 0x10000000)
+
+- Patches u9.exe IAT for PeekMessageA, ClientToScreen, ScreenToClient, GetWindowRect, GetClientRect, SetCursorPos, GetCursorPos (name table at file offset 0x146d80; wrappers 0x10003080, 0x10003030, 0x10002fe0, 0x10002d70, 0x10002b00, 0x100028d0, 0x10002630).
+- Effect: game window acts as a game-res screen at (0,0): ClientToScreen/ScreenToClient identity, Get*Rect = game size, cursor scaled by picture scale/offset, PeekMessageA rescales mouse lParams, WM_MOVE lParam=0, WM_SIZE lParam=game size. Also a WH_KEYBOARD hook (Alt+Enter) and timeBeginPeriod.
+- grBufferSwap blocks ~12.7 ms (paces swaps to the requested refresh, GR_REFRESH_60Hz → 16 ms periods). u9.exe's mouse look relies on it: with a non-blocking swap the game's own frame wait falls between reading WM_MOUSEMOVE and SetCursorPos (14 ms vs 0.24 ms, TraceInput 2026-11-08) and the camera jitters.
+- u9.exe reads the mouse only through WM_MOUSEMOVE (PeekMessageA) in gameplay, never GetCursorPos; one message + one SetCursorPos per frame.
+- With a partial remap (only Get/SetCursorPos, or real ClientToScreen), u9.exe's mouse look spins or judders.
 
 ## Options.ini (current)
 
@@ -44,3 +54,8 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 
 | Address | Name | Note |
 |---|---|---|
+| 0x498780 | mouse_event_process ? | Handles a mouse input event (x,y at event+4/+8); in mode 1 (mouse look) recenters the cursor via ClientToScreen + SetCursorPos every event. Called from 0x498720. |
+| 0x49e7d0 | window_activate ? | GetWindowRect/MoveWindow, GetCursorPos, ClipCursor(NULL), SetCursorPos(0x84f908, 0x84f90c), ShowCursor; PostQuitMessage. |
+| 0x5d87c0 | ofc_frame_wndproc ? | OFC framework frame window proc (creates MDICLIENT); WM_MOUSEMOVE sets the class cursor. |
+| 0x5dcd20 | ofc_child_mouse ? | Child window: forwards WM_MOUSEMOVE to parent as msg 0x7e8 with screen coords. |
+| 0x61da60 / 0x61dbe0 | cursor save / restore ? | Save GetCursorPos at +0x2a4/+0x2a8, later SetCursorPos back. |

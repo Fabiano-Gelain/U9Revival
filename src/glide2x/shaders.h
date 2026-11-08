@@ -1,0 +1,201 @@
+#pragma once
+
+namespace u9r::glide {
+
+// Compiled at runtime with D3DCompile. Draw constants mirror DrawConstants in renderer.h.
+inline constexpr char kShaderSource[] = R"hlsl(
+cbuffer Draw : register(b0) {
+  uint4 cc;     // color combine: function, factor, local, other
+  uint4 ac;     // alpha combine: function, factor, local, other
+  uint4 tc0;    // TMU0 combine: rgb function, rgb factor, alpha function, alpha factor
+  uint4 tc1;    // TMU1
+  uint4 flags;  // x: invert/enable bits, y: alpha test function, z: fog mode
+  float4 constant_color;
+  float4 fog_color;
+  float4 chroma_color;
+  float4 tex_scale;  // xy TMU0, zw TMU1: Glide s/t (0..256 on the long side) -> normalized uv
+  float4 misc;       // x: alpha reference
+};
+
+cbuffer Fog : register(b1) {
+  float4 fog_table[16];  // 64 entries, 0..1
+};
+
+Texture2D tex0 : register(t0);
+Texture2D tex1 : register(t1);
+SamplerState smp0 : register(s0);
+SamplerState smp1 : register(s1);
+SamplerState point_smp : register(s2);
+
+struct VSIn {
+  float4 pos : POSITION;
+  float4 color : COLOR;
+  float4 st : TEXCOORD0;
+  float oow : TEXCOORD1;
+};
+
+struct PSIn {
+  float4 pos : SV_Position;
+  noperspective float4 color : COLOR;
+  float4 st : TEXCOORD0;
+  noperspective float oow : TEXCOORD1;
+};
+
+PSIn vs_main(VSIn v) {
+  PSIn o;
+  o.pos = v.pos;
+  o.color = v.color;
+  o.st = v.st;
+  o.oow = v.oow;
+  return o;
+}
+
+static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64;
+
+// Glide combine function (shared by color, alpha and texture combiners).
+float4 combine(uint fn, float4 factor, float4 local, float4 other, float local_alpha) {
+  switch (fn) {
+    case 1: return local;
+    case 2: return local_alpha;
+    case 3: return factor * other;
+    case 4: return factor * other + local;
+    case 5: return factor * other + local_alpha;
+    case 6: return factor * (other - local);
+    case 7: return factor * (other - local) + local;
+    case 8: return factor * (other - local) + local_alpha;
+    case 9: return factor * -local + local;
+    case 16: return factor * -local + local_alpha;
+    default: return 0;
+  }
+}
+
+float4 tex_factor(uint f, float4 local, float4 other) {
+  switch (f) {
+    case 1: return local;
+    case 2: return other.a;
+    case 3: return local.a;
+    case 8: return 1;
+    case 9: return 1 - local;
+    case 10: return 1 - other.a;
+    case 11: return 1 - local.a;
+    case 12: return 1;  // ONE_MINUS_DETAIL_FACTOR with detail factor 0
+    case 13: return 1;  // ONE_MINUS_LOD_FRACTION, LOD fraction not emulated
+    default: return 0;
+  }
+}
+
+float4 tmu(uint4 tc, bool inv_rgb, bool inv_a, float4 local, float4 other) {
+  float3 rgb = combine(tc.x, tex_factor(tc.y, local, other), local, other, local.a).rgb;
+  float a = combine(tc.z, tex_factor(tc.w, local, other), local, other, local.a).a;
+  if (inv_rgb) rgb = 1 - rgb;
+  if (inv_a) a = 1 - a;
+  return saturate(float4(rgb, a));
+}
+
+float4 color_factor(uint f, float3 local, float local_a, float other_a, float4 tex) {
+  switch (f) {
+    case 1: return float4(local, local_a);
+    case 2: return other_a;
+    case 3: return local_a;
+    case 4: return tex.a;
+    case 5: return float4(tex.rgb, tex.a);
+    case 8: return 1;
+    case 9: return float4(1 - local, 1 - local_a);
+    case 10: return 1 - other_a;
+    case 11: return 1 - local_a;
+    case 12: return 1 - tex.a;
+    case 13: return float4(1 - tex.rgb, 1 - tex.a);
+    default: return 0;
+  }
+}
+
+bool cmp(uint fn, float a, float b) {
+  switch (fn) {
+    case 0: return false;
+    case 1: return a < b;
+    case 2: return a == b;
+    case 3: return a <= b;
+    case 4: return a > b;
+    case 5: return a != b;
+    case 6: return a >= b;
+    default: return true;
+  }
+}
+
+// Inverse of guFogTableIndexToW: w(i) = 2^(3 + i/4) / (8 - i%4).
+float fog_from_table(float oow) {
+  float w = 1.0 / max(oow, 1e-6);
+  float k = floor(log2(max(w, 1.0)));
+  float r = w / exp2(k);
+  float idx = clamp(4.0 * k + (8.0 - 8.0 / r), 0.0, 63.0);
+  uint i0 = (uint)idx;
+  uint i1 = min(i0 + 1, 63u);
+  float f0 = fog_table[i0 >> 2][i0 & 3];
+  float f1 = fog_table[i1 >> 2][i1 & 3];
+  return lerp(f0, f1, frac(idx));
+}
+
+float4 ps_main(PSIn i) : SV_Target {
+  float4 t1 = tex1.Sample(smp1, i.st.zw * tex_scale.zw);
+  float4 t0 = tex0.Sample(smp0, i.st.xy * tex_scale.xy);
+  float4 tmu1 = tmu(tc1, flags.x & INV_T1_RGB, flags.x & INV_T1_A, t1, 0);
+  float4 tex = tmu(tc0, flags.x & INV_T0_RGB, flags.x & INV_T0_A, t0, tmu1);
+
+  float alpha_local = ac.z == 1 ? constant_color.a : (ac.z == 2 ? i.pos.z : i.color.a);
+  float alpha_other = ac.w == 1 ? tex.a : (ac.w == 2 ? constant_color.a : i.color.a);
+  float3 color_local = cc.z == 1 ? constant_color.rgb : i.color.rgb;
+  float3 color_other = cc.w == 1 ? tex.rgb : (cc.w == 2 ? constant_color.rgb : i.color.rgb);
+
+  float3 rgb = combine(cc.x, color_factor(cc.y, color_local, alpha_local, alpha_other, tex),
+                       float4(color_local, alpha_local), float4(color_other, alpha_other), alpha_local).rgb;
+  float a = combine(ac.x, color_factor(ac.y == 1 ? 3 : ac.y, color_local, alpha_local, alpha_other, tex),
+                    alpha_local, alpha_other, alpha_local).a;
+  if (flags.x & INV_CC) rgb = 1 - rgb;
+  if (flags.x & INV_AC) a = 1 - a;
+  float4 c = saturate(float4(rgb, a));
+
+  if (!cmp(flags.y, round(c.a * 255.0), misc.x)) discard;
+
+  if (flags.x & CHROMA) {
+    // Key on the unfiltered texel when the color comes from the texture, so bilinear filtering
+    // does not leave key-colored fringes.
+    float3 key_src = c.rgb;
+    if (cc.w == 1) key_src = tex0.Sample(point_smp, i.st.xy * tex_scale.xy).rgb;
+    if (all(abs(key_src - chroma_color.rgb) < 0.5 / 255.0)) discard;
+  }
+
+  uint fog_mode = flags.z & 0xff;
+  if (fog_mode == 1) c.rgb = lerp(c.rgb, fog_color.rgb, i.color.a);
+  else if (fog_mode == 2) c.rgb = lerp(c.rgb, fog_color.rgb, fog_from_table(i.oow));
+  return c;
+}
+
+)hlsl";
+
+// Present and LFB-write passes: full-screen triangle sampling one texture.
+inline constexpr char kPresentSource[] = R"hlsl(
+cbuffer Present : register(b0) {
+  float4 present_params;  // x: 1/gamma
+};
+Texture2D scene : register(t0);
+SamplerState linear_smp : register(s0);
+
+float4 vs_present(uint id : SV_VertexID, out float2 uv : TEXCOORD0) : SV_Position {
+  uv = float2((id << 1) & 2, id & 2);
+  return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float4 ps_present(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float3 c = scene.Sample(linear_smp, uv).rgb;
+  return float4(pow(max(c, 0), present_params.x), 1);
+}
+
+// LFB writes: pixels whose alpha is 0 were not written by the game.
+float4 ps_lfb(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float4 c = scene.Sample(linear_smp, uv);
+  if (c.a < 0.5) discard;
+  return float4(c.rgb, 1);
+}
+)hlsl";
+
+}  // namespace u9r::glide

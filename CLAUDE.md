@@ -7,6 +7,15 @@ Modernization layer for Ultima IX: Ascension (Steam/GOG build). Ships as a drop-
 - **Token efficiency first.** Read only the lines you need (offset/limit, grep). Never dump whole decompilations, logs or binaries into context; write a script that extracts/summarizes and read its output. Don't re-read files you just edited. Don't restate plans the user already approved.
 - **Record findings once.** Every confirmed address, struct or behavior goes into `docs/RE_NOTES.md` (one line each). Check it before doing any reverse engineering.
 - **Guide the user step by step.** When the user must act (install a tool, run the game, test something, take a capture), give numbered, concrete steps with exact paths/commands and say what result to report back. One step list at a time.
+- **No trial-and-error on the user's time.** Every user test must verify a hypothesis already
+  backed by evidence (disassembly, decompilation, logs, measurements), never probe a guess.
+  - When a working reference exists (stock nGlide, the D3D path, original behavior), reverse
+    engineer how it does it *first* and replicate it completely, not partially.
+  - Measure before changing: add logging/diagnostics or analyze captures (e.g. frame-by-frame
+    video analysis) to confirm the root cause before writing a fix.
+  - Before asking the user to test, state the root cause, the evidence, and what result
+    confirms or refutes it. If the evidence is insufficient, gather more instead of shipping.
+  - After 2 failed attempts at the same problem, stop and re-investigate from scratch.
 - **Comments: only relevant ones.** Explain *why* (game quirk, RE finding with address, non-obvious API behavior). No comments that restate the code, no banners, no changelogs in code.
 - **English only** for all code, comments, docs, commit messages and identifiers. (Chat with the user is in Portuguese.)
 - **Never commit.** The user handles all git commits. Instead, tell the user when it's a good moment to commit (a roadmap checkbox done and the build passing, before a risky change, at milestone end), with a one-line suggested commit message in English.

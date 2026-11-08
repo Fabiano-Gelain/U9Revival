@@ -1,0 +1,166 @@
+#pragma once
+
+// Subset of the Glide 2.x SDK ABI (glide.h / sst1vid.h) that u9.exe uses. All enums are plain ints.
+
+#include <cstdint>
+
+namespace u9r::glide {
+
+using FxU32 = uint32_t;
+using FxBool = int;
+using GrColor_t = FxU32;
+
+struct GrTmuVertex {
+  float sow, tow, oow;
+};
+
+// The array stride (60 or 72 bytes, depending on the SDK's GLIDE_NUM_TMU) is detected at runtime;
+// only fields up to tmuvtx[1] are read.
+struct GrVertex {
+  float x, y, z;
+  float r, g, b;  // 0..255
+  float ooz;      // 65535/z
+  float a;        // 0..255
+  float oow;      // 1/w
+  GrTmuVertex tmuvtx[2];
+};
+
+struct GrTexInfo {
+  int smallLod;
+  int largeLod;
+  int aspectRatio;
+  int format;
+  void* data;
+};
+
+struct GrLfbInfo {
+  int size;
+  void* lfbPtr;
+  FxU32 strideInBytes;
+  int writeMode;
+  int origin;
+};
+
+struct GrTMUConfig {
+  int tmuRev;
+  int tmuRam;
+};
+
+struct GrVoodooConfig {
+  int fbRam;
+  int fbiRev;
+  int nTexelfx;
+  FxBool sliDetect;
+  GrTMUConfig tmuConfig[2];
+};
+
+struct GrHwConfiguration {
+  int num_sst;
+  struct {
+    int type;
+    GrVoodooConfig config;  // Only SSTs[0] is written; later entries depend on the SDK's union size.
+  } sst0;
+};
+
+// sst1vid.h
+enum { GR_COLORFORMAT_ARGB, GR_COLORFORMAT_ABGR, GR_COLORFORMAT_RGBA, GR_COLORFORMAT_BGRA };
+enum { GR_ORIGIN_UPPER_LEFT, GR_ORIGIN_LOWER_LEFT };
+enum { GR_SSTTYPE_VOODOO = 0, GR_SSTTYPE_Voodoo2 = 3 };
+
+enum { GR_CMP_NEVER, GR_CMP_LESS, GR_CMP_EQUAL, GR_CMP_LEQUAL, GR_CMP_GREATER, GR_CMP_NOTEQUAL, GR_CMP_GEQUAL, GR_CMP_ALWAYS };
+
+enum {
+  GR_COMBINE_FUNCTION_ZERO = 0,
+  GR_COMBINE_FUNCTION_LOCAL = 1,
+  GR_COMBINE_FUNCTION_LOCAL_ALPHA = 2,
+  GR_COMBINE_FUNCTION_SCALE_OTHER = 3,
+  GR_COMBINE_FUNCTION_SCALE_OTHER_ADD_LOCAL = 4,
+  GR_COMBINE_FUNCTION_SCALE_OTHER_ADD_LOCAL_ALPHA = 5,
+  GR_COMBINE_FUNCTION_SCALE_OTHER_MINUS_LOCAL = 6,
+  GR_COMBINE_FUNCTION_SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL = 7,
+  GR_COMBINE_FUNCTION_SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL_ALPHA = 8,
+  GR_COMBINE_FUNCTION_SCALE_MINUS_LOCAL_ADD_LOCAL = 9,
+  GR_COMBINE_FUNCTION_SCALE_MINUS_LOCAL_ADD_LOCAL_ALPHA = 0x10,
+};
+
+enum {
+  GR_COMBINE_FACTOR_ZERO = 0,
+  GR_COMBINE_FACTOR_LOCAL = 1,
+  GR_COMBINE_FACTOR_OTHER_ALPHA = 2,
+  GR_COMBINE_FACTOR_LOCAL_ALPHA = 3,
+  GR_COMBINE_FACTOR_TEXTURE_ALPHA = 4,  // DETAIL_FACTOR in the texture combiner
+  GR_COMBINE_FACTOR_TEXTURE_RGB = 5,    // LOD_FRACTION in the texture combiner
+  GR_COMBINE_FACTOR_ONE = 8,
+  GR_COMBINE_FACTOR_ONE_MINUS_LOCAL = 9,
+  GR_COMBINE_FACTOR_ONE_MINUS_OTHER_ALPHA = 0xa,
+  GR_COMBINE_FACTOR_ONE_MINUS_LOCAL_ALPHA = 0xb,
+  GR_COMBINE_FACTOR_ONE_MINUS_TEXTURE_ALPHA = 0xc,
+  GR_COMBINE_FACTOR_ONE_MINUS_LOD_FRACTION = 0xd,
+};
+
+enum { GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_LOCAL_DEPTH };
+enum { GR_COMBINE_OTHER_ITERATED, GR_COMBINE_OTHER_TEXTURE, GR_COMBINE_OTHER_CONSTANT };
+
+enum {
+  GR_TEXTURECOMBINE_ZERO,
+  GR_TEXTURECOMBINE_DECAL,
+  GR_TEXTURECOMBINE_OTHER,
+  GR_TEXTURECOMBINE_ADD,
+  GR_TEXTURECOMBINE_MULTIPLY,
+  GR_TEXTURECOMBINE_SUBTRACT,
+  GR_TEXTURECOMBINE_DETAIL,
+  GR_TEXTURECOMBINE_DETAIL_OTHER,
+  GR_TEXTURECOMBINE_TRILINEAR_ODD,
+  GR_TEXTURECOMBINE_TRILINEAR_EVEN,
+  GR_TEXTURECOMBINE_ONE,
+};
+
+enum {
+  GR_BLEND_ZERO = 0,
+  GR_BLEND_SRC_ALPHA = 1,
+  GR_BLEND_SRC_COLOR = 2,  // DST_COLOR when used as source factor
+  GR_BLEND_DST_ALPHA = 3,
+  GR_BLEND_ONE = 4,
+  GR_BLEND_ONE_MINUS_SRC_ALPHA = 5,
+  GR_BLEND_ONE_MINUS_SRC_COLOR = 6,  // ONE_MINUS_DST_COLOR as source factor
+  GR_BLEND_ONE_MINUS_DST_ALPHA = 7,
+  GR_BLEND_ALPHA_SATURATE = 0xf,  // PREFOG_COLOR as destination factor
+};
+
+enum { GR_DEPTHBUFFER_DISABLE, GR_DEPTHBUFFER_ZBUFFER, GR_DEPTHBUFFER_WBUFFER, GR_DEPTHBUFFER_ZBUFFER_COMPARE_TO_BIAS, GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS };
+
+enum { GR_FOG_DISABLE = 0, GR_FOG_WITH_ITERATED_ALPHA = 1, GR_FOG_WITH_TABLE = 2, GR_FOG_MODE_MASK = 0xff };
+
+enum {
+  GR_TEXFMT_RGB_332 = 0,
+  GR_TEXFMT_YIQ_422 = 1,
+  GR_TEXFMT_ALPHA_8 = 2,
+  GR_TEXFMT_INTENSITY_8 = 3,
+  GR_TEXFMT_ALPHA_INTENSITY_44 = 4,
+  GR_TEXFMT_P_8 = 5,
+  GR_TEXFMT_ARGB_8332 = 8,
+  GR_TEXFMT_AYIQ_8422 = 9,
+  GR_TEXFMT_RGB_565 = 0xa,
+  GR_TEXFMT_ARGB_1555 = 0xb,
+  GR_TEXFMT_ARGB_4444 = 0xc,
+  GR_TEXFMT_ALPHA_INTENSITY_88 = 0xd,
+  GR_TEXFMT_AP_88 = 0xe,
+};
+
+enum { GR_TEXTABLE_NCC0, GR_TEXTABLE_NCC1, GR_TEXTABLE_PALETTE };
+enum { GR_TEXTURECLAMP_WRAP, GR_TEXTURECLAMP_CLAMP };
+enum { GR_TEXTUREFILTER_POINT_SAMPLED, GR_TEXTUREFILTER_BILINEAR };
+enum { GR_MIPMAP_DISABLE, GR_MIPMAP_NEAREST, GR_MIPMAP_NEAREST_DITHER };
+
+enum { GR_LFB_READ_ONLY = 0, GR_LFB_WRITE_ONLY = 1 };
+enum { GR_BUFFER_FRONTBUFFER, GR_BUFFER_BACKBUFFER, GR_BUFFER_AUXBUFFER };
+enum {
+  GR_LFBWRITEMODE_565 = 0,
+  GR_LFBWRITEMODE_555 = 1,
+  GR_LFBWRITEMODE_1555 = 2,
+  GR_LFBWRITEMODE_888 = 4,
+  GR_LFBWRITEMODE_8888 = 5,
+  GR_LFBWRITEMODE_ANY = 0xff,
+};
+
+}  // namespace u9r::glide

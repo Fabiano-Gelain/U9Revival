@@ -12,12 +12,23 @@ Config load() {
 
   Config c;
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
+  c.trace_input = GetPrivateProfileIntW(L"Debug", L"TraceInput", c.trace_input, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
 
   wchar_t buf[MAX_PATH];
+  GetPrivateProfileStringW(L"Glide", L"Renderer", L"d3d11", buf, MAX_PATH, path);
+  c.use_d3d11 = _wcsicmp(buf, L"passthrough") != 0;
   GetPrivateProfileStringW(L"Glide", L"RealDll", c.real_glide.c_str(), buf, MAX_PATH, path);
   c.real_glide = buf;
+
+  c.borderless = GetPrivateProfileIntW(L"Display", L"Borderless", c.borderless, path) != 0;
+  c.vsync = GetPrivateProfileIntW(L"Display", L"VSync", c.vsync, path) != 0;
+
+  c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
+  GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);
+  c.mouse_scale = _wtof(buf);
+  if (c.mouse_scale <= 0.0) c.mouse_scale = 0.33;
   return c;
 }
 

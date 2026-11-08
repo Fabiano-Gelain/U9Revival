@@ -16,13 +16,19 @@ add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 add_library(u9r_core STATIC
   src/core/log.cpp
   src/core/config.cpp
+  src/core/iat.cpp
 )
 target_include_directories(u9r_core PUBLIC src)
 
 add_library(glide2x SHARED
   src/glide2x/dllmain.cpp
   src/glide2x/proxy.cpp
+  src/glide2x/glide_api.cpp
+  src/glide2x/renderer.cpp
+  src/glide2x/textures.cpp
+  src/glide2x/window_input.cpp
+  src/glide2x/input_trace.cpp
   src/glide2x/glide2x.def
 )
-target_link_libraries(glide2x PRIVATE u9r_core)
+target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)
 set_target_properties(glide2x PROPERTIES OUTPUT_NAME glide2x)

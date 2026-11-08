@@ -1,0 +1,173 @@
+#pragma once
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+#include "glide2x/glide_types.h"
+#include "glide2x/textures.h"
+
+namespace u9r::glide {
+
+struct TmuState {
+  uint32_t addr = 0;
+  int small_lod = 0, large_lod = 0, aspect = 3, format = 0;
+  bool sourced = false;
+  int min_filter = GR_TEXTUREFILTER_BILINEAR, mag_filter = GR_TEXTUREFILTER_BILINEAR;
+  int clamp_s = GR_TEXTURECLAMP_WRAP, clamp_t = GR_TEXTURECLAMP_WRAP;
+  int mipmap_mode = GR_MIPMAP_NEAREST;
+  int lod_blend = 0;
+  float lod_bias = 0.0f;
+  int rgb_func = GR_COMBINE_FUNCTION_LOCAL, rgb_factor = GR_COMBINE_FACTOR_ZERO;
+  int alpha_func = GR_COMBINE_FUNCTION_LOCAL, alpha_factor = GR_COMBINE_FACTOR_ZERO;
+  int rgb_invert = 0, alpha_invert = 0;
+};
+
+// Everything grGlideGetState/grGlideSetState must save. Plain data: compared with memcmp.
+struct GlideState {
+  int cc_func = GR_COMBINE_FUNCTION_SCALE_OTHER, cc_factor = GR_COMBINE_FACTOR_ONE;
+  int cc_local = GR_COMBINE_LOCAL_ITERATED, cc_other = GR_COMBINE_OTHER_ITERATED, cc_invert = 0;
+  int ac_func = GR_COMBINE_FUNCTION_SCALE_OTHER, ac_factor = GR_COMBINE_FACTOR_ONE;
+  int ac_local = GR_COMBINE_LOCAL_ITERATED, ac_other = GR_COMBINE_OTHER_ITERATED, ac_invert = 0;
+  GrColor_t constant_color = 0xffffffff, fog_color = 0, chroma_color = 0;
+  int chroma = 0;
+  int alpha_test_func = GR_CMP_ALWAYS, alpha_ref = 0;
+  int blend_rgb_src = GR_BLEND_ONE, blend_rgb_dst = GR_BLEND_ZERO;
+  int blend_a_src = GR_BLEND_ONE, blend_a_dst = GR_BLEND_ZERO;
+  int depth_mode = GR_DEPTHBUFFER_DISABLE, depth_func = GR_CMP_LESS, depth_mask = 0;
+  int fog_mode = GR_FOG_DISABLE;
+  TmuState tmu[kNumTmus];
+};
+
+// Glide 2.x on Direct3D 11. Single-threaded, like the Glide API itself.
+class Renderer {
+ public:
+  bool open(HWND hwnd, int resolution, int refresh, int color_format, int origin);
+  void close();
+
+  GlideState& state() { return st_; }
+  // Call after any change to state(); geometry queued with the old state is flushed first.
+  void state_changed() { dirty_ = true; }
+
+  void tex_source(int tmu, uint32_t addr, const GrTexInfo& info);
+  void tex_download(int tmu, uint32_t addr, const GrTexInfo& info);
+  void tex_download_table(int tmu, int type, const void* data, int start, int end);
+  void fog_table(const uint8_t* table);
+  void gamma(float g) { gamma_ = g > 0.0f ? g : 1.0f; }
+
+  void draw_triangle(const GrVertex* a, const GrVertex* b, const GrVertex* c);
+  void draw_polygon(int count, const GrVertex* list);
+  void draw_line(const GrVertex* a, const GrVertex* b);
+  void draw_point(const GrVertex* a);
+
+  void clear(GrColor_t color, uint8_t alpha, uint16_t depth);
+  void swap();
+
+  bool lfb_lock(int type, int buffer, int write_mode, int origin, GrLfbInfo* info);
+  void lfb_unlock(int type, int buffer);
+  bool lfb_read_region(int buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t stride, void* dst);
+
+  int width() const { return game_w_; }
+  int height() const { return game_h_; }
+
+ private:
+  struct Vertex {
+    float pos[4];
+    float color[4];
+    float st[4];
+    float oow;
+  };
+  struct DrawConstants {
+    uint32_t cc[4], ac[4], tc0[4], tc1[4], flags[4];
+    float constant_color[4], fog_color[4], chroma_color[4], tex_scale[4], misc[4];
+  };
+  struct Snapshot {
+    DrawConstants c;
+    uint32_t blend, depth, sampler[kNumTmus];
+    float lod_bias[kNumTmus];
+    ID3D11ShaderResourceView* srv[kNumTmus];
+  };
+
+  bool init_device();
+  bool create_targets(HWND hwnd);
+  void release_targets();
+  void bind_pipeline();
+  void snapshot();
+  void flush();
+  void push(const GrVertex& v);
+  void push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c);
+  const GrVertex& vertex_at(const GrVertex* list, int i);
+  void detect_vertex_stride(int count, const GrVertex* list);
+  void unpack_color(GrColor_t c, float out[4]) const;
+  ID3D11BlendState* blend_state(uint32_t key);
+  ID3D11DepthStencilState* depth_state(uint32_t key);
+  ID3D11SamplerState* sampler_state(uint32_t key, float lod_bias);
+  void pace_frame();
+  void read_back();
+  void draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader* ps, ID3D11SamplerState* smp);
+
+  template <class T>
+  using Com = Microsoft::WRL::ComPtr<T>;
+
+  Com<ID3D11Device> device_;
+  Com<ID3D11DeviceContext> ctx_;
+  Com<IDXGIFactory2> factory_;
+  Com<IDXGISwapChain1> swapchain_;
+  Com<ID3D11RenderTargetView> backbuffer_rtv_;
+  Com<ID3D11Texture2D> scene_;
+  Com<ID3D11RenderTargetView> scene_rtv_;
+  Com<ID3D11ShaderResourceView> scene_srv_;
+  Com<ID3D11Texture2D> depth_;
+  Com<ID3D11DepthStencilView> dsv_;
+  Com<ID3D11Texture2D> readback_;
+  Com<ID3D11Texture2D> lfb_tex_;
+  Com<ID3D11ShaderResourceView> lfb_srv_;
+
+  Com<ID3D11VertexShader> vs_, vs_present_;
+  Com<ID3D11PixelShader> ps_, ps_present_, ps_lfb_;
+  Com<ID3D11InputLayout> layout_;
+  Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_;
+  Com<ID3D11RasterizerState> raster_;
+  Com<ID3D11SamplerState> point_clamp_, linear_clamp_;
+  Com<ID3D11BlendState> opaque_;
+  Com<ID3D11DepthStencilState> no_depth_;
+  std::unordered_map<uint32_t, Com<ID3D11BlendState>> blend_cache_;
+  std::unordered_map<uint32_t, Com<ID3D11DepthStencilState>> depth_cache_;
+  std::unordered_map<uint64_t, Com<ID3D11SamplerState>> sampler_cache_;
+
+  TextureMemory texmem_;
+  GlideState st_;
+  Snapshot snap_{};
+  Snapshot uploaded_{};
+  bool dirty_ = true;
+  bool constants_valid_ = false;
+  bool pipeline_bound_ = false;
+  std::vector<Vertex> verts_;
+  UINT vb_offset_ = 0;
+
+  HWND hwnd_ = nullptr;
+  int game_w_ = 640, game_h_ = 480;
+  int color_format_ = GR_COLORFORMAT_ARGB;
+  int origin_ = GR_ORIGIN_UPPER_LEFT;
+  UINT scene_w_ = 0, scene_h_ = 0;
+  D3D11_VIEWPORT present_vp_{};
+  float gamma_ = 1.0f;
+  double frame_period_qpc_ = 0.0;  // Emulated Voodoo refresh period, in QPC ticks.
+  int64_t next_frame_qpc_ = 0;
+  int vertex_stride_ = 0;  // 0 = not detected yet
+
+  // LFB emulation at game resolution.
+  std::vector<uint16_t> lfb_read_;
+  std::vector<uint32_t> lfb_write_;
+  bool lfb_write_locked_ = false;
+  int lfb_write_mode_ = GR_LFBWRITEMODE_565;
+  int lfb_origin_ = GR_ORIGIN_UPPER_LEFT;
+};
+
+Renderer& renderer();
+
+}  // namespace u9r::glide

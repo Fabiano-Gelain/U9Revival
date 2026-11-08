@@ -9,9 +9,11 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/glide_api.h"
+#include "glide2x/input_trace.h"
 
-// Each export is a naked thunk: count the call, make sure the real DLL is loaded, then jump to the
-// real entry point with the caller's stack untouched. This needs no knowledge of the signatures.
+// Each export is a naked thunk: count the call, make sure the backend is resolved, then jump to the
+// real entry point (nGlide's or ours) with the caller's stack untouched. This needs no knowledge of the signatures.
 // Only the argument byte count matters: dllexport of an extern "C" __stdcall function exports the
 // decorated name (_grBufferSwap@4) that callers look up; .def files and /EXPORT strip the "@N".
 #define GLIDE_ARGS_0 void
@@ -37,6 +39,12 @@ extern "C" {
 
 void __cdecl u9r_ensure_resolved();
 
+// D3D11 mode: exports we do not implement (unused by u9.exe) succeed as no-ops returning 0.
+#define GLIDE_STUB(bytes)   static int __stdcall u9r_stub_##bytes(GLIDE_ARGS_##bytes) { return 0; }
+GLIDE_STUB(0) GLIDE_STUB(4) GLIDE_STUB(8) GLIDE_STUB(12) GLIDE_STUB(16) GLIDE_STUB(20) GLIDE_STUB(24)
+GLIDE_STUB(28) GLIDE_STUB(32) GLIDE_STUB(40) GLIDE_STUB(48) GLIDE_STUB(60) GLIDE_STUB(64)
+#undef GLIDE_STUB
+
 #define GLIDE_EXPORT(name, bytes)                                                \
   __declspec(dllexport, naked) void __stdcall name(GLIDE_ARGS_##bytes) {         \
     __asm {                                                                      \
@@ -59,11 +67,12 @@ struct Entry {
   const char* name;
   void** real;
   unsigned long* count;
+  void* stub;
   unsigned long last = 0;
 };
 
 Entry g_entries[] = {
-#define GLIDE_EXPORT(name, bytes) {"_" #name "@" #bytes, #name, &g_real_##name, &g_count_##name},
+#define GLIDE_EXPORT(name, bytes)   {"_" #name "@" #bytes, #name, &g_real_##name, &g_count_##name, reinterpret_cast<void*>(&u9r_stub_##bytes)},
 #include "glide2x/glide_exports.inc"
 #undef GLIDE_EXPORT
 };
@@ -98,8 +107,34 @@ void report(double window_s) {
   }
 }
 
+BOOL CALLBACK log_child(HWND w, LPARAM depth) {
+  char cls[64] = {};
+  GetClassNameA(w, cls, sizeof(cls));
+  RECT r{};
+  GetWindowRect(w, &r);
+  U9R_LOG("  %*schild %p class=%s rect=(%ld,%ld)-(%ld,%ld) style=%08lx visible=%d", int(depth) * 2, "", w, cls, r.left,
+          r.top, r.right, r.bottom, GetWindowLongA(w, GWL_STYLE), IsWindowVisible(w));
+  return TRUE;
+}
+
+// Diagnostic for mouse handling: which windows the game has once rendering runs.
+void log_windows() {
+  HWND fg = GetForegroundWindow();
+  for (HWND w : {GetActiveWindow(), fg}) {
+    char cls[64] = {};
+    GetClassNameA(w, cls, sizeof(cls));
+    RECT r{};
+    GetWindowRect(w, &r);
+    U9R_LOG("windows: %s %p class=%s rect=(%ld,%ld)-(%ld,%ld) style=%08lx", w == fg ? "foreground" : "active", w, cls,
+            r.left, r.top, r.right, r.bottom, GetWindowLongA(w, GWL_STYLE));
+    EnumChildWindows(w, log_child, 1);
+  }
+}
+
 void on_frame() {
   const Config& cfg = config();
+  static int frames = 0;
+  if (++frames == 120) log_windows();
   if (!cfg.trace_glide) return;
 
   LARGE_INTEGER now;
@@ -127,10 +162,24 @@ void on_frame() {
 
 void __stdcall buffer_swap_hook(int swap_interval) {
   on_frame();
+  input_trace_on_swap();
   g_real_buffer_swap(swap_interval);
 }
 
-void resolve() {
+void resolve_d3d11() {
+  int implemented = 0;
+  for (Entry& e : g_entries) {
+    *e.real = find_impl(e.name);
+    if (*e.real) {
+      ++implemented;
+    } else {
+      *e.real = e.stub;
+    }
+  }
+  U9R_LOG("glide: d3d11 renderer, %d/%d exports implemented", implemented, int(std::size(g_entries)));
+}
+
+void resolve_passthrough() {
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(g_self, path, MAX_PATH);
   if (wchar_t* slash = wcsrchr(path, L'\\')) slash[1] = L'\0';
@@ -151,11 +200,18 @@ void resolve() {
       ++missing;
     }
   }
-  g_real_buffer_swap = reinterpret_cast<BufferSwapFn>(g_real_grBufferSwap);
-  if (g_real_buffer_swap) g_real_grBufferSwap = reinterpret_cast<void*>(&buffer_swap_hook);
-
   U9R_LOG("glide: forwarding to %ls, %d/%d exports resolved", full.c_str(),
           int(std::size(g_entries)) - missing, int(std::size(g_entries)));
+}
+
+void resolve() {
+  if (config().use_d3d11) {
+    resolve_d3d11();
+  } else {
+    resolve_passthrough();
+  }
+  g_real_buffer_swap = reinterpret_cast<BufferSwapFn>(g_real_grBufferSwap);
+  if (g_real_buffer_swap) g_real_grBufferSwap = reinterpret_cast<void*>(&buffer_swap_hook);
 }
 
 } // namespace
