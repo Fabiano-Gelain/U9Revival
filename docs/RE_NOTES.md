@@ -71,12 +71,36 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - The journal book is 3D geometry (1/w 6.6e-5..8.1e-5), not on the HUD plane.
 - Texture cutouts (foliage, grates, in-world cursor marker) use alpha test GREATER 0 (`at=4/0`), mostly point sampled without mips.
 
+## Camera / widescreen (M3, 2026-11-08)
+
+- Camera object = `[[0x850228]+0xbc]`: +0x08/+0x0c focal x/y, +0xa4/+0xa8 half width/height, +0x15c hFOV deg (20..160, reset 60), +0x160 vFOV deg, +0x174/+0x178 focal/half (frustum slopes), +0x108 UI-scale flag with +0x10c = w/640, +0x110 = h/480 (set when viewport != 640x480).
+- Camera init (0x49d890) reads `GameScreenWidth/Height` (globals 0x990b30/0x990b7c, min 640x480, only reader) → `GlideRasterizer::Init(w,h,..)` (0x59f540) → `SetResolution` (vtable 0x74fd10 +0x1c = 0x59f620, maps w,h to a Glide enum incl. 856x480 = 10, unknown → 640x480 fallback at 0x59f7d3) → then `Camera::SetViewport`.
+- Focal = half_w / tan(hFOV/2) → Vert- on wider viewports; Hor+ = scale focal by (4/3·half_h)/half_w. Zoom keys and cutscenes go through SetFov/SetFov2; none fired in gameplay.
+- Options.ini `CameraZoom` (config object 0x98f630, value +0x48) is loaded by 0x4ff450 but never read elsewhere — dead option.
+- `Camera::Load` (0x5630b0, savegame) also recomputes focal from half_w and hFOV (stock Vert-), bypassing the setters.
+- UI/free cursor live in 640x480 design units (cursor at 0x83d3b8/0x83d3bc). UI→screen x = ui·[cam+0x10c] (`fmul` sites 0x42460e journal click → pick ray 0x423d90, 0x434e45 world pick ray, 0x49743c, 0x498fa1, 0x499237, 0x49939a, 0x499536, 0x4996ed cursor warps); screen→UI = x/[cam+0x10c] + 0.25 at 0x5c3bac (mouse messages). UI sprites scaled by 0x508ed0 (copies the factors).
+- Free cursor (mouse_event_process): left edge `x == 0` at 0x499085 → clamp `mov ebx,1` 0x4990cf; right edge `cmp eax,0x27e` 0x4990f0 → clamp `mov eax,0x27d` 0x49913b; edge hits turn the camera. Mouse-look mode recenters at (320,240).
+- Journal/book: frame render 0x561f40 captures the screen (rasterizer vtable +0xcc), squashes it to 640x480 when the UI-scale flag is set (0x563860) and adds it as a UI sprite (0x508d50) → drawn as 256px tiles on the UI plane with depth write off and alpha test off; then the 3D book; then UI overlays with depth write. Tiles cover 0..639/0..479 only (1 px edge uncovered, edge texel bluish, also at 640x480). The capture is the LFB read (grLfbLock/ReadRegion) made while building that frame.
+- Movies: 0x584a70 plays `.\movies\*.dat` via DirectShow; IVideoWindow owned by the game window at (0, 240−h/2, 640, h) after rasterizer vtable +0xd0; GOG `ddraw.dll`/`dshow.dll` wrappers present it (centered 4:3 in widescreen, verified 2026-11-08).
+- GlideRasterizer vtable 0x74fd10: +0x1c SetResolution, +0x60 DrawTriangle-ish 0x589f50 (clips in screen space using +0x44/+0x48), +0xcc screen capture.
+- Mouse look with a non-integer picture scale needs an exact rounding inverse: floor(real/scale) read the recenter warp back as center−1 → constant up/left drift.
+
 ## Functions
 
 | Address | Name | Note |
 |---|---|---|
 | 0x498780 | mouse_event_process ? | Handles a mouse input event (x,y at event+4/+8); in mode 1 (mouse look) recenters the cursor via ClientToScreen + SetCursorPos every event. Called from 0x498720. |
 | 0x49e7d0 | window_activate ? | GetWindowRect/MoveWindow, GetCursorPos, ClipCursor(NULL), SetCursorPos(0x84f908, 0x84f90c), ShowCursor; PostQuitMessage. |
+| 0x49d890 | camera_init ? | Reads GameScreenWidth/Height, creates the rasterizer, calls camera vtable[0] (0x55e780 → SetViewport). |
+| 0x55ea30 | Camera::SetViewport | thiscall(w, h, depth): half sizes, focal, vFOV, frustum, UI scale flag. |
+| 0x55ec20 | Camera::SetFov | thiscall(hfov deg); focal x = y. |
+| 0x55ecc0 | Camera::SetFov2 | thiscall(hfov, vfov); focal x from half_w, focal y from half_h. |
+| 0x55eea0 | Camera::UpdateFrustum | fastcall(cam): planes from focal/half sizes. |
+| 0x423d90 | journal_hit_test ? | (screen x, y, ...) pick ray against the 3D book → region id (0xe73/0xe83/0x1acc page/bookmark). |
+| 0x5630b0 | Camera::Load | fastcall(cam): savegame restore; recomputes focal (Vert-). |
+| 0x561f40 | frame_render ? | Renders a frame; journal mode captures the screen as a UI sprite. |
+| 0x59f540 | GlideRasterizer::Init | (w, h, depth); calls SetResolution via vtable. |
+| 0x59f620 | GlideRasterizer::SetResolution | thiscall(w, h, depth): enum mapping, grSstWinOpen, stores w,h at +0x44/+0x48. |
 | 0x5d87c0 | ofc_frame_wndproc ? | OFC framework frame window proc (creates MDICLIENT); WM_MOUSEMOVE sets the class cursor. |
 | 0x5dcd20 | ofc_child_mouse ? | Child window: forwards WM_MOUSEMOVE to parent as msg 0x7e8 with screen coords. |
 | 0x61da60 / 0x61dbe0 | cursor save / restore ? | Save GetCursorPos at +0x2a4/+0x2a8, later SetCursorPos back. |

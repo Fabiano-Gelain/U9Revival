@@ -90,7 +90,8 @@ class Renderer {
   struct Snapshot {
     DrawConstants c;
     uint32_t blend, depth, sampler[kNumTmus];
-    uint32_t ui;  // Drawn into the UI layer (see push_tri).
+    uint32_t ui;        // Drawn into the UI layer (see push_tri).
+    uint32_t backdrop;  // Journal backdrop tile, drawn from backdrop_ (see is_backdrop).
     float lod_bias[kNumTmus];
     ID3D11ShaderResourceView* srv[kNumTmus];
   };
@@ -105,6 +106,9 @@ class Renderer {
   void flush();
   void push(const GrVertex& v);
   void push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c);
+  // Journal backdrop tile: UI plane, no depth write, no alpha test (frame dumps 2026-11-08: only the
+  // journal's screen capture matches, not the HUD, menus, backpack or dialogue).
+  bool is_backdrop() const { return cur_ui_ && !st_.depth_mask && st_.alpha_test_func == GR_CMP_ALWAYS; }
   const GrVertex& vertex_at(const GrVertex* list, int i);
   void detect_vertex_stride(int count, const GrVertex* list);
   void unpack_color(GrColor_t c, float out[4]) const;
@@ -144,6 +148,10 @@ class Renderer {
   Com<ID3D11Texture2D> depth_;
   Com<ID3D11DepthStencilView> dsv_;
   Com<ID3D11Texture2D> readback_;
+  // final_ as of the last LFB read: u9.exe builds the journal backdrop from that read (0x561f40).
+  Com<ID3D11Texture2D> backdrop_;
+  Com<ID3D11ShaderResourceView> backdrop_srv_;
+  bool backdrop_valid_ = false;
 
   // TracePresent GPU timing: disjoint + timestamps at frame start, scene end, present-pass end.
   struct GpuFrame {
@@ -159,9 +167,9 @@ class Renderer {
   Com<ID3D11ShaderResourceView> lfb_srv_;
 
   Com<ID3D11VertexShader> vs_, vs_present_;
-  Com<ID3D11PixelShader> ps_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_;
+  Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_;
   Com<ID3D11InputLayout> layout_;
-  Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_;
+  Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_;
   Com<ID3D11RasterizerState> raster_;
   Com<ID3D11SamplerState> point_clamp_, linear_clamp_;
   Com<ID3D11BlendState> opaque_, premultiplied_, depth_only_;
@@ -199,6 +207,9 @@ class Renderer {
 
   HWND hwnd_ = nullptr;
   int game_w_ = 640, game_h_ = 480;
+  // UI plane x remap: u9.exe stretches its 640x480 UI by w/640 on a wide viewport; drawn at
+  // ui_cx_ + (x - ui_cx_) * ui_x_scale_ it is 4:3 and centered (see camera_patch.cpp).
+  float ui_x_scale_ = 1.0f, ui_cx_ = 320.0f;
   int color_format_ = GR_COLORFORMAT_ARGB;
   int origin_ = GR_ORIGIN_UPPER_LEFT;
   UINT scene_w_ = 0, scene_h_ = 0;  // Output size (game aspect at window height).

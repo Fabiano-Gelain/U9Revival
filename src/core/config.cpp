@@ -17,6 +17,7 @@ Config load() {
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
   c.trace_input = GetPrivateProfileIntW(L"Debug", L"TraceInput", c.trace_input, path) != 0;
   c.trace_present = GetPrivateProfileIntW(L"Debug", L"TracePresent", c.trace_present, path) != 0;
+  c.trace_camera = GetPrivateProfileIntW(L"Debug", L"TraceCamera", c.trace_camera, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
 
@@ -32,6 +33,7 @@ Config load() {
   c.msaa = GetPrivateProfileIntW(L"Graphics", L"MSAA", c.msaa, path);
   if (c.msaa != 1 && c.msaa != 2 && c.msaa != 4 && c.msaa != 8) c.msaa = 1;
   c.internal_scale = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"InternalScale", c.internal_scale, path), 1, 4);
+  c.widescreen = GetPrivateProfileIntW(L"Graphics", L"Widescreen", c.widescreen, path) != 0;
   c.separate_ui = GetPrivateProfileIntW(L"Graphics", L"SeparateUI", c.separate_ui, path) != 0;
   auto filter = [&](const wchar_t* key) {
     GetPrivateProfileStringW(L"Graphics", key, L"game", buf, MAX_PATH, path);

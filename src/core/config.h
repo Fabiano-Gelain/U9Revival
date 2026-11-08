@@ -19,6 +19,8 @@ struct Config {
   enum class Filter { Game, Nearest, Bilinear, Anisotropic };
   int msaa = 4;            // Samples per pixel for the 3D scene: 1, 2, 4 or 8.
   int internal_scale = 1;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
+  // Hor+ widescreen: the game's viewport width follows the display aspect at the 4:3 vertical FOV.
+  bool widescreen = true;
   bool separate_ui = true; // HUD/UI in its own non-antialiased layer at output resolution.
   Filter world_filter = Filter::Game;
   Filter ui_filter = Filter::Game;
@@ -36,6 +38,7 @@ struct Config {
   bool trace_glide = false;
   bool trace_input = false;
   bool trace_present = false;
+  bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   double trace_interval_s = 5.0;
 };
 

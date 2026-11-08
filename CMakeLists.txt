@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(U9Remaster LANGUAGES CXX)
+project(U9Remaster LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR "u9.exe is 32-bit: configure with -A Win32 (use the x86 preset).")
@@ -13,12 +13,32 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 add_compile_options(/W4 /permissive- /utf-8)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
+include(FetchContent)
+FetchContent_Declare(minhook
+  URL https://github.com/TsudaKageyu/minhook/archive/refs/tags/v1.3.3.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_GetProperties(minhook)
+if(NOT minhook_POPULATED)
+  FetchContent_Populate(minhook)
+endif()
+add_library(minhook STATIC
+  ${minhook_SOURCE_DIR}/src/buffer.c
+  ${minhook_SOURCE_DIR}/src/hook.c
+  ${minhook_SOURCE_DIR}/src/trampoline.c
+  ${minhook_SOURCE_DIR}/src/hde/hde32.c
+)
+set_target_properties(minhook PROPERTIES LINKER_LANGUAGE C)
+target_compile_options(minhook PRIVATE /W0)
+target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
+
 add_library(u9r_core STATIC
   src/core/log.cpp
   src/core/config.cpp
   src/core/iat.cpp
+  src/core/hook.cpp
 )
 target_include_directories(u9r_core PUBLIC src)
+target_link_libraries(u9r_core PUBLIC minhook)
 
 add_library(glide2x SHARED
   src/glide2x/dllmain.cpp
@@ -30,6 +50,7 @@ add_library(glide2x SHARED
   src/glide2x/input_trace.cpp
   src/glide2x/overlay.cpp
   src/glide2x/screenshot.cpp
+  src/glide2x/camera_patch.cpp
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)

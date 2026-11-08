@@ -26,6 +26,10 @@ Texture2D tex1 : register(t1);
 SamplerState smp0 : register(s0);
 SamplerState smp1 : register(s1);
 SamplerState point_smp : register(s2);
+Texture2D backdrop_tex : register(t2);
+cbuffer Backdrop : register(b2) {
+  float4 backdrop_params;  // xy: 1 / render target size
+};
 
 struct VSIn {
   float4 pos : POSITION;
@@ -141,6 +145,12 @@ float fog_from_table(float oow) {
   float f0 = fog_table[i0 >> 2][i0 & 3];
   float f1 = fog_table[i1 >> 2][i1 & 3];
   return lerp(f0, f1, frac(idx));
+}
+
+// Journal backdrop: the output-resolution copy of the frame taken when the game captured it,
+// sampled by screen position instead of the game's 640x480 capture texture.
+float4 ps_backdrop(PSIn i) : SV_Target {
+  return float4(backdrop_tex.Sample(point_smp, i.pos.xy * backdrop_params.xy).rgb, 1);
 }
 
 float4 ps_main(PSIn i) : SV_Target {

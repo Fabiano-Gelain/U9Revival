@@ -11,6 +11,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/camera_patch.h"
 #include "glide2x/shaders.h"
 #include "glide2x/window_input.h"
 
@@ -123,13 +124,15 @@ bool Renderer::init_device() {
   auto ps = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_main", "ps_5_0");
   const D3D_SHADER_MACRO per_sample[] = {{"PER_SAMPLE", "1"}, {nullptr, nullptr}};
   auto pss = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_main", "ps_5_0", per_sample);
+  auto psb = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_backdrop", "ps_5_0");
   auto vsp = compile(kPresentSource, sizeof(kPresentSource) - 1, "vs_present", "vs_5_0");
   auto psp = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_present", "ps_5_0");
   auto psl = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb", "ps_5_0");
   auto psd = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_downsample", "ps_5_0");
   auto psc = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_copy", "ps_5_0");
-  if (!vs || !ps || !pss || !vsp || !psp || !psl || !psd || !psc) return false;
+  if (!vs || !ps || !pss || !psb || !vsp || !psp || !psl || !psd || !psc) return false;
   device_->CreatePixelShader(pss->GetBufferPointer(), pss->GetBufferSize(), nullptr, &ps_sample_);
+  device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps_backdrop_);
   device_->CreatePixelShader(psd->GetBufferPointer(), psd->GetBufferSize(), nullptr, &ps_downsample_);
   device_->CreatePixelShader(psc->GetBufferPointer(), psc->GetBufferSize(), nullptr, &ps_copy_);
   device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vs_);
@@ -153,7 +156,8 @@ bool Renderer::init_device() {
   if (!make_buffer(kVbBytes, D3D11_BIND_VERTEX_BUFFER, vb_) ||
       !make_buffer(sizeof(DrawConstants), D3D11_BIND_CONSTANT_BUFFER, cb_draw_) ||
       !make_buffer(16 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
-      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_)) {
+      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_) ||
+      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_)) {
     U9R_LOG("d3d11: buffer creation failed");
     return false;
   }
@@ -247,6 +251,11 @@ bool Renderer::create_targets(HWND hwnd) {
     scene_w_ = win_w;
     scene_h_ = UINT(std::lround(double(win_w) * game_h_ / game_w_));
   }
+  // The widescreen width is rounded to whole game pixels; fill the window instead of leaving 1-2 px bars.
+  if (std::abs(double(scene_w_) / scene_h_ - double(win_w) / win_h) < 0.005 * win_w / win_h) {
+    scene_w_ = win_w;
+    scene_h_ = win_h;
+  }
   present_vp_ = {float((win_w - scene_w_) / 2), float((win_h - scene_h_) / 2), float(scene_w_), float(scene_h_), 0, 1};
   RECT view{LONG(present_vp_.TopLeftX), LONG(present_vp_.TopLeftY), LONG(present_vp_.TopLeftX + scene_w_),
             LONG(present_vp_.TopLeftY + scene_h_)};
@@ -299,6 +308,18 @@ bool Renderer::create_targets(HWND hwnd) {
   device_->CreateTexture2D(&td, nullptr, &final_);
   device_->CreateRenderTargetView(final_.Get(), nullptr, &final_rtv_);
   device_->CreateShaderResourceView(final_.Get(), nullptr, &final_srv_);
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  device_->CreateTexture2D(&td, nullptr, &backdrop_);
+  device_->CreateShaderResourceView(backdrop_.Get(), nullptr, &backdrop_srv_);
+  backdrop_valid_ = false;
+  {
+    const float params[4] = {1.0f / rt_w_, 1.0f / rt_h_, 0, 0};
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ctx_->Map(cb_backdrop_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+      std::memcpy(m.pData, params, sizeof(params));
+      ctx_->Unmap(cb_backdrop_.Get(), 0);
+    }
+  }
 
   td.BindFlags = 0;
   td.Usage = D3D11_USAGE_STAGING;
@@ -352,6 +373,8 @@ void Renderer::release_targets() {
   depth_.Reset();
   dsv_.Reset();
   readback_.Reset();
+  backdrop_.Reset();
+  backdrop_srv_.Reset();
   lfb_tex_.Reset();
   lfb_srv_.Reset();
   pipeline_bound_ = false;
@@ -366,6 +389,12 @@ bool Renderer::open(HWND hwnd, int resolution, int refresh, int color_format, in
   if (resolution >= 0 && resolution < int(std::size(kResolutions))) {
     game_w_ = kResolutions[resolution].w;
     game_h_ = kResolutions[resolution].h;
+    int w, h;
+    if (resolution == 10 && camera::custom_game_size(w, h)) {
+      game_w_ = w;
+      game_h_ = h;
+      U9R_LOG("glide: custom game size %dx%d", w, h);
+    }
   } else {
     U9R_LOG("glide: unsupported resolution %d, using 640x480", resolution);
     game_w_ = 640;
@@ -373,6 +402,9 @@ bool Renderer::open(HWND hwnd, int resolution, int refresh, int color_format, in
   }
   color_format_ = color_format;
   origin_ = origin;
+  // The game scales its UI by sx = w/640, sy = h/480 whenever the size isn't 640x480.
+  ui_cx_ = game_w_ * 0.5f;
+  ui_x_scale_ = config().widescreen && game_w_ * 3 > game_h_ * 4 ? (game_h_ * 640.0f) / (game_w_ * 480.0f) : 1.0f;
   // GrScreenRefresh_t: 60, 70, 72, 75, 80, 90, 100, 85, 120 Hz.
   constexpr int kRefreshHz[] = {60, 70, 72, 75, 80, 90, 100, 85, 120};
   int hz = refresh >= 0 && refresh < int(std::size(kRefreshHz)) ? kRefreshHz[refresh] : 60;
@@ -488,7 +520,11 @@ void Renderer::snapshot() {
   }
   // Only plain alpha blending composites exactly as premultiplied alpha; u9.exe uses nothing else
   // (frame dumps 2026-11-08), anything else stays in the scene.
-  s.ui = cfg.separate_ui && cur_ui_ && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
+  // UI-plane draws without depth write are backdrops that later 3D must cover: the journal/book
+  // view draws a screen capture this way, then the 3D book over it (frame dump 2026-11-08). They stay
+  // in the scene in draw order; the HUD proper always writes depth.
+  s.backdrop = is_backdrop() && backdrop_valid_;
+  s.ui = cfg.separate_ui && cur_ui_ && st_.depth_mask && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
          st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA;
 
   s.blend = uint32_t(st_.blend_rgb_src) | (st_.blend_rgb_dst << 8) | (st_.blend_a_src << 16) | (st_.blend_a_dst << 24);
@@ -597,7 +633,7 @@ void Renderer::flush() {
       snap_.ui ? blend_state((snap_.blend & 0xffff) | (GR_BLEND_ONE << 16) | (GR_BLEND_ONE_MINUS_SRC_ALPHA << 24)) : nullptr;
   if (snap_.ui) ui_used_ = true;
   const bool cutout = snap_.c.flags[1] != GR_CMP_ALWAYS || (snap_.c.flags[0] & 64);
-  ID3D11PixelShader* ps = msaa_ > 1 && cutout ? ps_sample_.Get() : ps_.Get();
+  ID3D11PixelShader* ps = snap_.backdrop ? ps_backdrop_.Get() : msaa_ > 1 && cutout ? ps_sample_.Get() : ps_.Get();
   if (ps != bound_ps_) {
     ctx_->PSSetShader(ps, nullptr, 0);
     bound_ps_ = ps;
@@ -606,6 +642,10 @@ void Renderer::flush() {
   for (int i = 0; i < kNumTmus; ++i) samplers[i] = sampler_state(snap_.sampler[i], snap_.lod_bias[i]);
   ctx_->PSSetSamplers(0, kNumTmus, samplers);
   ctx_->PSSetShaderResources(0, kNumTmus, snap_.srv);
+  if (snap_.backdrop) {
+    ctx_->PSSetShaderResources(2, 1, backdrop_srv_.GetAddressOf());
+    ctx_->PSSetConstantBuffers(2, 1, cb_backdrop_.GetAddressOf());
+  }
 
   size_t done = 0;
   while (done < verts_.size()) {
@@ -754,6 +794,28 @@ void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c)
     dirty_ = true;
   }
   if (dirty_) snapshot();
+  // The journal backdrop is a capture of the whole (wide) screen, which u9.exe squashes to 640x480
+  // (0x563860) and stretches back by sx: keep its full width. Its tiles stop at 639/479 design
+  // pixels; reaching the screen edge closes the 1 px gap now that it is drawn from backdrop_.
+  if (ui && is_backdrop()) {
+    for (const GrVertex* v : {&a, &b, &c}) {
+      GrVertex t = *v;
+      if (snap_.backdrop) {
+        if (t.x >= game_w_ - 2.0f) t.x = float(game_w_);
+        if (t.y >= game_h_ - 2.0f) t.y = float(game_h_);
+      }
+      push(t);
+    }
+    return;
+  }
+  if (ui && ui_x_scale_ != 1.0f) {
+    for (const GrVertex* v : {&a, &b, &c}) {
+      GrVertex t = *v;
+      t.x = ui_cx_ + (t.x - ui_cx_) * ui_x_scale_;
+      push(t);
+    }
+    return;
+  }
   push(a);
   push(b);
   push(c);
@@ -1052,6 +1114,7 @@ void Renderer::dump_poll() {
   }
   bool key = key_down_in_game(config().frame_dump_key);
   if (key && !dump_key_down_) {
+    camera::dump_state();
     dump_active_ = true;
     dump_batch_ = 0;
     dump_reset_bounds();
@@ -1065,6 +1128,8 @@ void Renderer::read_back() {
   if (dump_active_) dump_note("lfb read");
   compose();
   ctx_->CopyResource(readback_.Get(), final_.Get());
+  ctx_->CopyResource(backdrop_.Get(), final_.Get());
+  backdrop_valid_ = true;
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
   for (int y = 0; y < game_h_; ++y) {

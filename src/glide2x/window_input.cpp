@@ -102,8 +102,6 @@ BOOL WINAPI hook_ClipCursor(const RECT* rc) {
 // the game window becomes a game_w x game_h "screen" at the origin. ClientToScreen
 // is identity, Get{Client,Window}Rect report the game size, the cursor is scaled between the
 // picture rectangle and game coordinates, and PeekMessageA rewrites mouse/WM_MOVE/WM_SIZE params.
-double scale_x() { return double(g.view.right - g.view.left) / g.game_w; }
-double scale_y() { return double(g.view.bottom - g.view.top) / g.game_h; }
 
 using ClientToScreenFn = BOOL(WINAPI*)(HWND, LPPOINT);
 using GetWindowRectFn = BOOL(WINAPI*)(HWND, LPRECT);
@@ -111,8 +109,19 @@ using PeekMessageAFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
 GetWindowRectFn g_get_window_rect = ::GetWindowRect;
 PeekMessageAFn g_peek_message = ::PeekMessageA;
 
+// Game <-> real pixels in integer math. real = round(game * view / game_size) (SetCursorPos) and
+// game = floor((real + 0.5) * game_size / view) are exact inverses for any view >= game size, so the
+// mouse-look recenter warp reads back as zero motion. With a non-integer scale (e.g. 854 -> 2560)
+// a plain floor(real / scale) returned center - 1 and the camera drifted up/left every frame.
+LONG game_to_real(LONG v, LONG view, LONG game) { return LONG((2LL * v * view + game) / (2LL * game)); }
+LONG real_to_game(LONG v, LONG view, LONG game) {
+  long long n = (2LL * v + 1) * game, d = 2LL * view;
+  return LONG(n >= 0 ? n / d : -((-n + d - 1) / d));
+}
+
 POINT real_client_to_game(LONG x, LONG y) {
-  return {LONG(std::floor((x - g.view.left) / scale_x())), LONG(std::floor((y - g.view.top) / scale_y()))};
+  return {real_to_game(x - g.view.left, g.view.right - g.view.left, g.game_w),
+          real_to_game(y - g.view.top, g.view.bottom - g.view.top, g.game_h)};
 }
 
 BOOL WINAPI ng_GetCursorPos(LPPOINT p) {
@@ -126,8 +135,8 @@ BOOL WINAPI ng_GetCursorPos(LPPOINT p) {
 BOOL WINAPI ng_SetCursorPos(int x, int y) {
   if (!g.hwnd) return g_set_cursor_pos(x, y);
   POINT o = client_origin();
-  return g_set_cursor_pos(o.x + g.view.left + LONG(std::lround(x * scale_x())),
-                          o.y + g.view.top + LONG(std::lround(y * scale_y())));
+  return g_set_cursor_pos(o.x + g.view.left + game_to_real(x, g.view.right - g.view.left, g.game_w),
+                          o.y + g.view.top + game_to_real(y, g.view.bottom - g.view.top, g.game_h));
 }
 
 BOOL WINAPI ng_ClientToScreen(HWND hwnd, LPPOINT p) {

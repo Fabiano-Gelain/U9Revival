@@ -32,10 +32,17 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
   - `[Graphics]` section; F10 frame dump (`[Debug] FrameDumpKey`) logs every batch of one frame.
 
 ## M3 — Widescreen
-- [ ] Locate projection/FOV setup (start from `CameraZoom` xrefs) and patch for Hor+
-- [ ] Classify UI draws; keep 4:3 UI centered or edge-anchored, no stretching
-- [ ] Fix culling/frustum for wider view
-- [ ] Movies and menus letterboxed correctly
+- [x] Locate projection/FOV setup (start from `CameraZoom` xrefs) and patch for Hor+
+  - `[Graphics] Widescreen`: viewport width = 480 x display aspect (854 on 16:9), focal from the 4:3 width (vFOV 46.8° as at 640x480). `CameraZoom` in Options.ini is unused by the camera.
+- [x] Classify UI draws; keep 4:3 UI centered or edge-anchored, no stretching
+  - UI plane drawn centered 4:3 by the renderer; the game's UI<->screen cursor conversions patched to the same mapping (picking, warps, journal clicks, mouse messages); free-cursor edges moved to the real screen edges. Journal backdrop (screen capture) kept full width.
+  - Known limitation: UI dragged outside the 4:3 area is clipped (the rasterizer clips in game screen space, 0x589f50), as on a 4:3 screen.
+  - Journal backdrop drawn from an output-resolution copy of the frame taken at the game's LFB capture (was a 640x480 squashed capture with a 1 px gap/bluish edge).
+  - Fixed on the way: journal/book never visible with `SeparateUI` (its backdrop is a no-depth-write UI draw that must stay under the 3D book).
+- [x] Fix culling/frustum for wider view
+  - Free: frustum planes (0x55eea0) are rebuilt from the patched focal; no edge pop-in in testing.
+- [x] Movies and menus letterboxed correctly
+  - Movies play through DirectShow in a child window (0x584a70, GOG `dshow.dll` wrapper) and come out centered 4:3 with bars; main menu is a 3D scene and widens like gameplay.
 
 ## M4 — Stutter and high framerate
 - [ ] Measure: frame-time capture + disk IO timing per frame
@@ -47,6 +54,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 ## M5 — Draw distance and lighting
 - [ ] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
+- [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Optional texture replacement by hash (dump + load)
 
 ## M6 — XInput controller
@@ -60,4 +68,5 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 
 ## M8 — Physics and interactivity (advanced)
 - [ ] Map object system and movement/collision code
+- [ ] Evaluate: live world behind the open journal instead of the frozen capture (journal mode stops world rendering in 0x561f40)
 - [ ] Targeted improvements (object pickup/drop, collision bugs, falling-through-world)
