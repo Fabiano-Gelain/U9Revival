@@ -48,12 +48,13 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] Measure: frame-time capture + disk IO timing per frame (`[Debug] TraceFrames`, `tools/frames.py`)
 - [x] Replace `timeGetTime` timing with high-resolution timer where it drives frame logic (GameTick 0x49cef0 replaced: QPC dt with carried remainder, no GetTickCount spin; `[Timing] PreciseTimestep`)
 - [x] Find frame-rate-dependent logic (animation, physics, `SpeedFactor`) and decouple or fix timestep — dt-driven systems are rate independent; object simulation (0x57def0) steps once per GetTickCount edge (≤64 Hz), so the engine stays at 60 fps; high framerate moved to M7 (frame interpolation)
-- [ ] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*`
+- [x] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*` — texture uploads in native 16-bit DXGI formats (3.13 → 0.33 ms/MB); the periodic 28 ms hitches are the journal opening (screen capture + save list), not world streaming; cold archive reads (~5 ms) fit the frame budget; prefetch dropped (archives are exclusive, mapping crashed the game)
 - [x] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it — texture cache thrashing (4 MB/TMU → 16 slots per size class); fixed by reporting 16 MB/TMU (`[Glide] TextureMemoryMB`)
 
 ## M5 — Draw distance and lighting
 - [ ] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
+- [ ] Journal open hitch (~28 ms): our synchronous grLfbReadRegion GPU readback is ~7 ms of it; consider a cheaper readback
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Optional texture replacement by hash (dump + load)
 

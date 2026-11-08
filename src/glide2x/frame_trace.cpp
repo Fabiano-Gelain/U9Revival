@@ -86,7 +86,7 @@ uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_so
 // millisecond and records EIP plus the EBP-chain return addresses (u9.exe keeps frame pointers).
 // Output: <game>\u9r_samples.csv, one row per sample, mapped to functions offline.
 constexpr double kSampleAfterMs = 4.0;
-constexpr int kStackDepth = 24;
+constexpr int kStackDepth = 32;
 std::atomic<int64_t> g_logic_start{0};
 std::atomic<unsigned> g_logic_frame{0};
 std::atomic<bool> g_sampler_run{false};
@@ -112,8 +112,8 @@ int walk_stack(const CONTEXT& ctx, uint32_t* out, int max) {
     while (n < max && ebp >= ctx.Esp && ebp < ctx.Esp + (1u << 20) && (ebp & 3) == 0) {
       const uint32_t* frame = reinterpret_cast<const uint32_t*>(uintptr_t(ebp));
       uint32_t ret = frame[1], next = frame[0];
-      if (ret < 0x401000 || ret >= 0x740000) break;  // Left u9.exe code (or not a frame).
-      out[n++] = ret;
+      if (ret < 0x10000) break;  // Not a frame.
+      out[n++] = ret;  // System DLLs keep frame pointers on x86, so the chain continues through them.
       if (next <= ebp) break;
       ebp = next;
     }
