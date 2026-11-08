@@ -47,7 +47,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 ## M4 — Stutter and high framerate
 - [x] Measure: frame-time capture + disk IO timing per frame (`[Debug] TraceFrames`, `tools/frames.py`)
 - [x] Replace `timeGetTime` timing with high-resolution timer where it drives frame logic (GameTick 0x49cef0 replaced: QPC dt with carried remainder, no GetTickCount spin; `[Timing] PreciseTimestep`)
-- [ ] Find frame-rate-dependent logic (animation, physics, `SpeedFactor`) and decouple or fix timestep
+- [x] Find frame-rate-dependent logic (animation, physics, `SpeedFactor`) and decouple or fix timestep — dt-driven systems are rate independent; object simulation (0x57def0) steps once per GetTickCount edge (≤64 Hz), so the engine stays at 60 fps; high framerate moved to M7 (frame interpolation)
 - [ ] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*`
 - [x] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it — texture cache thrashing (4 MB/TMU → 16 slots per size class); fixed by reporting 16 MB/TMU (`[Glide] TextureMemoryMB`)
 
@@ -59,12 +59,14 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 
 ## M6 — XInput controller
 - [ ] Hook input path (DirectInput / window messages)
+- [ ] Mouse look smoothness: the game reads one WM_MOUSEMOVE per frame in 640x480 units (≈4 physical px per step at 2560 wide), so slow turns step; measure, then feed sub-unit raw input (see `VirtualCursor`). Same feel as stock nGlide.
 - [ ] Movement, camera (right stick = mouse look), actions, menus; configurable bindings
 - [ ] Controller glyphs/prompts not required for v1
 
 ## M7 — World-space rendering (advanced)
 - [ ] Capture geometry before the engine's software transform
 - [ ] Real shadow maps and per-pixel lighting
+- [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4)
 
 ## M8 — Physics and interactivity (advanced)
 - [ ] Map object system and movement/collision code

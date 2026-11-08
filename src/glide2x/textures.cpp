@@ -115,7 +115,33 @@ uint32_t tex_mem_required(int small_lod, int large_lod, int aspect, int format) 
   return (texels * bytes_per_texel(format) + 7) & ~7u;
 }
 
-void TextureMemory::init(ID3D11Device* device) { device_ = device; }
+namespace {
+
+// Glide's 16-bit formats have the same bit layout as these DXGI formats (red in the high bits), so
+// they upload without conversion: decoding to RGBA8 was the fixed ~1 ms/MB of every download and
+// doubled the allocation size (texbench, M4).
+constexpr DXGI_FORMAT kNative16[3] = {DXGI_FORMAT_B5G6R5_UNORM, DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_B4G4R4A4_UNORM};
+
+int native16_index(int format) {
+  switch (format) {
+    case GR_TEXFMT_RGB_565: return 0;
+    case GR_TEXFMT_ARGB_1555: return 1;
+    case GR_TEXFMT_ARGB_4444: return 2;
+    default: return -1;
+  }
+}
+
+}  // namespace
+
+void TextureMemory::init(ID3D11Device* device) {
+  device_ = device;
+  const UINT need = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE | D3D11_FORMAT_SUPPORT_MIP;
+  for (int i = 0; i < 3; ++i) {
+    UINT support = 0;
+    native16_[i] = device && SUCCEEDED(device->CheckFormatSupport(kNative16[i], &support)) && (support & need) == need;
+  }
+  U9R_LOG("d3d11: native 16-bit textures 565=%d 1555=%d 4444=%d", native16_[0], native16_[1], native16_[2]);
+}
 
 void TextureMemory::reset() {
   for (Tmu& t : tmus_) t.textures.clear();
@@ -182,23 +208,31 @@ Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TextureMemory::create(const Tmu
   int levels = std::clamp(info.smallLod - info.largeLod + 1, 1, 9);
   Dim top = lod_dim(info.largeLod, info.aspectRatio);
   int bpp = bytes_per_texel(info.format);
+  const int native = native16_index(info.format);
+  const bool direct = native >= 0 && native16_[native];
 
   std::vector<uint32_t> pixels;
   std::vector<D3D11_SUBRESOURCE_DATA> init(levels);
-  size_t total = 0;
-  for (int l = 0; l < levels; ++l) {
-    Dim d = lod_dim(info.largeLod + l, info.aspectRatio);
-    total += size_t(d.w) * d.h;
+  if (!direct) {
+    size_t total = 0;
+    for (int l = 0; l < levels; ++l) {
+      Dim d = lod_dim(info.largeLod + l, info.aspectRatio);
+      total += size_t(d.w) * d.h;
+    }
+    pixels.resize(total);
   }
-  pixels.resize(total);
 
   size_t offset = 0;
   const uint8_t* src = data;
   for (int l = 0; l < levels; ++l) {
     Dim d = lod_dim(info.largeLod + l, info.aspectRatio);
     size_t count = size_t(d.w) * d.h;
-    decode(info.format, src, count, pixels.data() + offset, t.palette, t.ncc[0]);
-    init[l] = {pixels.data() + offset, UINT(d.w * 4), 0};
+    if (direct) {
+      init[l] = {src, UINT(d.w * 2), 0};
+    } else {
+      decode(info.format, src, count, pixels.data() + offset, t.palette, t.ncc[0]);
+      init[l] = {pixels.data() + offset, UINT(d.w * 4), 0};
+    }
     offset += count;
     src += count * bpp;
   }
@@ -208,7 +242,7 @@ Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TextureMemory::create(const Tmu
   desc.Height = top.h;
   desc.MipLevels = levels;
   desc.ArraySize = 1;
-  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  desc.Format = direct ? kNative16[native] : DXGI_FORMAT_R8G8B8A8_UNORM;
   desc.SampleDesc.Count = 1;
   desc.Usage = D3D11_USAGE_IMMUTABLE;
   desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;

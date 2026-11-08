@@ -32,7 +32,7 @@ def main():
     print('game_dt   :', sorted(Counter(r['game_dt'] for r in rows).items(), key=lambda kv: -kv[1])[:10])
     print('gtc_delta :', sorted(Counter(r['gtc_delta'] for r in rows).items(), key=lambda kv: -kv[1])[:10])
     print('ticks/frame:', sorted(Counter(r['ticks'] for r in rows).items()))
-    cols = ['update_ms', 'render_ms', 'tick_ms', 'logic_ms', 'sched_ms', 'sound_ms', 'swap_ms', 'pace_ms',
+    cols = ['update_ms', 'render_ms', 'tick_ms', 'logic_ms', 'sound_ms', 'swap_ms', 'pace_ms',
             'wait_ms', 'wait_n', 'faults', 'read_n', 'read_kb', 'read_ms', 'open_n', 'open_ms', 'map_n', 'tris',
             'polys', 'tex_n', 'tex_kb', 'tex_flush_ms', 'tex_create_ms']
     med = {c: statistics.median(num(r, c) for r in rows) for c in cols}

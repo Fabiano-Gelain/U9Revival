@@ -16,6 +16,12 @@ public class Decompile extends GhidraScript {
       for (int i = 1; i < args.length; i++) {
         // Long.decode accepts "0x..." and decimal (PowerShell turns unquoted 0x literals into decimal).
         Function f = getFunctionContaining(toAddr(Long.decode(args[i])));
+        // Code reached only through vtables is often not a function after auto-analysis; create it
+        // in memory (the project is opened read-only, nothing is saved).
+        if (f == null) {
+          disassemble(toAddr(Long.decode(args[i])));
+          f = createFunction(toAddr(Long.decode(args[i])), null);
+        }
         if (f == null) { out.println("// no function at " + args[i]); continue; }
         DecompileResults r = ifc.decompileFunction(f, 120, monitor);
         out.println("// ---- " + f.getName() + " @ " + f.getEntryPoint());

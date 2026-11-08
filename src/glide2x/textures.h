@@ -51,6 +51,7 @@ class TextureMemory {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> create(const Tmu& t, const GrTexInfo& info, const uint8_t* data);
 
   ID3D11Device* device_ = nullptr;
+  bool native16_[3] = {};  // DXGI B5G6R5 / B5G5R5A1 / B4G4R4A4 usable for Glide 565 / 1555 / 4444.
   Tmu tmus_[kNumTmus];
 };
 

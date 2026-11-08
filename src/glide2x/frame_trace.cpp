@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 #include "core/config.h"
@@ -17,8 +18,8 @@ namespace u9r::frame_trace {
 namespace {
 
 // Engine phases, measured inclusive (nested zones overlap: Logic runs inside Tick).
-enum Zone { kUpdate, kRender, kTick, kLogic, kSched, kSound, kSwap, kPace, kWait, kZones };
-const char* const kZoneNames[kZones] = {"update", "render", "tick", "logic", "sched", "sound", "swap", "pace", "wait"};
+enum Zone { kUpdate, kRender, kTick, kLogic, kSound, kSwap, kPace, kWait, kZones };
+const char* const kZoneNames[kZones] = {"update", "render", "tick", "logic", "sound", "swap", "pace", "wait"};
 
 bool g_enabled = false;
 DWORD g_main_tid = 0;
@@ -69,22 +70,88 @@ struct Scope {
 };
 
 // Functions without stack arguments are hooked as __fastcall(ecx, edx) so ecx/edx pass through
-// whether the original is __cdecl or __thiscall.
-using VoidFn = void(__fastcall*)(void*, void*);
+// whether the original is __cdecl or __thiscall; the 64-bit return keeps edx:eax intact in case the
+// original returns a value (the Scope destructor's QPC call would clobber it otherwise).
+using PlainFn = uint64_t(__fastcall*)(void*, void*);
 using LogicFn = void(__fastcall*)(void*, void*, int);
-VoidFn orig_update, orig_render, orig_tick, orig_sched, orig_sound;
+PlainFn orig_update, orig_render, orig_tick, orig_sound;
 LogicFn orig_logic;
 
-void __fastcall hk_update(void* c, void* d) { Scope s(kUpdate); orig_update(c, d); }
-void __fastcall hk_render(void* c, void* d) { Scope s(kRender); orig_render(c, d); }
-void __fastcall hk_tick(void* c, void* d) { Scope s(kTick); orig_tick(c, d); }
-void __fastcall hk_sched(void* c, void* d) { Scope s(kSched); orig_sched(c, d); }
-void __fastcall hk_sound(void* c, void* d) { Scope s(kSound); orig_sound(c, d); }
+uint64_t __fastcall hk_update(void* c, void* d) { Scope s(kUpdate); return orig_update(c, d); }
+uint64_t __fastcall hk_render(void* c, void* d) { Scope s(kRender); return orig_render(c, d); }
+uint64_t __fastcall hk_tick(void* c, void* d) { Scope s(kTick); return orig_tick(c, d); }
+uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_sound(c, d); }
+// Sampling profiler for long logic steps (world chunk loads cost 16-28 ms inside 0x49f610): while
+// logic has run for more than kSampleAfterMs, a thread suspends the main thread about every
+// millisecond and records EIP plus the EBP-chain return addresses (u9.exe keeps frame pointers).
+// Output: <game>\u9r_samples.csv, one row per sample, mapped to functions offline.
+constexpr double kSampleAfterMs = 4.0;
+constexpr int kStackDepth = 24;
+std::atomic<int64_t> g_logic_start{0};
+std::atomic<unsigned> g_logic_frame{0};
+std::atomic<bool> g_sampler_run{false};
+std::mutex g_samples_mutex;
+std::string g_samples;
+
 void __fastcall hk_logic(void* c, void* d, int dt_ms) {
   ++g_frame.tick_calls;
   g_frame.last_dt = dt_ms;
   Scope s(kLogic);
+  g_logic_frame = g_frames;
+  g_logic_start = s.t0;
   orig_logic(c, d, dt_ms);
+  g_logic_start = 0;
+}
+
+// No allocation here: the target thread is suspended and may hold the heap lock.
+int walk_stack(const CONTEXT& ctx, uint32_t* out, int max) {
+  int n = 0;
+  out[n++] = ctx.Eip;
+  uint32_t ebp = ctx.Ebp;
+  __try {
+    while (n < max && ebp >= ctx.Esp && ebp < ctx.Esp + (1u << 20) && (ebp & 3) == 0) {
+      const uint32_t* frame = reinterpret_cast<const uint32_t*>(uintptr_t(ebp));
+      uint32_t ret = frame[1], next = frame[0];
+      if (ret < 0x401000 || ret >= 0x740000) break;  // Left u9.exe code (or not a frame).
+      out[n++] = ret;
+      if (next <= ebp) break;
+      ebp = next;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return n;
+}
+
+DWORD WINAPI sampler(void*) {
+  HANDLE thread = nullptr;
+  DWORD thread_id = 0;
+  uint32_t stack[kStackDepth];
+  while (g_sampler_run) {
+    Sleep(1);
+    const int64_t start = g_logic_start;
+    if (!start || ms(now() - start) < kSampleAfterMs) continue;
+    if (thread_id != g_main_tid) {
+      if (thread) CloseHandle(thread);
+      thread_id = g_main_tid;
+      thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, thread_id);
+      if (!thread) continue;
+    }
+    if (SuspendThread(thread) == DWORD(-1)) continue;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    int n = GetThreadContext(thread, &ctx) ? walk_stack(ctx, stack, kStackDepth) : 0;
+    const double elapsed = ms(now() - start);
+    ResumeThread(thread);
+    if (!n || g_logic_start != start) continue;
+    char line[16 + kStackDepth * 10];
+    int len = std::snprintf(line, sizeof(line), "%u,%.2f", g_logic_frame.load(), elapsed);
+    for (int i = 0; i < n; ++i) len += std::snprintf(line + len, sizeof(line) - len, ",%x", stack[i]);
+    std::lock_guard lock(g_samples_mutex);
+    g_samples += line;
+    g_samples += '\n';
+  }
+  if (thread) CloseHandle(thread);
+  return 0;
 }
 
 decltype(&ReadFile) next_read;
@@ -97,7 +164,14 @@ decltype(&Sleep) next_sleep;
 BOOL WINAPI hk_read(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
   int64_t t0 = now();
   BOOL r = next_read(h, buf, n, got, ov);
-  g_read_qpc += now() - t0;
+  const int64_t took = now() - t0;
+  g_read_qpc += took;
+  if (ms(took) > 5.0) {
+    char path[MAX_PATH] = "?";
+    GetFinalPathNameByHandleA(h, path, MAX_PATH, FILE_NAME_NORMALIZED);
+    U9R_LOG("frame trace: slow ReadFile %.1f ms, %lu bytes, %s (frame %u, %s thread)", ms(took),
+            static_cast<unsigned long>(n), path, g_frames, on_main() ? "main" : "other");
+  }
   ++g_read_n;
   g_read_bytes += n;
   return r;
@@ -143,15 +217,38 @@ void iat(HMODULE exe, const char* func, F hook, F* next) {
   if (!*next) U9R_LOG("frame trace: u9.exe does not import %s", func);
 }
 
+HANDLE g_sample_file = INVALID_HANDLE_VALUE;
+
 void flush() {
-  if (g_file == INVALID_HANDLE_VALUE || g_buf.empty()) return;
   DWORD written;
+  if (g_sample_file != INVALID_HANDLE_VALUE) {
+    std::string samples;
+    {
+      std::lock_guard lock(g_samples_mutex);
+      samples.swap(g_samples);
+    }
+    if (!samples.empty()) WriteFile(g_sample_file, samples.data(), DWORD(samples.size()), &written, nullptr);
+  }
+  if (g_file == INVALID_HANDLE_VALUE || g_buf.empty()) return;
   WriteFile(g_file, g_buf.data(), DWORD(g_buf.size()), &written, nullptr);
   g_buf.clear();
   g_flushed = true;
 }
 
+HANDLE create_in_game_dir(const wchar_t* name) {
+  wchar_t path[MAX_PATH];
+  GetModuleFileNameW(nullptr, path, MAX_PATH);
+  if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), name);
+  return CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+}
+
 void open_file() {
+  g_sample_file = create_in_game_dir(L"u9r_samples.csv");
+  if (g_sample_file != INVALID_HANDLE_VALUE) {
+    static const char kHeader[] = "frame,logic_ms,eip,callers...\n";
+    DWORD written;
+    WriteFile(g_sample_file, kHeader, DWORD(sizeof(kHeader) - 1), &written, nullptr);
+  }
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(nullptr, path, MAX_PATH);
   if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9r_frames.csv");
@@ -162,7 +259,7 @@ void open_file() {
   }
   U9R_LOG("frame trace: writing %ls", path);
   g_buf =
-      "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sched_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
+      "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
       "ticks,game_dt,gtc_delta,faults,read_n,read_kb,read_ms,open_n,open_ms,map_n,tris,polys,tex_n,tex_kb,"
       "tex_flush_ms,tex_create_ms,marker,flushed\n";
 }
@@ -188,13 +285,11 @@ void install() {
   static const uint8_t k_render[] = {0x55, 0x8b, 0xec, 0x51, 0x89, 0x4d, 0xfc};
   static const uint8_t k_tick[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
   static const uint8_t k_logic[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x3c};
-  static const uint8_t k_sched[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
   static const uint8_t k_sound[] = {0x8b, 0x0d, 0x48, 0xa2, 0xae, 0x00};
   hook::install(0x497780, k_update, &hk_update, &orig_update, "frame update (0x497780)");
   hook::install(0x4a09f0, k_render, &hk_render, &orig_render, "frame render (0x4a09f0)");
   if (!game_timing::active()) hook::install(0x49cef0, k_tick, &hk_tick, &orig_tick, "GameTick (0x49cef0)");
   hook::install(0x49f610, k_logic, &hk_logic, &orig_logic, "game logic (0x49f610)");
-  hook::install(0x5dddc0, k_sched, &hk_sched, &orig_sched, "scheduler (0x5dddc0)");
   hook::install(0x585540, k_sound, &hk_sound, &orig_sound, "0x585540");
 
   HMODULE exe = GetModuleHandleW(nullptr);
@@ -205,6 +300,11 @@ void install() {
   iat(exe, "WaitForSingleObject", &hk_wait, &next_wait);
   iat(exe, "Sleep", &hk_sleep, &next_sleep);
   g_enabled = true;
+  g_sampler_run = true;
+  if (HANDLE t = CreateThread(nullptr, 0, sampler, nullptr, 0, nullptr)) {
+    SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL);
+    CloseHandle(t);
+  }
 }
 
 void count_tri() { ++g_frame.tris; }
@@ -251,10 +351,10 @@ void swap_end() {
   const Frame& f = g_frame;
   char line[512];
   std::snprintf(line, sizeof(line),
-                "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
+                "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
                 "%d,%u,%.3f,%.3f,%d,%d\n",
                 g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
-                ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSched]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
+                ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
                 ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
                 static_cast<unsigned long>(gtc - g_last_gtc), static_cast<unsigned long>(faults - g_last_faults),
                 g_read_n.exchange(0), static_cast<long long>(g_read_bytes.exchange(0) / 1024),
@@ -271,6 +371,9 @@ void swap_end() {
   if (g_frames % 512 == 0) flush();
 }
 
-void shutdown() { flush(); }
+void shutdown() {
+  g_sampler_run = false;
+  flush();
+}
 
 }  // namespace u9r::frame_trace
