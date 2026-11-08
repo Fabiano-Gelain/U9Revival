@@ -54,9 +54,9 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 
 - `Game Rasterizer=3` (Glide) confirmed working with stock nGlide (3dfx splash shown); original with `=2` backed up to `<game>\u9r_backup\Options.ini.orig`.
 - Originally `Game Rasterizer=2` (D3D), `GameScreenWidth/Height=1600x1200`, depth 32.
-- `FarClippingPlaneDistance=5000`, `MiddleClippingPlaneDistance=3000`, `CullStartDist=1000`, `MaximumPortalRange=700` — draw distance knobs.
+- `FarClippingPlaneDistance=5000`, `MiddleClippingPlaneDistance=3000`, `CullStartDist=1000`, `MaximumPortalRange=700` — draw distance knobs. Later found at 2000/2000: the in-game detail slider (0x423330) rewrites Far/Middle as (s+1)*2000 and saves the INI.
 - `CameraZoom=600` — focal length, relevant to widescreen FOV.
-- `MaxMeshesPerFrame=2`, `MaxInstancesPerFrame=5`, `MeshCacheMemorySize=6291456` — streaming throttles, stutter/pop-in suspects.
+- `MaxMeshesPerFrame=2`, `MaxInstancesPerFrame=5`, `MeshCacheMemorySize=6291456` — streaming throttles. MeshCacheMemorySize 6→64 MB at far 20000 did not change disk reads or pop-in (M5); the pop-in was texture slots.
 
 ## Game texture state (TraceGlide, 2026-11-08)
 
@@ -104,6 +104,22 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - Texture manager ctor 0x5ab9e0 (called from GlideRasterizer::Init at 0x59f5d4 with param 1): per TMU (count = hw nTexelfx) size = (grTexMaxAddress+8) & ~0x1fffff; total split into fixed slots for 14 size classes (2^4..2^17 bytes + mips, 515088 B per set) → total/515088 slots per class, never crossing a 2 MB boundary; slot nodes from a fixed pool of 0x800 (free list at +0x9046*4), so total slots must stay ≤ 2048 (≤ 35 MB/TMU). tmuRam from grSstQueryHardware is not used.
 - With 4 MB/TMU (16 slots per class) the game thrashes in detailed scenes (furnished house, start area): >130 grTexDownloadMipMap/frame, ~6.3 MB/frame; our D3D11 upload costs 3.1 ms/MB (decode + CreateTexture2D; flush 0.02 ms/MB) → 20-26 ms frames.
 
+## Draw distance, fog, texture slots (M5, 2026-11-08)
+
+- Options table: static defaults 0x4fb840 (entry = name[0x20] + option object ptr, value at object +0x48); Options.ini is parsed by 0x4ff450 (thiscall, table 0x78b578) **after** glide2x.dll loads (at DllMain the values are still the defaults 5000/3500/2000).
+- Clip values (int): Far 0x98f710, Middle 0x98f75c, Dungeon 0x98f7a8, MaxObjCullSize 0x98f7f4, CullStartDist 0x98f840, MaximumPortalRange 0x98f924, MeshCacheMemorySize 0x98fc1c. No upper clamp anywhere (only < 1 → 1).
+- Readers: camera init 0x49d890 and map setup 0x49ed20 (not called on save load) → Camera::SetFar 0x55f450 (+0x16c) / SetMiddle 0x55f4b0 (+0x170) → rasterizer vtable +0x10 0x5a0600 (+0x50 far, +0x49cc8 = far/65535) / +0x14 (+0x54 middle). Scripts/cutscenes (0x545ddf, 0x620100, 0x622b22) and debug keys (0x432dd5) save/restore the camera copy.
+- Vertex 1/w is normalized to the far plane: oow = (far/65535)/z, so 1/65535 at the far plane at any far (W-buffer never overflows).
+- Object cull 0x55fb40: drawn if radius*k/dist >= MaxObjCullSize (0x79448c) or dist <= CullStartDist (0x794490); objects with flag 0x40 clip at far, others at middle. Triangle outcodes 0x588290 use rasterizer far/middle/near (+0x50/+0x54/+0x58).
+- Fog: object at rasterizer +0xc (Glide subclass vtable 0x7458c8, ctor 0x494f00), 64-byte table at +0xfd8 uploaded by 0x495330/0x4953e0 (grFogMode 2 = table). Glide function table base 0xafc2c0 (grFogColorValue +0xb0, grFogMode +0xb4, grFogTable +0xb8). The table is built in world units: same curve shifted 8 entries when far went 2000→8000; ~20% at 2000, 83% at 4000, 93% at ~4600 units. The edge at the far plane is hidden by per-vertex alpha fading terrain to 0 over the last ~13% of far (blended over the sky), not by fog.
+- Texture slots: at far 20000 the 16 MB/TMU cache thrashed: bitmap16.flx re-read 1.3 GB in 67 s, buildings vanish while their textures reload (camera still). 32 MB: 123 MB, still 8 KB/32 KB classes reloading. The node pool (0x800 nodes × 0x38 at manager +0x8118, free list head +0x24118) is referenced by base only in the ctor (0x5aba3b `lea edx,[esi+0x8118]`, count `mov edx,0x800` at 0x5abaa0); replacing it allows 128 MB/TMU (521 slots per class), which stops the reloads. The manager is re-created at 0x5a01ab/0x5a166d after the old one is destroyed (0x5abd40).
+- Cost at far 20000 (town view): render path scales with triangles (25k tris: ~14 ms render; Middle 8000: 9.4k tris, ~7 ms, 60 fps but the castle disappears). All-frame sampling of render work: glide2x+d3d11+driver ~38%, CRT `__ftol` 0x710e40 17.7% exclusive (two fldcw per call), game rasterizer 0x5a0070 / outcodes 0x588290 the rest. Sampling only >20 ms frames had overstated outside-update math (0x4e2600 3x4 matrix multiply, 0x4e2f40, 0x4c3c50 chain). Replacing `__ftol` with SSE3 fisttp (same truncation/result) took render from ~14 to ~12 ms.
+- LOD: 0x55fb40 picks a model LOD for objects with >1 LOD (+0x16c) as round(dist² · camera[0x89]) → 0x5a83d0, camera[0x89] = 1/LODScale² (LODScale string option 0x990efc, parsed with atoi 0x714750 in 0x55e551). Distance from the camera (0x5b3c10 = squared length) unless LODsFromAvatar (0x990fa8, static default 1, Options.ini 0) — the orbiting camera made buildings switch models while the Avatar stood still. IgnoreZforLODs 0x990ff4.
+- Size cull constant k = 500 (0x74efd4, 480-line focal). MaxObjCullSize 10 → 3 drew 43k instead of 26k tris and did not fix the popping door frame (refuted).
+- Portals: spaces object (ctor 0x53b620 from world init 0x496603, after Options.ini load; global 0xad1340, flags per space at +0x8008[id], camera space +0x10020) copies MaximumPortalRange to +0x1001c; portal test 0x53c254 compares camera→portal distance against the portal's own range, MaximumPortalRange when 0, or camera far. Raising it 700→2800 did not fix the door (refuted).
+- Door frames / wall decals flickering by view angle were z-fighting: they are near-coplanar with the wall and the game relies on the Voodoo's 16-bit W-buffer (MAME: 1/w in .32 fixed point → leading-zero count << 12 | 12-bit mantissa) making them tie, with LEQUAL letting the later decal win. An exact float 1/w depth breaks the ties; quantizing in the pixel shader (SV_Depth) fixes it with no measurable frame-time change.
+- Camera "earthquake" shaking was reported only in the run at ~45 fps (frame dt 16-25 ms) and stopped back at ~60 fps; cause not investigated.
+
 ## Functions
 
 | Address | Name | Note |
@@ -126,5 +142,11 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 | 0x497780 | frame_update ? | Game systems update then render 0x4a09f0; contains grBufferSwap. |
 | 0x49cef0 | GameTick::Tick | GetTickCount busy-wait, timeGetTime dt → 0x49f610. |
 | 0x49f610 | game_logic ? | thiscall(dt_ms): game time step. |
-| 0x5ab9e0 | TextureManager ctor ? | Sizes the texture cache from grTexMin/MaxAddress. |
+| 0x5ab9e0 | TextureManager ctor | Sizes the texture cache from grTexMaxAddress; node pool patched by texture_slots (M5). |
+| 0x4ff450 | Options::Load | Parses Options.ini into the option table 0x78b578 (after glide2x.dll loads). |
+| 0x55f450 / 0x55f4b0 | Camera::SetFar / SetMiddle | Store +0x16c / +0x170, forward to rasterizer vtable +0x10 / +0x14. |
+| 0x4945d0 / 0x494790 | Fog::Linear / Fog::Exp ? | Build the 64-entry fog table (+0xfd8). |
+| 0x55fb40 | Camera::DrawObjects ? | Object loop: size cull, portal test 0x53c7c0, LOD selection, draw. |
+| 0x53b620 | Spaces ctor | Interior spaces/portals (spaces.flx), portal range +0x1001c. |
+| 0x710e40 | __ftol (CRT) | Patched to fisttp (cpu_patches). |
 | 0x61da60 / 0x61dbe0 | cursor save / restore ? | Save GetCursorPos at +0x2a4/+0x2a8, later SetCursorPos back. |

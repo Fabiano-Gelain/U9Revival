@@ -156,7 +156,7 @@ bool Renderer::init_device() {
   };
   if (!make_buffer(kVbBytes, D3D11_BIND_VERTEX_BUFFER, vb_) ||
       !make_buffer(sizeof(DrawConstants), D3D11_BIND_CONSTANT_BUFFER, cb_draw_) ||
-      !make_buffer(16 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
+      !make_buffer(17 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_)) {
     U9R_LOG("d3d11: buffer creation failed");
@@ -487,7 +487,11 @@ void Renderer::snapshot() {
   c.tc1[0] = t1.rgb_func, c.tc1[1] = t1.rgb_factor, c.tc1[2] = t1.alpha_func, c.tc1[3] = t1.alpha_factor;
   c.flags[0] = (st_.cc_invert ? 1 : 0) | (st_.ac_invert ? 2 : 0) | (t0.rgb_invert ? 4 : 0) |
                (t0.alpha_invert ? 8 : 0) | (t1.rgb_invert ? 16 : 0) | (t1.alpha_invert ? 32 : 0) |
-               (st_.chroma ? 64 : 0);
+               (st_.chroma ? 64 : 0) |
+               (config().voodoo_depth && (st_.depth_mode == GR_DEPTHBUFFER_WBUFFER ||
+                                          st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS)
+                    ? 128
+                    : 0);
   c.flags[1] = st_.alpha_test_func;
   c.flags[2] = st_.fog_mode;
   unpack_color(st_.constant_color, c.constant_color);
@@ -607,12 +611,14 @@ void Renderer::flush() {
     const auto& c = snap_.c;
     const auto& t = snap_info_.tex;
     dump_note("b%-4u ui=%u v=%-5zu dm=%d dk=%02x bl=%08x fog=%u at=%u/%.0f cc=%u/%u/%u/%u ac=%u/%u/%u/%u tc0=%u/%u "
-              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x t1=%x x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g",
+              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x t1=%x x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f c=%s",
               dump_batch_++, snap_.ui, verts_.size(), snap_info_.depth_mode, snap_.depth, snap_.blend, c.flags[2], c.flags[1],
               c.misc[0], c.cc[0], c.cc[1], c.cc[2], c.cc[3], c.ac[0], c.ac[1], c.ac[2], c.ac[3], c.tc0[0], c.tc0[2],
               t[0].addr, t[0].large_lod, t[0].small_lod, t[0].aspect, t[0].format, t[0].min_filter, snap_.sampler[0],
-              t[1].addr, dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1]);
+              t[1].addr, dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1], dump_a_[0], dump_a_[1],
+              dump_caller_);
     dump_reset_bounds();
+    dump_caller_[0] = 0;
   }
   bind_pipeline();
   gpu_mark(0);
@@ -743,6 +749,7 @@ void Renderer::push(const GrVertex& v) {
     dump_x_[0] = std::min(dump_x_[0], v.x), dump_x_[1] = std::max(dump_x_[1], v.x);
     dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
     dump_oow_[0] = std::min(dump_oow_[0], v.oow), dump_oow_[1] = std::max(dump_oow_[1], v.oow);
+    dump_a_[0] = std::min(dump_a_[0], v.a), dump_a_[1] = std::max(dump_a_[1], v.a);
   }
   Vertex o;
   float oow = v.oow > 0.0f ? v.oow : 1.0f;
@@ -822,8 +829,24 @@ void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c)
   push(c);
 }
 
+// Records which u9.exe code path issued the batch (EBP chain: u9.exe keeps frame pointers).
+void Renderer::dump_note_caller() {
+  if (dump_caller_[0]) return;
+  void* frames[16];
+  const USHORT n = RtlCaptureStackBackTrace(0, 16, frames, nullptr);
+  int len = 0, found = 0;
+  for (USHORT i = 0; i < n && found < 4; ++i) {
+    const auto a = uintptr_t(frames[i]);
+    if (a < 0x401000 || a >= 0x740000) continue;
+    len += std::snprintf(dump_caller_ + len, sizeof(dump_caller_) - len, found ? "<%x" : "%x", unsigned(a));
+    ++found;
+  }
+  if (!found) std::snprintf(dump_caller_, sizeof(dump_caller_), "-");
+}
+
 void Renderer::draw_triangle(const GrVertex* a, const GrVertex* b, const GrVertex* c) {
   frame_trace::count_tri();
+  if (dump_active_) dump_note_caller();
   if (a && b && c) push_tri(*a, *b, *c);
 }
 
@@ -849,6 +872,7 @@ const GrVertex& Renderer::vertex_at(const GrVertex* list, int i) {
 
 void Renderer::draw_polygon(int count, const GrVertex* list) {
   frame_trace::count_poly();
+  if (dump_active_) dump_note_caller();
   if (!list || count < 3) return;
   if (!vertex_stride_) detect_vertex_stride(count, list);
   for (int i = 1; i + 1 < count; ++i) push_tri(vertex_at(list, 0), vertex_at(list, i), vertex_at(list, i + 1));
@@ -910,8 +934,11 @@ void Renderer::tex_download_table(int tmu, int type, const void* data, int start
 void Renderer::fog_table(const uint8_t* table) {
   if (!cb_fog_ || !table) return;
   flush();
-  float f[64];
+  std::memcpy(fog_table_, table, sizeof(fog_table_));
+  if (dump_active_) dump_fog_table("fog table set");
+  float f[68] = {};
   for (int i = 0; i < 64; ++i) f[i] = table[i] / 255.0f;
+  f[64] = config().fog_scale;
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx_->Map(cb_fog_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     std::memcpy(m.pData, f, sizeof(f));
@@ -1103,6 +1130,13 @@ void Renderer::swap() {
   dump_poll();
 }
 
+void Renderer::dump_fog_table(const char* what) {
+  std::string t;
+  char b[8];
+  for (uint8_t v : fog_table_) std::snprintf(b, sizeof(b), " %u", v), t += b;
+  dump_note("%s color=%08x mode=%d:%s", what, st_.fog_color, st_.fog_mode, t.c_str());
+}
+
 void Renderer::dump_note(const char* fmt, ...) {
   char line[512];
   va_list args;
@@ -1116,7 +1150,15 @@ void Renderer::dump_note(const char* fmt, ...) {
 // Runs after Present: closes a dump that covered the frame just presented, or arms one for the next.
 void Renderer::dump_poll() {
   if (dump_active_) {
-    dump_active_ = false;
+    dump_active_ = dump_frames_left_ > 1;
+    if (dump_frames_left_) --dump_frames_left_;
+    dump_batch_ = 0;
+    dump_caller_[0] = 0;
+    if (dump_active_) {
+      dump_reset_bounds();
+      snap_ = Snapshot{};
+      dirty_ = true;
+    }
     U9R_LOG("frame dump %u (dm: depth mode, dk: depth key en|func<<1|mask<<4, bl: blend src|dst<<8|asrc<<16|adst<<24, "
             "smp: min|mag<<1|clampS<<2|clampT<<3|mip<<4|mipblend<<5)\n%s",
             dump_count_++, dump_.c_str());
@@ -1126,8 +1168,10 @@ void Renderer::dump_poll() {
   if (key && !dump_key_down_) {
     camera::dump_state();
     dump_active_ = true;
+    dump_frames_left_ = unsigned(config().frame_dump_frames);
     dump_batch_ = 0;
     dump_reset_bounds();
+    dump_fog_table("fog table current");
     snap_ = Snapshot{};  // Forces snapshot() to record snap_info_ for the first batch.
     dirty_ = true;
   }

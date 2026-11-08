@@ -19,6 +19,7 @@ cbuffer Draw : register(b0) {
 
 cbuffer Fog : register(b1) {
   float4 fog_table[16];  // 64 entries, 0..1
+  float4 fog_params;     // x: distance scale ([World] FogScale)
 };
 
 Texture2D tex0 : register(t0);
@@ -62,7 +63,28 @@ PSIn vs_main(VSIn v) {
   return o;
 }
 
-static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64;
+static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
+                  VOODOO_W = 128;
+
+// Voodoo W-buffer depth (MAME voodoo: 1/w iterated in .32 fixed point, stored as a 16-bit float,
+// 4-bit leading-zero count + 12-bit mantissa of w). Near-coplanar surfaces (door frames on walls)
+// land on the same value, and the game's LEQUAL lets the later decal win, as on the hardware.
+// Mapped so that nearer = larger, matching the reversed compare and the 0 clear for W mode.
+float voodoo_w_depth(float oow) {
+  if (oow >= 1.0) return 1.0;
+  uint temp = (uint)(oow * 4294967296.0);
+  uint wf = 0xffff;
+  if (temp & 0xffff0000u) {
+    uint e = 31 - firstbithigh(temp);
+    wf = ((e << 12) | ((~temp >> (19 - e)) & 0xfff)) + 1;
+  }
+  return saturate(1.0 - wf / 65536.0);
+}
+
+struct PSOut {
+  float4 color : SV_Target;
+  float depth : SV_Depth;
+};
 
 // Glide combine function (shared by color, alpha and texture combiners).
 float4 combine(uint fn, float4 factor, float4 local, float4 other, float local_alpha) {
@@ -136,7 +158,7 @@ bool cmp(uint fn, float a, float b) {
 
 // Inverse of guFogTableIndexToW: w(i) = 2^(3 + i/4) / (8 - i%4).
 float fog_from_table(float oow) {
-  float w = 1.0 / max(oow, 1e-6);
+  float w = 1.0 / max(oow * fog_params.x, 1e-6);
   float k = floor(log2(max(w, 1.0)));
   float r = w / exp2(k);
   float idx = clamp(4.0 * k + (8.0 - 8.0 / r), 0.0, 63.0);
@@ -153,7 +175,7 @@ float4 ps_backdrop(PSIn i) : SV_Target {
   return float4(backdrop_tex.Sample(point_smp, i.pos.xy * backdrop_params.xy).rgb, 1);
 }
 
-float4 ps_main(PSIn i) : SV_Target {
+PSOut ps_main(PSIn i) {
   float4 t1 = tex1.Sample(smp1, i.st.zw * tex_scale.zw);
   float4 t0 = tex0.Sample(smp0, i.st.xy * tex_scale.xy);
   float4 tmu1 = tmu(tc1, flags.x & INV_T1_RGB, flags.x & INV_T1_A, t1, 0);
@@ -185,7 +207,10 @@ float4 ps_main(PSIn i) : SV_Target {
   uint fog_mode = flags.z & 0xff;
   if (fog_mode == 1) c.rgb = lerp(c.rgb, fog_color.rgb, i.color.a);
   else if (fog_mode == 2) c.rgb = lerp(c.rgb, fog_color.rgb, fog_from_table(i.oow));
-  return c;
+  PSOut o;
+  o.color = c;
+  o.depth = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
+  return o;
 }
 
 )hlsl";

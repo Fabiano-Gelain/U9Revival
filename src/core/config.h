@@ -10,7 +10,7 @@ struct Config {
   std::wstring real_glide = L"glide2x_nglide.dll";
   // Texture memory reported per TMU (grTexMaxAddress). u9.exe splits it into fixed slots per texture
   // size class (0x5ab9e0); 4 MB (Voodoo2) gives 16 slots per class and the game re-uploads textures
-  // every frame in detailed scenes. Capped at 32: the slot nodes come from a fixed pool of 2048.
+  // every frame in detailed scenes. Above 32 the node pool (2048) is replaced (texture_slots), max 256.
   int texture_memory_mb = 16;
 
   bool borderless = true;  // Borderless window covering the monitor; false keeps the game's window size.
@@ -31,12 +31,40 @@ struct Config {
   Filter world_filter = Filter::Game;
   Filter ui_filter = Filter::Game;
   int anisotropy = 16;
+  // [Graphics] VoodooDepth: quantize W-buffer depth like the Voodoo's 16-bit W (4.12 float) so
+  // near-coplanar decals tie and the later draw wins instead of z-fighting by view angle.
+  bool voodoo_depth = true;
   float world_lod_bias = 0.0f;  // Added to the game's LOD bias for 3D textures; negative = sharper.
+
+  // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
+  int draw_distance = 0;
+  // [World] MiddleClippingPlaneDistance override: objects without the "far" flag (0x55fb40) clip here.
+  // Their per-object CPU work dominates long views. 0 = draw_distance.
+  int object_distance = 0;
+  // Stretches the game's fog with distance. The game builds its fog table in fixed world units
+  // (full at ~5000 regardless of the far plane); 0 = auto: draw_distance / 5000, the game's
+  // own top preset, so the fog keeps closing in at the far plane.
+  float fog_scale = 0.0f;
+  // Options.ini LODsFromAvatar override: model LODs follow the Avatar's distance instead of the
+  // orbiting camera's, so buildings stop switching models while the Avatar stands still.
+  bool lods_from_avatar = true;
+  // Options.ini MaxObjCullSize override: beyond CullStartDist, objects whose projected radius
+  // (radius * 500 / camera distance, 480-line pixels) is below this are not drawn (0x55fb40). The
+  // stock 10 culls ~60 px wide objects at 1440p; 3 drew 43k instead of 26k tris in town. 0 = keep.
+  int object_cull_size = 0;
+  // Options.ini MaximumPortalRange override: interior spaces (and objects in them, e.g. doors) are
+  // drawn only while the camera is this close to one of their portals (0x53c254). 0 = auto: the
+  // stock value times fog_scale (the draw distance factor), so doors stop popping as the camera orbits.
+  int portal_range = 0;
+  // [Performance] Replace the CRT __ftol (0x710e40, two fldcw per call, ~18% of render time at long
+  // draw distances) with SSE3 fisttp. Same truncation and result.
+  bool fast_ftol = true;
 
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).
   int screenshot_key = 0x78;  // VK_F9: full-monitor capture to u9r_shots (parity checks).
   int frame_dump_key = 0x79;  // VK_F10: log every draw batch of the next frame (d3d11 renderer).
+  int frame_dump_frames = 1;  // Consecutive frames per F10 press.
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.
   double mouse_scale = 0.33;  // Virtual cursor pixels (game resolution) per raw mouse count.
@@ -47,6 +75,7 @@ struct Config {
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
   double trace_interval_s = 5.0;
+  int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.
 };
 
 // Loads u9remaster.ini from the game directory; missing keys keep defaults.

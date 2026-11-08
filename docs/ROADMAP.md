@@ -52,7 +52,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it — texture cache thrashing (4 MB/TMU → 16 slots per size class); fixed by reporting 16 MB/TMU (`[Glide] TextureMemoryMB`)
 
 ## M5 — Draw distance and lighting
-- [ ] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge
+- [x] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge ([World] DrawDistance/ObjectDistance/FogScale/LODsFromAvatar/PortalRange, texture slot pool up to 256 MB/TMU, fast __ftol, Voodoo W-depth quantization)
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
 - [ ] Journal open hitch (~28 ms): our synchronous grLfbReadRegion GPU readback is ~7 ms of it; consider a cheaper readback
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
@@ -65,7 +65,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [ ] Controller glyphs/prompts not required for v1
 
 ## M7 — World-space rendering (advanced)
-- [ ] Capture geometry before the engine's software transform
+- [ ] Capture geometry before the engine's software transform (at DrawDistance 20000 the town view costs ~12 ms of single-threaded render per frame, scaling with triangles; see RE_NOTES M5)
 - [ ] Real shadow maps and per-pixel lighting
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4)
 

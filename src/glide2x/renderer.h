@@ -224,13 +224,17 @@ class Renderer {
   // [Debug] FrameDumpKey: every batch of one frame, with screen bounds and 1/w range, to the log.
   bool dump_active_ = false;
   bool dump_key_down_ = false;
-  unsigned dump_count_ = 0, dump_batch_ = 0;
+  unsigned dump_count_ = 0, dump_batch_ = 0, dump_frames_left_ = 0;
+  char dump_caller_[48] = {};  // u9.exe return addresses of the batch's first draw call.
+  void dump_note_caller();
   std::string dump_;
-  float dump_x_[2]{}, dump_y_[2]{}, dump_oow_[2]{};
+  float dump_x_[2]{}, dump_y_[2]{}, dump_oow_[2]{}, dump_a_[2]{};
+  uint8_t fog_table_[64]{};
   void dump_reset_bounds() {
-    dump_x_[0] = dump_y_[0] = dump_oow_[0] = 1e30f;
-    dump_x_[1] = dump_y_[1] = dump_oow_[1] = -1e30f;
+    dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;
+    dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;
   }
+  void dump_fog_table(const char* what);
 
   // LFB emulation at game resolution.
   std::vector<uint16_t> lfb_read_;

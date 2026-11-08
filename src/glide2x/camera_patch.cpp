@@ -268,6 +268,23 @@ void dump_state() {
     out += line;
   }
   U9R_LOG("camera: object %p%s", cam, out.c_str());
+  // Rasterizer (camera +4): +0x2c fog end, +0x30 end-start, +0x34 fog start, +0x29 fog off,
+  // +0x50 far (vtable +0x10, 0x5a0600), +0x54 middle, +0x49cc8 far/65535 (vertex oow scale).
+  // Spaces/portals object (created at 0x496603 → 0x53b620, global 0xad1340): +0x1001c portal range.
+  auto* spaces = *reinterpret_cast<uint8_t**>(0xad1340);
+  if (!IsBadReadPtr(spaces, 0x10024))
+    U9R_LOG("spaces %p: portal range %g, camera space %d", spaces, *reinterpret_cast<float*>(spaces + 0x1001c),
+            *reinterpret_cast<int*>(spaces + 0x10020));
+  auto* ras = *reinterpret_cast<uint8_t**>(cam + 4);
+  if (IsBadReadPtr(ras, 0x49cd0)) return;
+  auto f = [ras](size_t off) { return *reinterpret_cast<const float*>(ras + off); };
+  auto* fog = *reinterpret_cast<uint8_t**>(ras + 0xc);
+  bool fog_ok = !IsBadReadPtr(fog, 0x10);
+  U9R_LOG("rasterizer %p: fog off=%u start=%g end=%g range=%g far=%g middle=%g oow_scale=%g | fog obj %p color=%08x "
+          "on=%u mode=%u",
+          ras, ras[0x29], f(0x34), f(0x2c), f(0x30), f(0x50), f(0x54), f(0x49cc8), fog,
+          fog_ok ? *reinterpret_cast<uint32_t*>(fog + 4) : 0, fog_ok ? *reinterpret_cast<uint32_t*>(fog + 8) : 0,
+          fog_ok ? *reinterpret_cast<uint32_t*>(fog + 0xc) : 0);
 }
 
 void install() {

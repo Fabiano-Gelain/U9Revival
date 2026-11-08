@@ -21,13 +21,14 @@ Config load() {
   c.trace_frames = GetPrivateProfileIntW(L"Debug", L"TraceFrames", c.trace_frames, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
+  c.trace_sample_after_ms = std::max(0, int(GetPrivateProfileIntW(L"Debug", L"TraceSampleAfterMs", 20, path)));
 
   wchar_t buf[MAX_PATH];
   GetPrivateProfileStringW(L"Glide", L"Renderer", L"d3d11", buf, MAX_PATH, path);
   c.use_d3d11 = _wcsicmp(buf, L"passthrough") != 0;
   GetPrivateProfileStringW(L"Glide", L"RealDll", c.real_glide.c_str(), buf, MAX_PATH, path);
   c.real_glide = buf;
-  c.texture_memory_mb = std::clamp<int>(GetPrivateProfileIntW(L"Glide", L"TextureMemoryMB", c.texture_memory_mb, path), 2, 32);
+  c.texture_memory_mb = std::clamp<int>(GetPrivateProfileIntW(L"Glide", L"TextureMemoryMB", c.texture_memory_mb, path), 2, 256);
 
   c.borderless = GetPrivateProfileIntW(L"Display", L"Borderless", c.borderless, path) != 0;
   c.vsync = GetPrivateProfileIntW(L"Display", L"VSync", c.vsync, path) != 0;
@@ -47,9 +48,19 @@ Config load() {
   };
   c.world_filter = filter(L"WorldFilter");
   c.ui_filter = filter(L"UIFilter");
+  c.voodoo_depth = GetPrivateProfileIntW(L"Graphics", L"VoodooDepth", c.voodoo_depth, path) != 0;
   c.anisotropy = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"Anisotropy", c.anisotropy, path), 1, 16);
   GetPrivateProfileStringW(L"Graphics", L"WorldLodBias", L"0", buf, MAX_PATH, path);
   c.world_lod_bias = std::clamp(float(_wtof(buf)), -4.0f, 4.0f);
+  c.draw_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"DrawDistance", c.draw_distance, path), 0, 1000000);
+  c.object_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"ObjectDistance", 0, path), 0, 1000000);
+  c.lods_from_avatar = GetPrivateProfileIntW(L"World", L"LODsFromAvatar", c.lods_from_avatar, path) != 0;
+  c.object_cull_size = std::max(0, int(GetPrivateProfileIntW(L"World", L"ObjectCullSize", c.object_cull_size, path)));
+  c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));
+  c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;
+  GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
+  c.fog_scale = std::max(float(_wtof(buf)), 0.0f);
+  if (c.fog_scale == 0.0f) c.fog_scale = c.draw_distance > 0 ? std::max(c.draw_distance / 5000.0f, 1.0f) : 1.0f;
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
   GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x7A", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.overlay_key = key;  // Accepts 0x7A or 122.
@@ -57,6 +68,7 @@ Config load() {
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.screenshot_key = key;
   GetPrivateProfileStringW(L"Debug", L"FrameDumpKey", L"0x79", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.frame_dump_key = key;
+  c.frame_dump_frames = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpFrames", 1, path), 1, 120);
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
   GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);

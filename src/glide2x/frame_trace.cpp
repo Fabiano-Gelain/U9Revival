@@ -5,8 +5,12 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
+#include <algorithm>
 
 #include "core/config.h"
 #include "core/hook.h"
@@ -44,6 +48,8 @@ std::string g_buf;
 int64_t g_start = 0, g_last_end = 0, g_swap_start = 0;
 DWORD g_last_faults = 0, g_last_gtc = 0;
 unsigned g_frames = 0;
+// Downloads per texture manager size class (0x5ab9e0: 14 classes, 2^4..2^17 bytes incl. mips).
+uint64_t g_tex_class[18];
 bool g_flushed = false;
 bool g_nesting_logged = false;
 
@@ -77,7 +83,6 @@ using LogicFn = void(__fastcall*)(void*, void*, int);
 PlainFn orig_update, orig_render, orig_tick, orig_sound;
 LogicFn orig_logic;
 
-uint64_t __fastcall hk_update(void* c, void* d) { Scope s(kUpdate); return orig_update(c, d); }
 uint64_t __fastcall hk_render(void* c, void* d) { Scope s(kRender); return orig_render(c, d); }
 uint64_t __fastcall hk_tick(void* c, void* d) { Scope s(kTick); return orig_tick(c, d); }
 uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_sound(c, d); }
@@ -85,19 +90,26 @@ uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_so
 // logic has run for more than kSampleAfterMs, a thread suspends the main thread about every
 // millisecond and records EIP plus the EBP-chain return addresses (u9.exe keeps frame pointers).
 // Output: <game>\u9r_samples.csv, one row per sample, mapped to functions offline.
+// Whole frames are sampled too once [Debug] TraceSampleAfterMs have passed since the frame's update
+// began, inside or after it; 0 profiles every frame.
 constexpr double kSampleAfterMs = 4.0;
 constexpr int kStackDepth = 32;
 std::atomic<int64_t> g_logic_start{0};
-std::atomic<unsigned> g_logic_frame{0};
+std::atomic<int64_t> g_frame_start{0};
 std::atomic<bool> g_sampler_run{false};
 std::mutex g_samples_mutex;
 std::string g_samples;
+
+uint64_t __fastcall hk_update(void* c, void* d) {
+  Scope s(kUpdate);
+  g_frame_start = s.t0;
+  return orig_update(c, d);
+}
 
 void __fastcall hk_logic(void* c, void* d, int dt_ms) {
   ++g_frame.tick_calls;
   g_frame.last_dt = dt_ms;
   Scope s(kLogic);
-  g_logic_frame = g_frames;
   g_logic_start = s.t0;
   orig_logic(c, d, dt_ms);
   g_logic_start = 0;
@@ -128,8 +140,13 @@ DWORD WINAPI sampler(void*) {
   uint32_t stack[kStackDepth];
   while (g_sampler_run) {
     Sleep(1);
-    const int64_t start = g_logic_start;
-    if (!start || ms(now() - start) < kSampleAfterMs) continue;
+    int64_t start = g_logic_start;
+    std::atomic<int64_t>* source = &g_logic_start;
+    if (!start || ms(now() - start) < kSampleAfterMs) {
+      start = g_frame_start;
+      source = &g_frame_start;
+      if (!start || ms(now() - start) < config().trace_sample_after_ms) continue;
+    }
     if (thread_id != g_main_tid) {
       if (thread) CloseHandle(thread);
       thread_id = g_main_tid;
@@ -141,10 +158,11 @@ DWORD WINAPI sampler(void*) {
     ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     int n = GetThreadContext(thread, &ctx) ? walk_stack(ctx, stack, kStackDepth) : 0;
     const double elapsed = ms(now() - start);
+    const unsigned zones = g_active;  // Read while suspended: the main thread is not changing it.
     ResumeThread(thread);
-    if (!n || g_logic_start != start) continue;
-    char line[16 + kStackDepth * 10];
-    int len = std::snprintf(line, sizeof(line), "%u,%.2f", g_logic_frame.load(), elapsed);
+    if (!n || *source != start) continue;
+    char line[32 + kStackDepth * 10];
+    int len = std::snprintf(line, sizeof(line), "%u,%.2f,%x", g_frames, elapsed, zones);
     for (int i = 0; i < n; ++i) len += std::snprintf(line + len, sizeof(line) - len, ",%x", stack[i]);
     std::lock_guard lock(g_samples_mutex);
     g_samples += line;
@@ -161,6 +179,69 @@ decltype(&MapViewOfFileEx) next_map_ex;
 decltype(&WaitForSingleObject) next_wait;
 decltype(&Sleep) next_sleep;
 
+struct FileReads {
+  std::string path;
+  uint64_t bytes = 0, calls = 0;
+};
+std::mutex g_reads_mutex;
+std::unordered_map<HANDLE, FileReads> g_reads;
+
+void count_file_read(HANDLE h, DWORD n) {
+  std::lock_guard lock(g_reads_mutex);
+  FileReads& f = g_reads[h];
+  if (f.path.empty()) {
+    char path[MAX_PATH] = "?";
+    GetFinalPathNameByHandleA(h, path, MAX_PATH, FILE_NAME_NORMALIZED);
+    const char* slash = std::strrchr(path, '\\');
+    f.path = slash ? slash + 1 : path;
+  }
+  f.bytes += n;
+  ++f.calls;
+}
+
+// "#mod,name,base,size" rows let tools/samples.py attribute addresses outside u9.exe.
+void write_module_list() {
+  HMODULE mods[512];
+  DWORD bytes = 0;
+  if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &bytes)) return;
+  std::string out;
+  char line[MAX_PATH + 48];
+  for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512; ++i) {
+    char path[MAX_PATH];
+    MODULEINFO mi{};
+    if (!GetModuleBaseNameA(GetCurrentProcess(), mods[i], path, MAX_PATH) ||
+        !GetModuleInformation(GetCurrentProcess(), mods[i], &mi, sizeof(mi)))
+      continue;
+    std::snprintf(line, sizeof(line), "#mod,%s,%x,%lx\n", path, unsigned(uintptr_t(mi.lpBaseOfDll)), mi.SizeOfImage);
+    out += line;
+  }
+  std::unique_lock lock(g_samples_mutex, std::try_to_lock);
+  if (lock) g_samples += out;
+}
+
+// Also runs from DLL_PROCESS_DETACH, where a terminated reader thread may still own the mutex.
+void log_file_reads() {
+  std::unique_lock lock(g_reads_mutex, std::try_to_lock);
+  if (!lock) return;
+  std::vector<const FileReads*> v;
+  for (auto& [h, f] : g_reads) v.push_back(&f);
+  std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->bytes > b->bytes; });
+  std::string out;
+  char line[200];
+  for (size_t i = 0; i < v.size() && i < 20; ++i) {
+    std::snprintf(line, sizeof(line), "\n  %8.1f MB %8llu reads  %s", v[i]->bytes / 1048576.0,
+                  static_cast<unsigned long long>(v[i]->calls), v[i]->path.c_str());
+    out += line;
+  }
+  U9R_LOG("frame trace: ReadFile totals by file (frame %u):%s", g_frames, out.c_str());
+  out.clear();
+  for (int c = 4; c < 18; ++c) {
+    std::snprintf(line, sizeof(line), " 2^%d:%llu", c, static_cast<unsigned long long>(g_tex_class[c]));
+    out += line;
+  }
+  U9R_LOG("frame trace: texture downloads by size class:%s", out.c_str());
+}
+
 BOOL WINAPI hk_read(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
   int64_t t0 = now();
   BOOL r = next_read(h, buf, n, got, ov);
@@ -174,6 +255,7 @@ BOOL WINAPI hk_read(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
   }
   ++g_read_n;
   g_read_bytes += n;
+  count_file_read(h, n);
   return r;
 }
 
@@ -245,7 +327,7 @@ HANDLE create_in_game_dir(const wchar_t* name) {
 void open_file() {
   g_sample_file = create_in_game_dir(L"u9r_samples.csv");
   if (g_sample_file != INVALID_HANDLE_VALUE) {
-    static const char kHeader[] = "frame,logic_ms,eip,callers...\n";
+    static const char kHeader[] = "frame,frame_ms,zones,eip,callers...\n";
     DWORD written;
     WriteFile(g_sample_file, kHeader, DWORD(sizeof(kHeader) - 1), &written, nullptr);
   }
@@ -309,9 +391,13 @@ void install() {
 
 void count_tri() { ++g_frame.tris; }
 void count_poly() { ++g_frame.polys; }
+
 void count_tex_download(uint32_t bytes) {
   ++g_frame.tex_n;
   g_frame.tex_bytes += bytes;
+  int c = 4;
+  while (c < 17 && (1u << c) < bytes) ++c;
+  ++g_tex_class[c];
 }
 
 void add_tex_time(int64_t flush_qpc, int64_t create_qpc) {
@@ -369,10 +455,12 @@ void swap_end() {
   g_last_gtc = gtc;
   g_frame = Frame{};
   if (g_frames % 512 == 0) flush();
+  if (g_frames % 1800 == 0) log_file_reads(), write_module_list();
 }
 
 void shutdown() {
   g_sampler_run = false;
+  log_file_reads();
   flush();
 }
 

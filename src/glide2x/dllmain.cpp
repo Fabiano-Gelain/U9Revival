@@ -3,9 +3,12 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
+#include "glide2x/cpu_patches.h"
+#include "glide2x/draw_distance.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/game_timing.h"
 #include "glide2x/proxy.h"
+#include "glide2x/texture_slots.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   switch (reason) {
@@ -15,6 +18,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::log::init();
       U9R_LOG("U9Remaster glide2x loaded (trace=%d)", u9r::config().trace_glide);
       u9r::camera::install();
+      u9r::draw_distance::install();
+      u9r::texture_slots::install();
+      u9r::cpu_patches::install();
       u9r::game_timing::install();
       u9r::frame_trace::install();
       break;

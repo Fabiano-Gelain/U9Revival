@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/renderer.h"
+#include "glide2x/texture_slots.h"
 #include "glide2x/textures.h"
 
 namespace u9r::glide {
@@ -70,7 +71,7 @@ static FxBool __stdcall impl_grSstQueryBoards(GrHwConfiguration* hw) {
 
 static FxBool __stdcall impl_grSstQueryHardware(GrHwConfiguration* hw) {
   if (!hw) return 0;
-  const int mb = config().texture_memory_mb;
+  const int mb = texture_slots::memory_mb();
   hw->num_sst = 1;
   hw->sst0.type = GR_SSTTYPE_Voodoo2;
   hw->sst0.config = {4, 2, kNumTmus, 0, {{1, mb}, {1, mb}}};
@@ -172,7 +173,7 @@ static FxU32 __stdcall impl_grTexTextureMemRequired(FxU32, const GrTexInfo* info
 }
 static FxU32 __stdcall impl_grTexMinAddress(int) { return 0; }
 // Glide: total_mem - texture alignment. u9.exe sizes its texture cache from this (0x5ab9e0).
-static FxU32 __stdcall impl_grTexMaxAddress(int) { return (FxU32(config().texture_memory_mb) << 20) - 8; }
+static FxU32 __stdcall impl_grTexMaxAddress(int) { return (FxU32(texture_slots::memory_mb()) << 20) - 8; }
 
 static void __stdcall impl_grTexClampMode(int tmu, int s, int t) {
   if (TmuState* ts = tmu_state(tmu)) {
