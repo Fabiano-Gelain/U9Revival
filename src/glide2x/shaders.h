@@ -34,11 +34,19 @@ struct VSIn {
   float oow : TEXCOORD1;
 };
 
+// PER_SAMPLE: the variant for alpha-tested/chroma-keyed draws under MSAA. Interpolating at each
+// sample runs the shader (and its discard) per sample, so texture cutouts are antialiased too.
+#ifdef PER_SAMPLE
+#define INTERP sample
+#else
+#define INTERP
+#endif
+
 struct PSIn {
   float4 pos : SV_Position;
-  noperspective float4 color : COLOR;
-  float4 st : TEXCOORD0;
-  noperspective float oow : TEXCOORD1;
+  INTERP noperspective float4 color : COLOR;
+  INTERP float4 st : TEXCOORD0;
+  INTERP noperspective float oow : TEXCOORD1;
 };
 
 PSIn vs_main(VSIn v) {
@@ -175,7 +183,7 @@ float4 ps_main(PSIn i) : SV_Target {
 // Present and LFB-write passes: full-screen triangle sampling one texture.
 inline constexpr char kPresentSource[] = R"hlsl(
 cbuffer Present : register(b0) {
-  float4 present_params;  // x: 1/gamma
+  float4 present_params;  // x: 1/gamma, y: internal scale (scene texels per output pixel)
 };
 Texture2D scene : register(t0);
 SamplerState linear_smp : register(s0);
@@ -188,6 +196,20 @@ float4 vs_present(uint id : SV_VertexID, out float2 uv : TEXCOORD0) : SV_Positio
 float4 ps_present(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float3 c = scene.Sample(linear_smp, uv).rgb;
   return float4(pow(max(c, 0), present_params.x), 1);
+}
+
+// SSAA resolve: box filter over the scale x scale scene texels under each output pixel.
+float4 ps_downsample(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int s = int(present_params.y);
+  int2 base = int2(pos.xy) * s;
+  float3 c = 0;
+  for (int y = 0; y < s; ++y)
+    for (int x = 0; x < s; ++x) c += scene.Load(int3(base + int2(x, y), 0)).rgb;
+  return float4(c / float(s * s), 1);
+}
+
+float4 ps_copy(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  return scene.Load(int3(pos.xy, 0));
 }
 
 // LFB writes: pixels whose alpha is 0 were not written by the game.

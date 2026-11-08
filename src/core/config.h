@@ -15,9 +15,20 @@ struct Config {
   bool vsync = false;
   int fps_limit = 0;  // 0 = the refresh rate the game requests from Glide (60 Hz for u9.exe).
 
+  // [Graphics]
+  enum class Filter { Game, Nearest, Bilinear, Anisotropic };
+  int msaa = 4;            // Samples per pixel for the 3D scene: 1, 2, 4 or 8.
+  int internal_scale = 1;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
+  bool separate_ui = true; // HUD/UI in its own non-antialiased layer at output resolution.
+  Filter world_filter = Filter::Game;
+  Filter ui_filter = Filter::Game;
+  int anisotropy = 16;
+  float world_lod_bias = 0.0f;  // Added to the game's LOD bias for 3D textures; negative = sharper.
+
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).
   int screenshot_key = 0x78;  // VK_F9: full-monitor capture to u9r_shots (parity checks).
+  int frame_dump_key = 0x79;  // VK_F10: log every draw batch of the next frame (d3d11 renderer).
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.
   double mouse_scale = 0.33;  // Virtual cursor pixels (game resolution) per raw mouse count.

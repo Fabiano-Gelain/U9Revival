@@ -63,6 +63,14 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - grTexLodBiasValue always 0.0; grTexMipMapMode always GR_MIPMAP_NEAREST_DITHER (2) with lodBlend 0; filters point or bilinear (min = mag); grTexCombineFunction DECAL/OTHER on TMU0, DECAL on TMU1.
 - Formats seen: RGB_565 (0xa) and ARGB_1555 (0xb); mip ranges like GR_LOD_256..GR_LOD_16 (0..4/0..5) and single-level textures.
 
+## Frame structure (F10 frame dumps, 2026-11-08: gameplay, backpack, book, dialogue, quit box)
+
+- Every draw uses depth mode W-buffer (2) with the test enabled and blend SRC_ALPHA / ONE_MINUS_SRC_ALPHA (alpha ONE/ZERO); the frame starts with grBufferClear (color 0x464646/0x474747, depth 0xffff).
+- Order: sky (1/w 4.8e-4..6.4e-4, no depth write) → world (1/w 1.5e-5..1.4e-4) → HUD/2D panels → translucent world (depth test, no write) and the Avatar's blob shadow (iterated color, untextured).
+- HUD, panels, text boxes and cursor are drawn on a flat plane at 1/w = 0.01017 (w ~ 98) with depth write on, point filtered, clamped, mipmapped; 3D never gets nearer than 1/w ~ 6.4e-4. The HUD's depth writes hide the post-HUD translucent world draws behind it.
+- The journal book is 3D geometry (1/w 6.6e-5..8.1e-5), not on the HUD plane.
+- Texture cutouts (foliage, grates, in-world cursor marker) use alpha test GREATER 0 (`at=4/0`), mostly point sampled without mips.
+
 ## Functions
 
 | Address | Name | Note |

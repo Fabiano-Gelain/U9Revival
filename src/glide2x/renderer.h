@@ -90,6 +90,7 @@ class Renderer {
   struct Snapshot {
     DrawConstants c;
     uint32_t blend, depth, sampler[kNumTmus];
+    uint32_t ui;  // Drawn into the UI layer (see push_tri).
     float lod_bias[kNumTmus];
     ID3D11ShaderResourceView* srv[kNumTmus];
   };
@@ -112,7 +113,12 @@ class Renderer {
   ID3D11SamplerState* sampler_state(uint32_t key, float lod_bias);
   void pace_frame();
   void read_back();
-  void draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader* ps, ID3D11SamplerState* smp);
+  void draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader* ps, ID3D11SamplerState* smp,
+                       ID3D11BlendState* blend = nullptr);
+  void compose();
+  void bind_target(int target);
+  void dump_note(const char* fmt, ...);
+  void dump_poll();
 
   template <class T>
   using Com = Microsoft::WRL::ComPtr<T>;
@@ -123,9 +129,18 @@ class Renderer {
   Com<IDXGISwapChain2> swapchain_;
   bool allow_tearing_ = false;
   Com<ID3D11RenderTargetView> backbuffer_rtv_;
+  // 3D scene at internal_scale x output size, multisampled; scene_srv_ views scene_ or, with MSAA,
+  // its resolve target. The UI layer (premultiplied alpha) and final_ (scene + UI) are output size.
   Com<ID3D11Texture2D> scene_;
   Com<ID3D11RenderTargetView> scene_rtv_;
+  Com<ID3D11Texture2D> scene_resolve_;
   Com<ID3D11ShaderResourceView> scene_srv_;
+  Com<ID3D11Texture2D> ui_;
+  Com<ID3D11RenderTargetView> ui_rtv_;
+  Com<ID3D11ShaderResourceView> ui_srv_;
+  Com<ID3D11Texture2D> final_;
+  Com<ID3D11RenderTargetView> final_rtv_;
+  Com<ID3D11ShaderResourceView> final_srv_;
   Com<ID3D11Texture2D> depth_;
   Com<ID3D11DepthStencilView> dsv_;
   Com<ID3D11Texture2D> readback_;
@@ -144,12 +159,12 @@ class Renderer {
   Com<ID3D11ShaderResourceView> lfb_srv_;
 
   Com<ID3D11VertexShader> vs_, vs_present_;
-  Com<ID3D11PixelShader> ps_, ps_present_, ps_lfb_;
+  Com<ID3D11PixelShader> ps_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_;
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_;
   Com<ID3D11RasterizerState> raster_;
   Com<ID3D11SamplerState> point_clamp_, linear_clamp_;
-  Com<ID3D11BlendState> opaque_;
+  Com<ID3D11BlendState> opaque_, premultiplied_, depth_only_;
   Com<ID3D11DepthStencilState> no_depth_;
   std::unordered_map<uint32_t, Com<ID3D11BlendState>> blend_cache_;
   std::unordered_map<uint32_t, Com<ID3D11DepthStencilState>> depth_cache_;
@@ -163,10 +178,22 @@ class Renderer {
   int64_t last_present_qpc_ = 0;
   GlideState st_;
   Snapshot snap_{};
+  // Glide state behind snap_ that the draw itself does not need; only for the frame dump.
+  struct SnapInfo {
+    int depth_mode;
+    struct {
+      uint32_t addr;
+      int small_lod, large_lod, aspect, format, min_filter;
+    } tex[kNumTmus];
+  } snap_info_{};
   Snapshot uploaded_{};
   bool dirty_ = true;
   bool constants_valid_ = false;
   bool pipeline_bound_ = false;
+  int bound_target_ = 0;  // 0 none, 1 scene, 2 UI layer
+  ID3D11PixelShader* bound_ps_ = nullptr;
+  bool cur_ui_ = false;   // Category of the geometry being pushed.
+  bool ui_used_ = false;  // UI layer has content since its last clear.
   std::vector<Vertex> verts_;
   UINT vb_offset_ = 0;
 
@@ -174,12 +201,25 @@ class Renderer {
   int game_w_ = 640, game_h_ = 480;
   int color_format_ = GR_COLORFORMAT_ARGB;
   int origin_ = GR_ORIGIN_UPPER_LEFT;
-  UINT scene_w_ = 0, scene_h_ = 0;
+  UINT scene_w_ = 0, scene_h_ = 0;  // Output size (game aspect at window height).
+  UINT rt_w_ = 0, rt_h_ = 0;        // 3D scene size = output size x internal scale.
+  int scale_ = 1, msaa_ = 1;
   D3D11_VIEWPORT present_vp_{};
   float gamma_ = 1.0f;
   double frame_period_qpc_ = 0.0;  // Emulated Voodoo refresh period, in QPC ticks.
   int64_t next_frame_qpc_ = 0;
   int vertex_stride_ = 0;  // 0 = not detected yet
+
+  // [Debug] FrameDumpKey: every batch of one frame, with screen bounds and 1/w range, to the log.
+  bool dump_active_ = false;
+  bool dump_key_down_ = false;
+  unsigned dump_count_ = 0, dump_batch_ = 0;
+  std::string dump_;
+  float dump_x_[2]{}, dump_y_[2]{}, dump_oow_[2]{};
+  void dump_reset_bounds() {
+    dump_x_[0] = dump_y_[0] = dump_oow_[0] = 1e30f;
+    dump_x_[1] = dump_y_[1] = dump_oow_[1] = -1e30f;
+  }
 
   // LFB emulation at game resolution.
   std::vector<uint16_t> lfb_read_;

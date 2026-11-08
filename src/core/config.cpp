@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cwchar>
 
 namespace u9r {
@@ -28,11 +29,29 @@ Config load() {
   c.borderless = GetPrivateProfileIntW(L"Display", L"Borderless", c.borderless, path) != 0;
   c.vsync = GetPrivateProfileIntW(L"Display", L"VSync", c.vsync, path) != 0;
   c.fps_limit = GetPrivateProfileIntW(L"Display", L"FpsLimit", c.fps_limit, path);
+  c.msaa = GetPrivateProfileIntW(L"Graphics", L"MSAA", c.msaa, path);
+  if (c.msaa != 1 && c.msaa != 2 && c.msaa != 4 && c.msaa != 8) c.msaa = 1;
+  c.internal_scale = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"InternalScale", c.internal_scale, path), 1, 4);
+  c.separate_ui = GetPrivateProfileIntW(L"Graphics", L"SeparateUI", c.separate_ui, path) != 0;
+  auto filter = [&](const wchar_t* key) {
+    GetPrivateProfileStringW(L"Graphics", key, L"game", buf, MAX_PATH, path);
+    if (_wcsicmp(buf, L"nearest") == 0) return Config::Filter::Nearest;
+    if (_wcsicmp(buf, L"bilinear") == 0) return Config::Filter::Bilinear;
+    if (_wcsicmp(buf, L"anisotropic") == 0) return Config::Filter::Anisotropic;
+    return Config::Filter::Game;
+  };
+  c.world_filter = filter(L"WorldFilter");
+  c.ui_filter = filter(L"UIFilter");
+  c.anisotropy = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"Anisotropy", c.anisotropy, path), 1, 16);
+  GetPrivateProfileStringW(L"Graphics", L"WorldLodBias", L"0", buf, MAX_PATH, path);
+  c.world_lod_bias = std::clamp(float(_wtof(buf)), -4.0f, 4.0f);
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
   GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x7A", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.overlay_key = key;  // Accepts 0x7A or 122.
   GetPrivateProfileStringW(L"Debug", L"ScreenshotKey", L"0x78", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.screenshot_key = key;
+  GetPrivateProfileStringW(L"Debug", L"FrameDumpKey", L"0x79", buf, MAX_PATH, path);
+  if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.frame_dump_key = key;
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
   GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);

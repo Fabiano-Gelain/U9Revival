@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -66,15 +67,25 @@ bool plausible(const GrVertex& v) {
          in(v.g, -1, 256) && in(v.b, -1, 256) && in(v.a, -1, 256);
 }
 
-Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* src, size_t len, const char* entry, const char* target) {
+Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* src, size_t len, const char* entry, const char* target,
+                                         const D3D_SHADER_MACRO* defines = nullptr) {
   Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-  HRESULT hr = D3DCompile(src, len, "u9r", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+  HRESULT hr = D3DCompile(src, len, "u9r", defines, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
                           &code, &errors);
   if (FAILED(hr)) {
     U9R_LOG("d3d11: shader %s failed: %s", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
     return nullptr;
   }
   return code;
+}
+
+// u9.exe's foreground window is its OFC frame (OFCBlackWindowClass), not the window Glide renders to,
+// so hotkeys check the owning process like screenshot_poll does.
+bool key_down_in_game(int vk) {
+  if (!(GetAsyncKeyState(vk) & 0x8000)) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+  return pid == GetCurrentProcessId();
 }
 
 }  // namespace
@@ -110,10 +121,17 @@ bool Renderer::init_device() {
 
   auto vs = compile(kShaderSource, sizeof(kShaderSource) - 1, "vs_main", "vs_5_0");
   auto ps = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_main", "ps_5_0");
+  const D3D_SHADER_MACRO per_sample[] = {{"PER_SAMPLE", "1"}, {nullptr, nullptr}};
+  auto pss = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_main", "ps_5_0", per_sample);
   auto vsp = compile(kPresentSource, sizeof(kPresentSource) - 1, "vs_present", "vs_5_0");
   auto psp = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_present", "ps_5_0");
   auto psl = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb", "ps_5_0");
-  if (!vs || !ps || !vsp || !psp || !psl) return false;
+  auto psd = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_downsample", "ps_5_0");
+  auto psc = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_copy", "ps_5_0");
+  if (!vs || !ps || !pss || !vsp || !psp || !psl || !psd || !psc) return false;
+  device_->CreatePixelShader(pss->GetBufferPointer(), pss->GetBufferSize(), nullptr, &ps_sample_);
+  device_->CreatePixelShader(psd->GetBufferPointer(), psd->GetBufferSize(), nullptr, &ps_downsample_);
+  device_->CreatePixelShader(psc->GetBufferPointer(), psc->GetBufferSize(), nullptr, &ps_copy_);
   device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vs_);
   device_->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &ps_);
   device_->CreateVertexShader(vsp->GetBufferPointer(), vsp->GetBufferSize(), nullptr, &vs_present_);
@@ -157,6 +175,15 @@ bool Renderer::init_device() {
   D3D11_BLEND_DESC bd{};
   bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   device_->CreateBlendState(&bd, &opaque_);
+  bd.RenderTarget[0].RenderTargetWriteMask = 0;
+  device_->CreateBlendState(&bd, &depth_only_);
+  auto& pm = bd.RenderTarget[0];
+  pm.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  pm.BlendEnable = TRUE;
+  pm.SrcBlend = pm.SrcBlendAlpha = D3D11_BLEND_ONE;
+  pm.DestBlend = pm.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+  pm.BlendOp = pm.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+  device_->CreateBlendState(&bd, &premultiplied_);
   D3D11_DEPTH_STENCIL_DESC dd{};
   device_->CreateDepthStencilState(&dd, &no_depth_);
 
@@ -225,30 +252,61 @@ bool Renderer::create_targets(HWND hwnd) {
             LONG(present_vp_.TopLeftY + scene_h_)};
   set_input_mapping(hwnd, game_w_, game_h_, view);
 
+  scale_ = config().internal_scale;
+  rt_w_ = scene_w_ * scale_;
+  rt_h_ = scene_h_ * scale_;
+  msaa_ = config().msaa;
+  for (; msaa_ > 1; msaa_ /= 2) {
+    UINT qc = 0, qd = 0;
+    device_->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, msaa_, &qc);
+    device_->CheckMultisampleQualityLevels(DXGI_FORMAT_D32_FLOAT, msaa_, &qd);
+    if (qc && qd) break;
+  }
+
   D3D11_TEXTURE2D_DESC td{};
-  td.Width = scene_w_;
-  td.Height = scene_h_;
+  td.Width = rt_w_;
+  td.Height = rt_h_;
   td.MipLevels = 1;
   td.ArraySize = 1;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  td.SampleDesc.Count = 1;
-  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  td.SampleDesc.Count = msaa_;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | (msaa_ > 1 ? 0 : D3D11_BIND_SHADER_RESOURCE);
   device_->CreateTexture2D(&td, nullptr, &scene_);
   device_->CreateRenderTargetView(scene_.Get(), nullptr, &scene_rtv_);
-  device_->CreateShaderResourceView(scene_.Get(), nullptr, &scene_srv_);
+  td.SampleDesc.Count = 1;
+  if (msaa_ > 1) {
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    device_->CreateTexture2D(&td, nullptr, &scene_resolve_);
+    device_->CreateShaderResourceView(scene_resolve_.Get(), nullptr, &scene_srv_);
+  } else {
+    device_->CreateShaderResourceView(scene_.Get(), nullptr, &scene_srv_);
+  }
+
+  td.SampleDesc.Count = msaa_;
+  td.Format = DXGI_FORMAT_D32_FLOAT;
+  td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  device_->CreateTexture2D(&td, nullptr, &depth_);
+  device_->CreateDepthStencilView(depth_.Get(), nullptr, &dsv_);
+
+  td.Width = scene_w_;
+  td.Height = scene_h_;
+  td.SampleDesc.Count = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  device_->CreateTexture2D(&td, nullptr, &ui_);
+  device_->CreateRenderTargetView(ui_.Get(), nullptr, &ui_rtv_);
+  device_->CreateShaderResourceView(ui_.Get(), nullptr, &ui_srv_);
+  device_->CreateTexture2D(&td, nullptr, &final_);
+  device_->CreateRenderTargetView(final_.Get(), nullptr, &final_rtv_);
+  device_->CreateShaderResourceView(final_.Get(), nullptr, &final_srv_);
 
   td.BindFlags = 0;
   td.Usage = D3D11_USAGE_STAGING;
   td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   device_->CreateTexture2D(&td, nullptr, &readback_);
 
-  td.Format = DXGI_FORMAT_D32_FLOAT;
   td.Usage = D3D11_USAGE_DEFAULT;
   td.CPUAccessFlags = 0;
-  td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-  device_->CreateTexture2D(&td, nullptr, &depth_);
-  device_->CreateDepthStencilView(depth_.Get(), nullptr, &dsv_);
-
   td.Width = game_w_;
   td.Height = game_h_;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -258,14 +316,18 @@ bool Renderer::create_targets(HWND hwnd) {
   lfb_read_.assign(size_t(game_w_) * game_h_, 0);
   lfb_write_.assign(size_t(game_w_) * game_h_, 0);
 
-  if (!scene_rtv_ || !dsv_ || !readback_ || !lfb_srv_) {
+  if (!scene_rtv_ || !scene_srv_ || !dsv_ || !ui_srv_ || !final_srv_ || !readback_ || !lfb_srv_) {
     U9R_LOG("d3d11: render target creation failed");
     return false;
   }
   float black[4] = {0, 0, 0, 1};
+  float clear[4] = {};
   ctx_->ClearRenderTargetView(scene_rtv_.Get(), black);
+  ctx_->ClearRenderTargetView(ui_rtv_.Get(), clear);
   ctx_->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-  U9R_LOG("d3d11: game %dx%d, window %ux%u, scene %ux%u", game_w_, game_h_, win_w, win_h, scene_w_, scene_h_);
+  ui_used_ = false;
+  U9R_LOG("d3d11: game %dx%d, window %p %ux%u, output %ux%u, scene %ux%u msaa %d, separate ui %d", game_w_, game_h_,
+          static_cast<void*>(hwnd), win_w, win_h, scene_w_, scene_h_, rt_w_, rt_h_, msaa_, config().separate_ui);
   pipeline_bound_ = false;
   return true;
 }
@@ -279,7 +341,14 @@ void Renderer::release_targets() {
   swapchain_.Reset();
   scene_.Reset();
   scene_rtv_.Reset();
+  scene_resolve_.Reset();
   scene_srv_.Reset();
+  ui_.Reset();
+  ui_rtv_.Reset();
+  ui_srv_.Reset();
+  final_.Reset();
+  final_rtv_.Reset();
+  final_srv_.Reset();
   depth_.Reset();
   dsv_.Reset();
   readback_.Reset();
@@ -334,15 +403,29 @@ void Renderer::bind_pipeline() {
   ctx_->IASetVertexBuffers(0, 1, vb_.GetAddressOf(), &stride, &offset);
   ctx_->VSSetShader(vs_.Get(), nullptr, 0);
   ctx_->PSSetShader(ps_.Get(), nullptr, 0);
+  bound_ps_ = ps_.Get();
   ID3D11Buffer* cbs[] = {cb_draw_.Get(), cb_fog_.Get()};
   ctx_->PSSetConstantBuffers(0, 2, cbs);
   ctx_->PSSetSamplers(2, 1, point_clamp_.GetAddressOf());
   ctx_->RSSetState(raster_.Get());
-  D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
-  ctx_->RSSetViewports(1, &vp);
-  ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), dsv_.Get());
+  bound_target_ = 0;
   pipeline_bound_ = true;
   constants_valid_ = false;
+}
+
+// target: 1 = 3D scene (internal scale, MSAA, depth), 2 = UI layer (output size, no depth).
+void Renderer::bind_target(int target) {
+  if (bound_target_ == target) return;
+  if (target == 1) {
+    D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
+    ctx_->RSSetViewports(1, &vp);
+    ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), dsv_.Get());
+  } else {
+    D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
+    ctx_->RSSetViewports(1, &vp);
+    ctx_->OMSetRenderTargets(1, ui_rtv_.GetAddressOf(), nullptr);
+  }
+  bound_target_ = target;
 }
 
 void Renderer::unpack_color(GrColor_t c, float out[4]) const {
@@ -379,21 +462,34 @@ void Renderer::snapshot() {
   unpack_color(st_.chroma_color, c.chroma_color);
   c.misc[0] = float(st_.alpha_ref);
 
+  const Config& cfg = config();
+  const Config::Filter filter = cur_ui_ ? cfg.ui_filter : cfg.world_filter;
   for (int i = 0; i < kNumTmus; ++i) {
     const TmuState& t = st_.tmu[i];
+    uint32_t min = t.min_filter, mag = t.mag_filter, aniso = 0;
+    switch (filter) {
+      case Config::Filter::Nearest: min = mag = GR_TEXTUREFILTER_POINT_SAMPLED; break;
+      case Config::Filter::Bilinear: min = mag = GR_TEXTUREFILTER_BILINEAR; break;
+      case Config::Filter::Anisotropic: min = mag = GR_TEXTUREFILTER_BILINEAR, aniso = 1; break;
+      default: break;
+    }
     // Glide s/t span 0..256 along the texture's longer side, at every LOD.
     int w = t.aspect <= 3 ? 8 : 8 >> (t.aspect - 3);  // relative size, 1..8
     int h = t.aspect >= 3 ? 8 : 8 >> (3 - t.aspect);
     c.tex_scale[i * 2 + 0] = 8.0f / (256.0f * w);
     c.tex_scale[i * 2 + 1] = 8.0f / (256.0f * h);
     s.srv[i] = t.sourced ? texmem_.resolve(i, t.addr) : nullptr;
-    s.sampler[i] = uint32_t(t.min_filter) | (t.mag_filter << 1) | (t.clamp_s << 2) | (t.clamp_t << 3) |
+    s.sampler[i] = min | (mag << 1) | (t.clamp_s << 2) | (t.clamp_t << 3) | (aniso << 6) |
                    ((t.mipmap_mode != GR_MIPMAP_DISABLE) << 4) |
                    // NEAREST_DITHER dithers between two mip levels on the Voodoo; a linear mip blend is the
                    // noise-free equivalent (stock nGlide also maps it to D3DTEXF_LINEAR). u9.exe uses it.
                    ((t.lod_blend != 0 || t.mipmap_mode == GR_MIPMAP_NEAREST_DITHER) << 5);
-    s.lod_bias[i] = t.lod_bias;
+    s.lod_bias[i] = t.lod_bias + (cur_ui_ ? 0.0f : cfg.world_lod_bias);
   }
+  // Only plain alpha blending composites exactly as premultiplied alpha; u9.exe uses nothing else
+  // (frame dumps 2026-11-08), anything else stays in the scene.
+  s.ui = cfg.separate_ui && cur_ui_ && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
+         st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA;
 
   s.blend = uint32_t(st_.blend_rgb_src) | (st_.blend_rgb_dst << 8) | (st_.blend_a_src << 16) | (st_.blend_a_dst << 24);
   if (st_.depth_mode == GR_DEPTHBUFFER_DISABLE) {
@@ -407,6 +503,13 @@ void Renderer::snapshot() {
   if (std::memcmp(&s, &snap_, sizeof(s)) != 0) {
     flush();
     snap_ = s;
+    if (dump_active_) {
+      snap_info_.depth_mode = st_.depth_mode;
+      for (int i = 0; i < kNumTmus; ++i) {
+        const TmuState& t = st_.tmu[i];
+        snap_info_.tex[i] = {t.sourced ? t.addr : 0xffffffffu, t.small_lod, t.large_lod, t.aspect, t.format, t.min_filter};
+      }
+    }
   }
   dirty_ = false;
 }
@@ -463,6 +566,17 @@ void Renderer::flush() {
     verts_.clear();
     return;
   }
+  if (dump_active_) {
+    const auto& c = snap_.c;
+    const auto& t = snap_info_.tex;
+    dump_note("b%-4u ui=%u v=%-5zu dm=%d dk=%02x bl=%08x fog=%u at=%u/%.0f cc=%u/%u/%u/%u ac=%u/%u/%u/%u tc0=%u/%u "
+              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x t1=%x x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g",
+              dump_batch_++, snap_.ui, verts_.size(), snap_info_.depth_mode, snap_.depth, snap_.blend, c.flags[2], c.flags[1],
+              c.misc[0], c.cc[0], c.cc[1], c.cc[2], c.cc[3], c.ac[0], c.ac[1], c.ac[2], c.ac[3], c.tc0[0], c.tc0[2],
+              t[0].addr, t[0].large_lod, t[0].small_lod, t[0].aspect, t[0].format, t[0].min_filter, snap_.sampler[0],
+              t[1].addr, dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1]);
+    dump_reset_bounds();
+  }
   bind_pipeline();
   gpu_mark(0);
 
@@ -475,8 +589,19 @@ void Renderer::flush() {
     uploaded_.c = snap_.c;
     constants_valid_ = true;
   }
-  ctx_->OMSetBlendState(blend_state(snap_.blend), nullptr, 0xffffffff);
-  ctx_->OMSetDepthStencilState(depth_state(snap_.depth), 0);
+  ID3D11BlendState* blend = blend_state(snap_.blend);
+  ID3D11DepthStencilState* depth = depth_state(snap_.depth);
+  // UI layer: same color blend, alpha accumulates coverage (one + inv src alpha) so the layer is
+  // premultiplied and composites over the scene exactly like blending onto it directly.
+  ID3D11BlendState* ui_blend =
+      snap_.ui ? blend_state((snap_.blend & 0xffff) | (GR_BLEND_ONE << 16) | (GR_BLEND_ONE_MINUS_SRC_ALPHA << 24)) : nullptr;
+  if (snap_.ui) ui_used_ = true;
+  const bool cutout = snap_.c.flags[1] != GR_CMP_ALWAYS || (snap_.c.flags[0] & 64);
+  ID3D11PixelShader* ps = msaa_ > 1 && cutout ? ps_sample_.Get() : ps_.Get();
+  if (ps != bound_ps_) {
+    ctx_->PSSetShader(ps, nullptr, 0);
+    bound_ps_ = ps;
+  }
   ID3D11SamplerState* samplers[kNumTmus];
   for (int i = 0; i < kNumTmus; ++i) samplers[i] = sampler_state(snap_.sampler[i], snap_.lod_bias[i]);
   ctx_->PSSetSamplers(0, kNumTmus, samplers);
@@ -495,7 +620,24 @@ void Renderer::flush() {
     if (FAILED(ctx_->Map(vb_.Get(), 0, mode, 0, &m))) break;
     std::memcpy(static_cast<uint8_t*>(m.pData) + vb_offset_, verts_.data() + done, chunk_bytes);
     ctx_->Unmap(vb_.Get(), 0);
-    ctx_->Draw(chunk, vb_offset_ / sizeof(Vertex));
+    const UINT first = vb_offset_ / sizeof(Vertex);
+    if (snap_.ui) {
+      bind_target(2);
+      ctx_->OMSetBlendState(ui_blend, nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
+      ctx_->Draw(chunk, first);
+      // The HUD also writes depth (a 1/w = 0.0102 plane), which hides the translucent world geometry
+      // and the Avatar's shadow that u9.exe draws after it; keep that by writing it into the scene.
+      bind_target(1);
+      ctx_->OMSetBlendState(depth_only_.Get(), nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(depth, 0);
+      ctx_->Draw(chunk, first);
+    } else {
+      bind_target(1);
+      ctx_->OMSetBlendState(blend, nullptr, 0xffffffff);
+      ctx_->OMSetDepthStencilState(depth, 0);
+      ctx_->Draw(chunk, first);
+    }
     vb_offset_ += chunk_bytes;
     done += chunk;
   }
@@ -541,6 +683,10 @@ ID3D11SamplerState* Renderer::sampler_state(uint32_t key, float lod_bias) {
     D3D11_SAMPLER_DESC sd{};
     UINT min = key & 1, mag = (key >> 1) & 1, mip = (key >> 5) & 1;
     sd.Filter = D3D11_FILTER((min << 4) | (mag << 2) | mip);
+    if (key & 64) {
+      sd.Filter = D3D11_FILTER_ANISOTROPIC;
+      sd.MaxAnisotropy = config().anisotropy;
+    }
     sd.AddressU = (key & 4) ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
     sd.AddressV = (key & 8) ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
     sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -552,6 +698,11 @@ ID3D11SamplerState* Renderer::sampler_state(uint32_t key, float lod_bias) {
 }
 
 void Renderer::push(const GrVertex& v) {
+  if (dump_active_) {
+    dump_x_[0] = std::min(dump_x_[0], v.x), dump_x_[1] = std::max(dump_x_[1], v.x);
+    dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
+    dump_oow_[0] = std::min(dump_oow_[0], v.oow), dump_oow_[1] = std::max(dump_oow_[1], v.oow);
+  }
   Vertex o;
   float oow = v.oow > 0.0f ? v.oow : 1.0f;
   float w = 1.0f / oow;
@@ -584,7 +735,24 @@ void Renderer::push(const GrVertex& v) {
   verts_.push_back(o);
 }
 
+namespace {
+
+// u9.exe draws its HUD and 2D panels on a flat plane at 1/w = 0.01017 (w ~ 98); 3D geometry never
+// gets nearer than 1/w ~ 6.4e-4 (frame dumps 2026-11-08: gameplay, backpack, book, dialogue, quit box).
+bool is_ui_plane(const GrVertex& a, const GrVertex& b, const GrVertex& c) {
+  constexpr float kMinUiOow = 0.002f;
+  float lo = std::min({a.oow, b.oow, c.oow}), hi = std::max({a.oow, b.oow, c.oow});
+  return lo >= kMinUiOow && hi - lo <= lo * 1e-4f;
+}
+
+}  // namespace
+
 void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c) {
+  bool ui = is_ui_plane(a, b, c);
+  if (ui != cur_ui_) {
+    cur_ui_ = ui;
+    dirty_ = true;
+  }
   if (dirty_) snapshot();
   push(a);
   push(b);
@@ -684,10 +852,16 @@ void Renderer::fog_table(const uint8_t* table) {
 void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
   if (!scene_rtv_) return;
   flush();
+  if (dump_active_) dump_note("clear color=%08x alpha=%u depth=%04x mask=%d", color, alpha, depth, st_.depth_mask);
   float c[4];
   unpack_color(color, c);
   c[3] = alpha / 255.0f;
   ctx_->ClearRenderTargetView(scene_rtv_.Get(), c);
+  if (ui_used_) {
+    float none[4] = {};
+    ctx_->ClearRenderTargetView(ui_rtv_.Get(), none);
+    ui_used_ = false;
+  }
   if (st_.depth_mask) {
     bool w_mode = st_.depth_mode == GR_DEPTHBUFFER_WBUFFER || st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS;
     float d = w_mode ? (depth >= 0xfff0 ? 0.0f : 1.0f) : depth / 65535.0f;
@@ -695,7 +869,8 @@ void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
   }
 }
 
-void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader* ps, ID3D11SamplerState* smp) {
+void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader* ps, ID3D11SamplerState* smp,
+                               ID3D11BlendState* blend) {
   ctx_->IASetInputLayout(nullptr);
   ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
@@ -703,7 +878,7 @@ void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader*
   ctx_->PSSetShaderResources(0, 1, &srv);
   ctx_->PSSetSamplers(0, 1, &smp);
   ctx_->PSSetConstantBuffers(0, 1, cb_present_.GetAddressOf());
-  ctx_->OMSetBlendState(opaque_.Get(), nullptr, 0xffffffff);
+  ctx_->OMSetBlendState(blend ? blend : opaque_.Get(), nullptr, 0xffffffff);
   ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
   ctx_->RSSetState(raster_.Get());
   ctx_->Draw(3, 0);
@@ -712,6 +887,23 @@ void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader*
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
+}
+
+// final_ = scene (MSAA resolved, SSAA box-filtered to output size) + UI layer on top.
+void Renderer::compose() {
+  flush();
+  if (msaa_ > 1) ctx_->ResolveSubresource(scene_resolve_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+  float params[4] = {1.0f / gamma_, float(scale_), 0, 0};
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(ctx_->Map(cb_present_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+    std::memcpy(m.pData, params, sizeof(params));
+    ctx_->Unmap(cb_present_.Get(), 0);
+  }
+  D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
+  ctx_->OMSetRenderTargets(1, final_rtv_.GetAddressOf(), nullptr);
+  ctx_->RSSetViewports(1, &vp);
+  draw_fullscreen(scene_srv_.Get(), scale_ > 1 ? ps_downsample_.Get() : ps_copy_.Get(), point_clamp_.Get());
+  if (ui_used_) draw_fullscreen(ui_srv_.Get(), ps_copy_.Get(), point_clamp_.Get(), premultiplied_.Get());
 }
 
 // grBufferSwap blocks until the next emulated Voodoo refresh, like stock nGlide (whose swap takes
@@ -767,18 +959,13 @@ void Renderer::swap() {
   pace_frame();
   const int64_t t_paced = qpc_now();
 
-  float params[4] = {1.0f / gamma_, 0, 0, 0};
-  D3D11_MAPPED_SUBRESOURCE m;
-  if (SUCCEEDED(ctx_->Map(cb_present_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-    std::memcpy(m.pData, params, sizeof(params));
-    ctx_->Unmap(cb_present_.Get(), 0);
-  }
+  compose();
   float black[4] = {0, 0, 0, 1};
   ctx_->OMSetRenderTargets(1, backbuffer_rtv_.GetAddressOf(), nullptr);
   ctx_->ClearRenderTargetView(backbuffer_rtv_.Get(), black);
   ctx_->RSSetViewports(1, &present_vp_);
   bool exact = UINT(present_vp_.Width) == scene_w_ && UINT(present_vp_.Height) == scene_h_;
-  draw_fullscreen(scene_srv_.Get(), ps_present_.Get(), exact ? point_clamp_.Get() : linear_clamp_.Get());
+  draw_fullscreen(final_srv_.Get(), ps_present_.Get(), exact ? point_clamp_.Get() : linear_clamp_.Get());
 
   const int64_t t_present = qpc_now();
   if (last_present_qpc_) {
@@ -787,8 +974,8 @@ void Renderer::swap() {
     overlay_.add_frame(float(1000.0 * double(t_present - last_present_qpc_) / double(f.QuadPart)));
   }
   last_present_qpc_ = t_present;
-  // Polled here because the game owns the window procedure; edge-triggered, foreground only.
-  bool key = GetForegroundWindow() == hwnd_ && (GetAsyncKeyState(config().overlay_key) & 0x8000);
+  // Polled here because the game owns the window procedure; edge-triggered.
+  bool key = key_down_in_game(config().overlay_key);
   if (key && !overlay_key_down_) overlay_on_ = !overlay_on_;
   overlay_key_down_ = key;
   if (overlay_on_ && overlay_ready_) {
@@ -841,11 +1028,43 @@ void Renderer::swap() {
   }
   // FLIP_DISCARD unbinds the back buffer after Present.
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+  dump_poll();
+}
+
+void Renderer::dump_note(const char* fmt, ...) {
+  char line[512];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(line, sizeof(line), fmt, args);
+  va_end(args);
+  dump_ += line;
+  dump_ += '\n';
+}
+
+// Runs after Present: closes a dump that covered the frame just presented, or arms one for the next.
+void Renderer::dump_poll() {
+  if (dump_active_) {
+    dump_active_ = false;
+    U9R_LOG("frame dump %u (dm: depth mode, dk: depth key en|func<<1|mask<<4, bl: blend src|dst<<8|asrc<<16|adst<<24, "
+            "smp: min|mag<<1|clampS<<2|clampT<<3|mip<<4|mipblend<<5)\n%s",
+            dump_count_++, dump_.c_str());
+    dump_.clear();
+  }
+  bool key = key_down_in_game(config().frame_dump_key);
+  if (key && !dump_key_down_) {
+    dump_active_ = true;
+    dump_batch_ = 0;
+    dump_reset_bounds();
+    snap_ = Snapshot{};  // Forces snapshot() to record snap_info_ for the first batch.
+    dirty_ = true;
+  }
+  dump_key_down_ = key;
 }
 
 void Renderer::read_back() {
-  flush();
-  ctx_->CopyResource(readback_.Get(), scene_.Get());
+  if (dump_active_) dump_note("lfb read");
+  compose();
+  ctx_->CopyResource(readback_.Get(), final_.Get());
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
   for (int y = 0; y < game_h_; ++y) {
@@ -936,8 +1155,9 @@ void Renderer::lfb_unlock(int type, int buffer) {
   if (!any) return;
 
   flush();
+  if (dump_active_) dump_note("lfb write buffer=%d mode=%d", buffer, lfb_write_mode_);
   ctx_->UpdateSubresource(lfb_tex_.Get(), 0, nullptr, rgba.data(), game_w_ * 4, 0);
-  D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
+  D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
   draw_fullscreen(lfb_srv_.Get(), ps_lfb_.Get(), point_clamp_.Get());

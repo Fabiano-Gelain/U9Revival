@@ -22,10 +22,14 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
   - F9 desktop-duplication screenshots in both modes; fog, alpha, colors, sky, HUD and lighting match (mean color within 0.2/255). Remaining difference is texture sharpness: nGlide applies MIPMAPLODBIAS = smallLod − 8 (see RE_NOTES); ours keeps real Voodoo LOD. Sharpness/anisotropic options belong to M2.
 
 ## M2 — Image quality
-- [ ] MSAA and SSAA (internal scale), optional SMAA
-- [ ] Texture filtering per category: 3D world / 2D UI, each nearest | bilinear | anisotropic
-- [ ] UI pass rendered separately without AA
-- [ ] All options in `u9remaster.ini`
+- [x] MSAA and SSAA (internal scale), optional SMAA
+  - `MSAA` 1/2/4/8 + `InternalScale` 1..4 (box-filtered). Alpha-tested/chroma-keyed draws run the pixel shader per sample, so foliage/grate cutouts are antialiased too. SMAA not implemented (not needed: MSAA + per-sample cutouts + SSAA cover it).
+- [x] Texture filtering per category: 3D world / 2D UI, each nearest | bilinear | anisotropic
+  - `WorldFilter` / `UIFilter` = game | nearest | bilinear | anisotropic, `Anisotropy`, `WorldLodBias`. UI = triangles on the flat 1/w = 0.01017 HUD plane (see RE_NOTES).
+- [x] UI pass rendered separately without AA
+  - UI layer at output resolution (premultiplied alpha), composited over the resolved scene; UI also writes depth into the scene so post-HUD world draws stay occluded like the original.
+- [x] All options in `u9remaster.ini`
+  - `[Graphics]` section; F10 frame dump (`[Debug] FrameDumpKey`) logs every batch of one frame.
 
 ## M3 — Widescreen
 - [ ] Locate projection/FOV setup (start from `CameraZoom` xrefs) and patch for Hor+
@@ -38,6 +42,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [ ] Replace `timeGetTime` timing with high-resolution timer where it drives frame logic
 - [ ] Find frame-rate-dependent logic (animation, physics, `SpeedFactor`) and decouple or fix timestep
 - [ ] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*`
+- [ ] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it
 
 ## M5 — Draw distance and lighting
 - [ ] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge
