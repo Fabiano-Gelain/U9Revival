@@ -91,9 +91,36 @@ void* __fastcall spaces_ctor(void* self, void* edx) {
   return r;
 }
 
+// Actor position (0x4f3bb0, thiscall(actor, out) -> out; actors are 0x13c-byte records at [0x98f31c]):
+// it resolves the actor's world object via [0x98f320][index + 1], else [0x91f0e0]+0xd0 -> +0x34 base +
+// actor[0]. With neither (object not loaded) it still binds a null script context (0x4c3910) and
+// reads its variables 0x46/0x47 through handle 0 -> null deref at 0x4bf619. At long draw distances the
+// object simulation (0x57def0 -> 0x580c76 -> vtable +0xe8) reaches such actors within ~10 s in town.
+// Return the position stored in the actor instead: the engine's own fallback when those variables are
+// unset (actor[0x17..0x19]).
+using ActorPosFn = uint32_t*(__fastcall*)(uint32_t* actor, void*, uint32_t* out);
+ActorPosFn orig_actor_pos;
+int g_actor_fallbacks = 0;
+
+uint32_t* __fastcall actor_pos(uint32_t* actor, void* edx, uint32_t* out) {
+  const uintptr_t base = *reinterpret_cast<const uintptr_t*>(0x98f31c);
+  const uint32_t index = uint32_t((reinterpret_cast<uintptr_t>(actor) - base) / 0x13c) & 0xffff;
+  const auto* objects = *reinterpret_cast<const uint32_t* const*>(0x98f320);
+  if (objects[index + 1] == 0 && actor[0] == 0) {
+    if (g_actor_fallbacks++ < 8) U9R_LOG("actor %u has no world object: using its stored position", index);
+    out[0] = actor[0x17];
+    out[1] = actor[0x18];
+    out[2] = actor[0x19];
+    return out;
+  }
+  return orig_actor_pos(actor, edx, out);
+}
+
 }  // namespace
 
 void install() {
+  static const uint8_t k_actor_pos[] = {0x6a, 0xff, 0x68, 0x88, 0xda, 0x72, 0x00};
+  hook::install(0x4f3bb0, k_actor_pos, &actor_pos, &orig_actor_pos, "actor position (0x4f3bb0)");
   if (config().draw_distance <= 0 && !config().lods_from_avatar && config().object_cull_size <= 0 &&
       config().portal_range <= 0)
     return;

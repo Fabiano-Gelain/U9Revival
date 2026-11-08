@@ -54,7 +54,10 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 ## M5 — Draw distance and lighting
 - [x] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge ([World] DrawDistance/ObjectDistance/FogScale/LODsFromAvatar/PortalRange, texture slot pool up to 256 MB/TMU, fast __ftol, Voodoo W-depth quantization)
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
+- [ ] Study: screen-space reflections on water — identify water surfaces in the draw stream (texture/state signature), check what the depth buffer and reconstructed normals give us, and evaluate SSR quality/cost against the original look
+- [x] Crash ~10 s into the town save at DrawDistance 20000 (0x4bf619: actor without world object, 0x4f3bb0); guard returns the actor's stored position (hit once for actor 194, no crash)
 - [ ] Journal open hitch (~28 ms): our synchronous grLfbReadRegion GPU readback is ~7 ms of it; consider a cheaper readback
+- [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Optional texture replacement by hash (dump + load)
 
@@ -65,8 +68,10 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [ ] Controller glyphs/prompts not required for v1
 
 ## M7 — World-space rendering (advanced)
-- [ ] Capture geometry before the engine's software transform (at DrawDistance 20000 the town view costs ~12 ms of single-threaded render per frame, scaling with triangles; see RE_NOTES M5)
+- [x] Capture geometry before the engine's software transform: `[Performance] MeshFastPath` replaces 0x5624e0; opaque triangles in front of the near plane (~89%) go straight to D3D11 with GPU clipping, the rest keep the engine path. Bit-exact vs the engine (`[Debug] VerifyMeshPath`, 55.9M triangles, 0 mismatches); town render work 9.7 → 6.4 ms, p99 22 → 17.3 ms. The per-vertex projection in 0x55fb40 still runs on the CPU (next step if needed: camera-space vertices to the GPU)
+- [ ] Study: multithreading gains — profile the single-threaded frame (software transform, culling, mesh processing, Glide submission) and estimate what can run in parallel (e.g. transform/culling worker threads, render submission on its own thread) before committing to an implementation
 - [ ] Real shadow maps and per-pixel lighting
+- [ ] Camera shakes entering the tavern by the side stairs (also at 60 fps). Compare with stock nGlide first: original bug or ours?
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4)
 
 ## M8 — Physics and interactivity (advanced)

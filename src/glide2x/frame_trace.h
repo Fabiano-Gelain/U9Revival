@@ -15,6 +15,11 @@ void swap_begin();
 void swap_end();
 void add_pace(int64_t qpc_ticks);
 
+// Around each camera mesh draw (0x5624e0), see mesh_path.cpp. Only call when enabled().
+void mesh_begin(int geometry_tris);
+void mesh_end();
+void count_fast_tri();
+
 void count_tri();
 void count_poly();
 void count_tex_download(uint32_t bytes);

@@ -22,8 +22,9 @@ namespace u9r::frame_trace {
 namespace {
 
 // Engine phases, measured inclusive (nested zones overlap: Logic runs inside Tick).
-enum Zone { kUpdate, kRender, kTick, kLogic, kSound, kSwap, kPace, kWait, kZones };
-const char* const kZoneNames[kZones] = {"update", "render", "tick", "logic", "sound", "swap", "pace", "wait"};
+enum Zone { kUpdate, kRender, kTick, kLogic, kSound, kSwap, kPace, kWait, kObjects, kMesh, kCamList, kZones };
+const char* const kZoneNames[kZones] = {"update", "render", "tick", "logic", "sound", "swap", "pace", "wait",
+                                       "objects", "mesh", "camlist"};
 
 bool g_enabled = false;
 DWORD g_main_tid = 0;
@@ -36,6 +37,9 @@ struct Frame {
   int last_dt = -1;  // ms the game's GameTick passed to its logic update (0x49f610).
   int wait_n = 0;
   int tris = 0, polys = 0, tex_n = 0;
+  // Mesh path 0x5624e0: calls, triangles in the drawn geometry, Glide tris/polys it issued, triangles
+  // our fast path drew.
+  int meshes = 0, mesh_tris = 0, mesh_gtris = 0, mesh_gpolys = 0, mesh_fast = 0;
   uint32_t tex_bytes = 0;
   int64_t tex_flush = 0, tex_create = 0;
 } g_frame;
@@ -80,12 +84,15 @@ struct Scope {
 // original returns a value (the Scope destructor's QPC call would clobber it otherwise).
 using PlainFn = uint64_t(__fastcall*)(void*, void*);
 using LogicFn = void(__fastcall*)(void*, void*, int);
-PlainFn orig_update, orig_render, orig_tick, orig_sound;
+PlainFn orig_update, orig_render, orig_tick, orig_sound, orig_objects, orig_camlist;
 LogicFn orig_logic;
 
 uint64_t __fastcall hk_render(void* c, void* d) { Scope s(kRender); return orig_render(c, d); }
 uint64_t __fastcall hk_tick(void* c, void* d) { Scope s(kTick); return orig_tick(c, d); }
 uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_sound(c, d); }
+uint64_t __fastcall hk_objects(void* c, void* d) { Scope s(kObjects); return orig_objects(c, d); }
+uint64_t __fastcall hk_camlist(void* c, void* d) { Scope s(kCamList); return orig_camlist(c, d); }
+
 // Sampling profiler for long logic steps (world chunk loads cost 16-28 ms inside 0x49f610): while
 // logic has run for more than kSampleAfterMs, a thread suspends the main thread about every
 // millisecond and records EIP plus the EBP-chain return addresses (u9.exe keeps frame pointers).
@@ -343,7 +350,8 @@ void open_file() {
   g_buf =
       "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
       "ticks,game_dt,gtc_delta,faults,read_n,read_kb,read_ms,open_n,open_ms,map_n,tris,polys,tex_n,tex_kb,"
-      "tex_flush_ms,tex_create_ms,marker,flushed\n";
+      "tex_flush_ms,tex_create_ms,marker,flushed,objects_ms,mesh_ms,camlist_ms,meshes,mesh_tris,mesh_gtris,"
+      "mesh_gpolys,mesh_fast\n";
 }
 
 DWORD page_faults() {
@@ -373,6 +381,11 @@ void install() {
   if (!game_timing::active()) hook::install(0x49cef0, k_tick, &hk_tick, &orig_tick, "GameTick (0x49cef0)");
   hook::install(0x49f610, k_logic, &hk_logic, &orig_logic, "game logic (0x49f610)");
   hook::install(0x585540, k_sound, &hk_sound, &orig_sound, "0x585540");
+  // M7 render breakdown, see docs/RE_NOTES.md (M7 mesh pipeline).
+  static const uint8_t k_objects[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x58, 0x53};
+  static const uint8_t k_camlist[] = {0x53, 0x8b, 0xd9, 0x56, 0x8b, 0xb3, 0x34, 0x01};
+  hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40)");
+  hook::install(0x55fae0, k_camlist, &hk_camlist, &orig_camlist, "camera list draw (0x55fae0)");
 
   HMODULE exe = GetModuleHandleW(nullptr);
   iat(exe, "ReadFile", &hk_read, &next_read);
@@ -389,8 +402,30 @@ void install() {
   }
 }
 
-void count_tri() { ++g_frame.tris; }
-void count_poly() { ++g_frame.polys; }
+int64_t g_mesh_t0 = 0;
+
+void mesh_begin(int geometry_tris) {
+  ++g_frame.meshes;
+  g_frame.mesh_tris += geometry_tris;
+  g_active |= 1u << kMesh;
+  g_mesh_t0 = now();
+}
+
+void mesh_end() {
+  g_frame.zone[kMesh] += now() - g_mesh_t0;
+  g_active &= ~(1u << kMesh);
+}
+
+void count_fast_tri() { ++g_frame.mesh_fast; }
+
+void count_tri() {
+  ++g_frame.tris;
+  if (g_active & (1u << kMesh)) ++g_frame.mesh_gtris;
+}
+void count_poly() {
+  ++g_frame.polys;
+  if (g_active & (1u << kMesh)) ++g_frame.mesh_gpolys;
+}
 
 void count_tex_download(uint32_t bytes) {
   ++g_frame.tex_n;
@@ -435,10 +470,10 @@ void swap_end() {
   }
   const DWORD faults = page_faults(), gtc = GetTickCount();
   const Frame& f = g_frame;
-  char line[512];
+  char line[640];
   std::snprintf(line, sizeof(line),
                 "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
-                "%d,%u,%.3f,%.3f,%d,%d\n",
+                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d\n",
                 g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
                 ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
                 ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
@@ -446,7 +481,8 @@ void swap_end() {
                 g_read_n.exchange(0), static_cast<long long>(g_read_bytes.exchange(0) / 1024),
                 ms(g_read_qpc.exchange(0)), g_open_n.exchange(0), ms(g_open_qpc.exchange(0)), g_map_n.exchange(0),
                 f.tris, f.polys, f.tex_n, f.tex_bytes / 1024, ms(f.tex_flush), ms(f.tex_create), (GetAsyncKeyState(VK_F8) & 0x8000) ? 1 : 0,
-                g_flushed ? 1 : 0);
+                g_flushed ? 1 : 0, ms(f.zone[kObjects]), ms(f.zone[kMesh]), ms(f.zone[kCamList]), f.meshes,
+                f.mesh_tris, f.mesh_gtris, f.mesh_gpolys, f.mesh_fast);
   g_buf += line;
   g_flushed = false;
   ++g_frames;

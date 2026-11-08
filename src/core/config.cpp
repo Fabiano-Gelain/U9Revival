@@ -58,6 +58,8 @@ Config load() {
   c.object_cull_size = std::max(0, int(GetPrivateProfileIntW(L"World", L"ObjectCullSize", c.object_cull_size, path)));
   c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));
   c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;
+  c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
+  c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
   c.fog_scale = std::max(float(_wtof(buf)), 0.0f);
   if (c.fog_scale == 0.0f) c.fog_scale = c.draw_distance > 0 ? std::max(c.draw_distance / 5000.0f, 1.0f) : 1.0f;
@@ -68,6 +70,8 @@ Config load() {
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.screenshot_key = key;
   GetPrivateProfileStringW(L"Debug", L"FrameDumpKey", L"0x79", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.frame_dump_key = key;
+  GetPrivateProfileStringW(L"Debug", L"MeshFastPathKey", L"0x76", buf, MAX_PATH, path);
+  if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.mesh_path_key = key;
   c.frame_dump_frames = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpFrames", 1, path), 1, 120);
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;

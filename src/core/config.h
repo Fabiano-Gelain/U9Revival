@@ -59,12 +59,16 @@ struct Config {
   // [Performance] Replace the CRT __ftol (0x710e40, two fldcw per call, ~18% of render time at long
   // draw distances) with SSE3 fisttp. Same truncation and result.
   bool fast_ftol = true;
+  // [Performance] MeshFastPath: opaque mesh triangles that need no near-plane clipping go straight to
+  // the D3D11 renderer instead of through u9.exe's per-triangle rasterizer path (0x5624e0).
+  bool mesh_fast_path = true;
 
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).
   int screenshot_key = 0x78;  // VK_F9: full-monitor capture to u9r_shots (parity checks).
   int frame_dump_key = 0x79;  // VK_F10: log every draw batch of the next frame (d3d11 renderer).
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
+  int mesh_path_key = 0x76;   // VK_F7: toggle MeshFastPath in game (A/B comparisons).
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.
   double mouse_scale = 0.33;  // Virtual cursor pixels (game resolution) per raw mouse count.
@@ -74,6 +78,7 @@ struct Config {
   bool trace_present = false;
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
+  bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.
 };

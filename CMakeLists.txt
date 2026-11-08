@@ -36,6 +36,7 @@ add_library(u9r_core STATIC
   src/core/config.cpp
   src/core/iat.cpp
   src/core/hook.cpp
+  src/core/crash_log.cpp
 )
 target_include_directories(u9r_core PUBLIC src)
 target_link_libraries(u9r_core PUBLIC minhook)
@@ -56,6 +57,7 @@ add_library(glide2x SHARED
   src/glide2x/texture_slots.cpp
   src/glide2x/frame_trace.cpp
   src/glide2x/game_timing.cpp
+  src/glide2x/mesh_path.cpp
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)

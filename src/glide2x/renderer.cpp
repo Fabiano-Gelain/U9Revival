@@ -847,7 +847,48 @@ void Renderer::dump_note_caller() {
 void Renderer::draw_triangle(const GrVertex* a, const GrVertex* b, const GrVertex* c) {
   frame_trace::count_tri();
   if (dump_active_) dump_note_caller();
-  if (a && b && c) push_tri(*a, *b, *c);
+  if (!a || !b || !c) return;
+  if (capture_) capture_->insert(capture_->end(), {*a, *b, *c});
+  push_tri(*a, *b, *c);
+}
+
+bool Renderer::fast_path_ok() const {
+  return config().voodoo_depth &&
+         (st_.depth_mode == GR_DEPTHBUFFER_WBUFFER || st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS);
+}
+
+// Same mapping as push(), except clip z, which only clips here: the pixel shader writes depth from oow.
+bool Renderer::push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c) {
+  {
+    constexpr float kMinUiOow = 0.002f;  // Keep is_ui_plane's verdict for camera-facing near triangles.
+    float lo = std::min({a.oow, b.oow, c.oow}), hi = std::max({a.oow, b.oow, c.oow});
+    if (lo >= kMinUiOow && hi - lo <= lo * 1e-4f) return false;
+  }
+  if (cur_ui_) {
+    cur_ui_ = false;
+    dirty_ = true;
+  }
+  if (dirty_) snapshot();
+  const float sx = 2.0f / game_w_, sy = 2.0f / game_h_;
+  const bool lower = origin_ == GR_ORIGIN_LOWER_LEFT;
+  for (const FastVertex* v : {&a, &b, &c}) {
+    Vertex o;
+    const float w = 1.0f / v->oow;
+    const float y = v->y * sy;
+    o.pos[0] = (v->x * sx - 1.0f) * w;
+    o.pos[1] = (lower ? y - 1.0f : 1.0f - y) * w;
+    o.pos[2] = v->ndc_z * w;
+    o.pos[3] = w;
+    o.color[0] = v->r / 255.0f;
+    o.color[1] = v->g / 255.0f;
+    o.color[2] = v->b / 255.0f;
+    o.color[3] = v->a / 255.0f;
+    o.st[0] = o.st[2] = v->sow * w;
+    o.st[1] = o.st[3] = v->tow * w;
+    o.oow = v->oow;
+    verts_.push_back(o);
+  }
+  return true;
 }
 
 void Renderer::detect_vertex_stride(int count, const GrVertex* list) {

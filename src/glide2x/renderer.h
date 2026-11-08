@@ -66,6 +66,20 @@ class Renderer {
   void draw_line(const GrVertex* a, const GrVertex* b);
   void draw_point(const GrVertex* a);
 
+  // Mesh fast path (mesh_path.cpp): a screen-space vertex as u9.exe would put in a GrVertex, colors
+  // 0..255, plus the NDC z that places the engine's near/far clip planes at 0/1.
+  struct FastVertex {
+    float x, y, oow, ndc_z;
+    float r, g, b, a;
+    float sow, tow;
+  };
+  // True while clip z is free for the far plane: W-buffer depth written from oow (VoodooDepth).
+  bool fast_path_ok() const;
+  // False (nothing queued) when push_tri would classify the triangle as UI plane.
+  bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
+  // Copies every grDrawTriangle vertex triple into out (nullptr stops); drawing continues.
+  void capture_triangles(std::vector<GrVertex>* out) { capture_ = out; }
+
   void clear(GrColor_t color, uint8_t alpha, uint16_t depth);
   void swap();
 
@@ -220,6 +234,7 @@ class Renderer {
   double frame_period_qpc_ = 0.0;  // Emulated Voodoo refresh period, in QPC ticks.
   int64_t next_frame_qpc_ = 0;
   int vertex_stride_ = 0;  // 0 = not detected yet
+  std::vector<GrVertex>* capture_ = nullptr;
 
   // [Debug] FrameDumpKey: every batch of one frame, with screen bounds and 1/w range, to the log.
   bool dump_active_ = false;

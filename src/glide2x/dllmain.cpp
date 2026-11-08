@@ -1,12 +1,14 @@
 #include <windows.h>
 
 #include "core/config.h"
+#include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/cpu_patches.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/game_timing.h"
+#include "glide2x/mesh_path.h"
 #include "glide2x/proxy.h"
 #include "glide2x/texture_slots.h"
 
@@ -16,12 +18,14 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       DisableThreadLibraryCalls(module);
       u9r::glide::set_module(module);
       u9r::log::init();
+      u9r::crash_log::install();
       U9R_LOG("U9Remaster glide2x loaded (trace=%d)", u9r::config().trace_glide);
       u9r::camera::install();
       u9r::draw_distance::install();
       u9r::texture_slots::install();
       u9r::cpu_patches::install();
       u9r::game_timing::install();
+      u9r::mesh_path::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:
