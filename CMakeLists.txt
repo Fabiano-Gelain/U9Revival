@@ -21,6 +21,7 @@ target_include_directories(u9r_core PUBLIC src)
 
 add_library(glide2x SHARED
   src/glide2x/dllmain.cpp
+  src/glide2x/proxy.cpp
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core)

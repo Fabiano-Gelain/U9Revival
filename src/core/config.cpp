@@ -12,6 +12,12 @@ Config load() {
 
   Config c;
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
+  c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
+  if (c.trace_interval_s < 1) c.trace_interval_s = 1;
+
+  wchar_t buf[MAX_PATH];
+  GetPrivateProfileStringW(L"Glide", L"RealDll", c.real_glide.c_str(), buf, MAX_PATH, path);
+  c.real_glide = buf;
   return c;
 }
 

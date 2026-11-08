@@ -12,6 +12,7 @@ if ($Restore) {
   foreach ($f in $files) {
     if (Test-Path "$backup\$f") { Copy-Item "$backup\$f" "$GameDir\$f" -Force; "restored $f" }
   }
+  if (Test-Path "$GameDir\glide2x_nglide.dll") { Remove-Item "$GameDir\glide2x_nglide.dll"; "removed glide2x_nglide.dll" }
   return
 }
 
@@ -21,5 +22,9 @@ foreach ($f in $files) {
   if (-not (Test-Path "$backup\$f") -and (Test-Path "$GameDir\$f")) { Copy-Item "$GameDir\$f" "$backup\$f"; "backed up $f" }
   Copy-Item "$root\build\bin\$Config\$f" "$GameDir\$f" -Force
   "deployed $f"
+}
+# Our glide2x.dll forwards to the original nGlide under this name (see [Glide] RealDll).
+if ((Test-Path "$backup\glide2x.dll") -and -not (Test-Path "$GameDir\glide2x_nglide.dll")) {
+  Copy-Item "$backup\glide2x.dll" "$GameDir\glide2x_nglide.dll"; "deployed glide2x_nglide.dll"
 }
 if (-not (Test-Path "$GameDir\u9remaster.ini")) { Copy-Item "$root\dist\u9remaster.ini" $GameDir; "deployed u9remaster.ini" }

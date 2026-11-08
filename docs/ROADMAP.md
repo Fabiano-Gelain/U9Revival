@@ -7,9 +7,10 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] Identify install: GOG build, nGlide + GOG D3D wrapper bundled (see RE_NOTES)
 - [x] User: install Ghidra + GhidraMCP, x32dbg, RenderDoc
 - [x] Ghidra headless export script (`tools/ghidra/`) → functions, strings, xrefs into `re/exports/`
-- [ ] Confirm game runs in Glide mode (`Game Rasterizer=3`) with stock nGlide; note visual differences vs D3D
-- [ ] Glide passthrough tracer: our `glide2x.dll` forwards to `glide2x_nglide.dll` and logs per-frame call stats
-- [ ] Decide renderer target (expected: Glide → D3D11) and record rationale here
+- [x] Confirm game runs in Glide mode (`Game Rasterizer=3`) with stock nGlide; note visual differences vs D3D
+- [x] Glide passthrough tracer: our `glide2x.dll` forwards to `glide2x_nglide.dll` and logs per-frame call stats
+- [x] Decide renderer target (expected: Glide → D3D11) and record rationale here
+  - Decision: **Glide → D3D11**. Glide path already runs faster and smoother than the D3D7 path, the game uses a small API surface (48 functions, ~15 per frame), draws arrive as pre-transformed vertices through a handful of entry points we fully own, and the HUD/world distinction is visible via filter/texture state. D3D7 would mean wrapping DirectDraw + D3D7 (much larger surface, already covered poorly by the GOG wrapper).
 
 ## M1 — Base renderer (Glide → D3D11)
 - [ ] Implement used Glide 2.x subset (state, textures, vertex draws, LFB if used)
