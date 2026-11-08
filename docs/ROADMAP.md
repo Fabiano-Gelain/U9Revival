@@ -46,7 +46,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 
 ## M4 — Stutter and high framerate
 - [x] Measure: frame-time capture + disk IO timing per frame (`[Debug] TraceFrames`, `tools/frames.py`)
-- [ ] Replace `timeGetTime` timing with high-resolution timer where it drives frame logic
+- [x] Replace `timeGetTime` timing with high-resolution timer where it drives frame logic (GameTick 0x49cef0 replaced: QPC dt with carried remainder, no GetTickCount spin; `[Timing] PreciseTimestep`)
 - [ ] Find frame-rate-dependent logic (animation, physics, `SpeedFactor`) and decouple or fix timestep
 - [ ] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*`
 - [x] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it — texture cache thrashing (4 MB/TMU → 16 slots per size class); fixed by reporting 16 MB/TMU (`[Glide] TextureMemoryMB`)

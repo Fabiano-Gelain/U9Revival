@@ -18,6 +18,8 @@ struct Config {
   // VRR displays); true: sync interval 1.
   bool vsync = false;
   int fps_limit = 0;  // 0 = the refresh rate the game requests from Glide (60 Hz for u9.exe).
+  // [Timing] Game timestep from a high-resolution clock, sampled once per frame (see game_timing).
+  bool precise_timestep = true;
 
   // [Graphics]
   enum class Filter { Game, Nearest, Bilinear, Anisotropic };

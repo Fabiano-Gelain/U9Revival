@@ -32,6 +32,7 @@ Config load() {
   c.borderless = GetPrivateProfileIntW(L"Display", L"Borderless", c.borderless, path) != 0;
   c.vsync = GetPrivateProfileIntW(L"Display", L"VSync", c.vsync, path) != 0;
   c.fps_limit = GetPrivateProfileIntW(L"Display", L"FpsLimit", c.fps_limit, path);
+  c.precise_timestep = GetPrivateProfileIntW(L"Timing", L"PreciseTimestep", c.precise_timestep, path) != 0;
   c.msaa = GetPrivateProfileIntW(L"Graphics", L"MSAA", c.msaa, path);
   if (c.msaa != 1 && c.msaa != 2 && c.msaa != 4 && c.msaa != 8) c.msaa = 1;
   c.internal_scale = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"InternalScale", c.internal_scale, path), 1, 4);

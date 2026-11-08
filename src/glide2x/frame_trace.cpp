@@ -11,6 +11,7 @@
 #include "core/hook.h"
 #include "core/iat.h"
 #include "core/log.h"
+#include "glide2x/game_timing.h"
 
 namespace u9r::frame_trace {
 namespace {
@@ -191,7 +192,7 @@ void install() {
   static const uint8_t k_sound[] = {0x8b, 0x0d, 0x48, 0xa2, 0xae, 0x00};
   hook::install(0x497780, k_update, &hk_update, &orig_update, "frame update (0x497780)");
   hook::install(0x4a09f0, k_render, &hk_render, &orig_render, "frame render (0x4a09f0)");
-  hook::install(0x49cef0, k_tick, &hk_tick, &orig_tick, "GameTick (0x49cef0)");
+  if (!game_timing::active()) hook::install(0x49cef0, k_tick, &hk_tick, &orig_tick, "GameTick (0x49cef0)");
   hook::install(0x49f610, k_logic, &hk_logic, &orig_logic, "game logic (0x49f610)");
   hook::install(0x5dddc0, k_sched, &hk_sched, &orig_sched, "scheduler (0x5dddc0)");
   hook::install(0x585540, k_sound, &hk_sound, &orig_sound, "0x585540");
