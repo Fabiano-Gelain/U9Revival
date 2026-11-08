@@ -20,6 +20,8 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - Renderers: Glide and Direct3D7 (via DirectDraw).
 - Input: `DirectInputCreateA` resolved at runtime (no static dinput import).
 - Timing: imports `timeGetTime`; no `QueryPerformanceCounter` string found → likely 1 ms timer resolution, stutter suspect.
+- `timeGetTime` callers: 0x49cdc0, 0x49cef0, 0x49d010, 0x49d100, 0x553960, 0x5c3460, 0x5c39e0.
+- Glide export names (`_grSstWinOpen@28`, …) referenced from 0x5a19d0 → likely the Glide loader/GetProcAddress table (?).
 
 ## Options.ini (current)
 

@@ -6,7 +6,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] Project skeleton, build presets, deploy script
 - [x] Identify install: GOG build, nGlide + GOG D3D wrapper bundled (see RE_NOTES)
 - [x] User: install Ghidra + GhidraMCP, x32dbg, RenderDoc
-- [ ] Ghidra headless export script (`tools/ghidra/`) → functions, strings, xrefs into `re/exports/`
+- [x] Ghidra headless export script (`tools/ghidra/`) → functions, strings, xrefs into `re/exports/`
 - [ ] Confirm game runs in Glide mode (`Game Rasterizer=3`) with stock nGlide; note visual differences vs D3D
 - [ ] Glide passthrough tracer: our `glide2x.dll` forwards to `glide2x_nglide.dll` and logs per-frame call stats
 - [ ] Decide renderer target (expected: Glide → D3D11) and record rationale here
