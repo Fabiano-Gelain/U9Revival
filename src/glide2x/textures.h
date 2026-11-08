@@ -12,7 +12,6 @@
 namespace u9r::glide {
 
 inline constexpr int kNumTmus = 2;
-inline constexpr uint32_t kTmuMemBytes = 4u << 20;
 
 uint32_t tex_mem_required(int small_lod, int large_lod, int aspect, int format);
 

@@ -1,0 +1,23 @@
+#pragma once
+
+#include <cstdint>
+
+// [Debug] TraceFrames: one CSV row per presented frame (<game>\u9r_frames.csv) with the engine's
+// frame phases, swap/pacing time, the game's own dt, main-thread blocking and file IO, to locate
+// stutter. Counters are cheap and always on; hooks and file output only when enabled.
+namespace u9r::frame_trace {
+
+void install();  // From DllMain; no-op unless TraceFrames=1.
+void shutdown();
+bool enabled();
+
+void swap_begin();
+void swap_end();
+void add_pace(int64_t qpc_ticks);
+
+void count_tri();
+void count_poly();
+void count_tex_download(uint32_t bytes);
+void add_tex_time(int64_t flush_qpc, int64_t create_qpc);  // Our grTexDownloadMipMap cost.
+
+}  // namespace u9r::frame_trace

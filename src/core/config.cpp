@@ -18,6 +18,7 @@ Config load() {
   c.trace_input = GetPrivateProfileIntW(L"Debug", L"TraceInput", c.trace_input, path) != 0;
   c.trace_present = GetPrivateProfileIntW(L"Debug", L"TracePresent", c.trace_present, path) != 0;
   c.trace_camera = GetPrivateProfileIntW(L"Debug", L"TraceCamera", c.trace_camera, path) != 0;
+  c.trace_frames = GetPrivateProfileIntW(L"Debug", L"TraceFrames", c.trace_frames, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
 
@@ -26,6 +27,7 @@ Config load() {
   c.use_d3d11 = _wcsicmp(buf, L"passthrough") != 0;
   GetPrivateProfileStringW(L"Glide", L"RealDll", c.real_glide.c_str(), buf, MAX_PATH, path);
   c.real_glide = buf;
+  c.texture_memory_mb = std::clamp<int>(GetPrivateProfileIntW(L"Glide", L"TextureMemoryMB", c.texture_memory_mb, path), 2, 32);
 
   c.borderless = GetPrivateProfileIntW(L"Display", L"Borderless", c.borderless, path) != 0;
   c.vsync = GetPrivateProfileIntW(L"Display", L"VSync", c.vsync, path) != 0;

@@ -1,0 +1,275 @@
+#include "glide2x/frame_trace.h"
+
+#include <windows.h>
+#include <psapi.h>
+
+#include <atomic>
+#include <cstdio>
+#include <string>
+
+#include "core/config.h"
+#include "core/hook.h"
+#include "core/iat.h"
+#include "core/log.h"
+
+namespace u9r::frame_trace {
+namespace {
+
+// Engine phases, measured inclusive (nested zones overlap: Logic runs inside Tick).
+enum Zone { kUpdate, kRender, kTick, kLogic, kSched, kSound, kSwap, kPace, kWait, kZones };
+const char* const kZoneNames[kZones] = {"update", "render", "tick", "logic", "sched", "sound", "swap", "pace", "wait"};
+
+bool g_enabled = false;
+DWORD g_main_tid = 0;
+double g_ms_per_tick = 0.0;
+unsigned g_active = 0;  // Bitmask of zones currently on the main thread's stack.
+
+struct Frame {
+  int64_t zone[kZones] = {};
+  int tick_calls = 0;
+  int last_dt = -1;  // ms the game's GameTick passed to its logic update (0x49f610).
+  int wait_n = 0;
+  int tris = 0, polys = 0, tex_n = 0;
+  uint32_t tex_bytes = 0;
+  int64_t tex_flush = 0, tex_create = 0;
+} g_frame;
+
+std::atomic<int> g_read_n{0}, g_open_n{0}, g_map_n{0};
+std::atomic<int64_t> g_read_bytes{0}, g_read_qpc{0}, g_open_qpc{0};
+
+HANDLE g_file = INVALID_HANDLE_VALUE;
+std::string g_buf;
+int64_t g_start = 0, g_last_end = 0, g_swap_start = 0;
+DWORD g_last_faults = 0, g_last_gtc = 0;
+unsigned g_frames = 0;
+bool g_flushed = false;
+bool g_nesting_logged = false;
+
+int64_t now() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+
+double ms(int64_t ticks) { return double(ticks) * g_ms_per_tick; }
+
+bool on_main() { return GetCurrentThreadId() == g_main_tid; }
+
+struct Scope {
+  Zone z;
+  int64_t t0;
+  bool outer;
+  explicit Scope(Zone zone) : z(zone), t0(now()), outer(!(g_active & (1u << zone))) { g_active |= 1u << z; }
+  ~Scope() {
+    if (!outer) return;  // Recursive entry: the outer scope already covers it.
+    g_active &= ~(1u << z);
+    g_frame.zone[z] += now() - t0;
+  }
+};
+
+// Functions without stack arguments are hooked as __fastcall(ecx, edx) so ecx/edx pass through
+// whether the original is __cdecl or __thiscall.
+using VoidFn = void(__fastcall*)(void*, void*);
+using LogicFn = void(__fastcall*)(void*, void*, int);
+VoidFn orig_update, orig_render, orig_tick, orig_sched, orig_sound;
+LogicFn orig_logic;
+
+void __fastcall hk_update(void* c, void* d) { Scope s(kUpdate); orig_update(c, d); }
+void __fastcall hk_render(void* c, void* d) { Scope s(kRender); orig_render(c, d); }
+void __fastcall hk_tick(void* c, void* d) { Scope s(kTick); orig_tick(c, d); }
+void __fastcall hk_sched(void* c, void* d) { Scope s(kSched); orig_sched(c, d); }
+void __fastcall hk_sound(void* c, void* d) { Scope s(kSound); orig_sound(c, d); }
+void __fastcall hk_logic(void* c, void* d, int dt_ms) {
+  ++g_frame.tick_calls;
+  g_frame.last_dt = dt_ms;
+  Scope s(kLogic);
+  orig_logic(c, d, dt_ms);
+}
+
+decltype(&ReadFile) next_read;
+decltype(&CreateFileA) next_create;
+decltype(&MapViewOfFile) next_map;
+decltype(&MapViewOfFileEx) next_map_ex;
+decltype(&WaitForSingleObject) next_wait;
+decltype(&Sleep) next_sleep;
+
+BOOL WINAPI hk_read(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+  int64_t t0 = now();
+  BOOL r = next_read(h, buf, n, got, ov);
+  g_read_qpc += now() - t0;
+  ++g_read_n;
+  g_read_bytes += n;
+  return r;
+}
+
+HANDLE WINAPI hk_create(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags,
+                        HANDLE tmpl) {
+  int64_t t0 = now();
+  HANDLE r = next_create(name, access, share, sa, disp, flags, tmpl);
+  g_open_qpc += now() - t0;
+  ++g_open_n;
+  return r;
+}
+
+LPVOID WINAPI hk_map(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n) {
+  ++g_map_n;
+  return next_map(h, access, hi, lo, n);
+}
+
+LPVOID WINAPI hk_map_ex(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base) {
+  ++g_map_n;
+  return next_map_ex(h, access, hi, lo, n, base);
+}
+
+// The main thread waits with INFINITE on the game's worker threads (0x4e3870, 0x4e4020).
+DWORD WINAPI hk_wait(HANDLE h, DWORD timeout) {
+  if (!on_main()) return next_wait(h, timeout);
+  ++g_frame.wait_n;
+  Scope s(kWait);
+  return next_wait(h, timeout);
+}
+
+void WINAPI hk_sleep(DWORD t) {
+  if (!on_main()) return next_sleep(t);
+  ++g_frame.wait_n;
+  Scope s(kWait);
+  next_sleep(t);
+}
+
+template <class F>
+void iat(HMODULE exe, const char* func, F hook, F* next) {
+  *next = reinterpret_cast<F>(patch_iat(exe, "KERNEL32.DLL", func, reinterpret_cast<void*>(hook)));
+  if (!*next) U9R_LOG("frame trace: u9.exe does not import %s", func);
+}
+
+void flush() {
+  if (g_file == INVALID_HANDLE_VALUE || g_buf.empty()) return;
+  DWORD written;
+  WriteFile(g_file, g_buf.data(), DWORD(g_buf.size()), &written, nullptr);
+  g_buf.clear();
+  g_flushed = true;
+}
+
+void open_file() {
+  wchar_t path[MAX_PATH];
+  GetModuleFileNameW(nullptr, path, MAX_PATH);
+  if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9r_frames.csv");
+  g_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (g_file == INVALID_HANDLE_VALUE) {
+    U9R_LOG("frame trace: cannot create %ls (%lu)", path, GetLastError());
+    return;
+  }
+  U9R_LOG("frame trace: writing %ls", path);
+  g_buf =
+      "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sched_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
+      "ticks,game_dt,gtc_delta,faults,read_n,read_kb,read_ms,open_n,open_ms,map_n,tris,polys,tex_n,tex_kb,"
+      "tex_flush_ms,tex_create_ms,marker,flushed\n";
+}
+
+DWORD page_faults() {
+  PROCESS_MEMORY_COUNTERS pmc{sizeof(pmc)};
+  return K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) ? pmc.PageFaultCount : 0;
+}
+
+}  // namespace
+
+bool enabled() { return g_enabled; }
+
+void install() {
+  if (!config().trace_frames) return;
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  g_ms_per_tick = 1000.0 / double(f.QuadPart);
+  g_main_tid = GetCurrentThreadId();
+
+  // Prologue bytes guard against other u9.exe builds; see docs/RE_NOTES.md (M4 frame loop).
+  static const uint8_t k_update[] = {0x6a, 0xff, 0x68, 0x91, 0xad, 0x72, 0x00};
+  static const uint8_t k_render[] = {0x55, 0x8b, 0xec, 0x51, 0x89, 0x4d, 0xfc};
+  static const uint8_t k_tick[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
+  static const uint8_t k_logic[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x3c};
+  static const uint8_t k_sched[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08};
+  static const uint8_t k_sound[] = {0x8b, 0x0d, 0x48, 0xa2, 0xae, 0x00};
+  hook::install(0x497780, k_update, &hk_update, &orig_update, "frame update (0x497780)");
+  hook::install(0x4a09f0, k_render, &hk_render, &orig_render, "frame render (0x4a09f0)");
+  hook::install(0x49cef0, k_tick, &hk_tick, &orig_tick, "GameTick (0x49cef0)");
+  hook::install(0x49f610, k_logic, &hk_logic, &orig_logic, "game logic (0x49f610)");
+  hook::install(0x5dddc0, k_sched, &hk_sched, &orig_sched, "scheduler (0x5dddc0)");
+  hook::install(0x585540, k_sound, &hk_sound, &orig_sound, "0x585540");
+
+  HMODULE exe = GetModuleHandleW(nullptr);
+  iat(exe, "ReadFile", &hk_read, &next_read);
+  iat(exe, "CreateFileA", &hk_create, &next_create);
+  iat(exe, "MapViewOfFile", &hk_map, &next_map);
+  iat(exe, "MapViewOfFileEx", &hk_map_ex, &next_map_ex);
+  iat(exe, "WaitForSingleObject", &hk_wait, &next_wait);
+  iat(exe, "Sleep", &hk_sleep, &next_sleep);
+  g_enabled = true;
+}
+
+void count_tri() { ++g_frame.tris; }
+void count_poly() { ++g_frame.polys; }
+void count_tex_download(uint32_t bytes) {
+  ++g_frame.tex_n;
+  g_frame.tex_bytes += bytes;
+}
+
+void add_tex_time(int64_t flush_qpc, int64_t create_qpc) {
+  g_frame.tex_flush += flush_qpc;
+  g_frame.tex_create += create_qpc;
+}
+
+void add_pace(int64_t ticks) { g_frame.zone[kPace] += ticks; }
+
+void swap_begin() {
+  if (!g_enabled) return;
+  g_main_tid = GetCurrentThreadId();
+  if (!g_nesting_logged) {
+    g_nesting_logged = true;
+    std::string zones;
+    for (int z = 0; z < kZones; ++z) {
+      if (g_active & (1u << z)) zones += std::string(" ") + kZoneNames[z];
+    }
+    U9R_LOG("frame trace: grBufferSwap runs inside:%s", zones.empty() ? " (none)" : zones.c_str());
+  }
+  g_swap_start = now();
+}
+
+void swap_end() {
+  if (!g_enabled) return;
+  const int64_t t = now();
+  g_frame.zone[kSwap] += t - g_swap_start;
+  if (!g_last_end) {
+    open_file();
+    g_start = g_last_end = t;
+    g_last_faults = page_faults();
+    g_last_gtc = GetTickCount();
+    g_frame = Frame{};
+    return;
+  }
+  const DWORD faults = page_faults(), gtc = GetTickCount();
+  const Frame& f = g_frame;
+  char line[512];
+  std::snprintf(line, sizeof(line),
+                "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
+                "%d,%u,%.3f,%.3f,%d,%d\n",
+                g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
+                ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSched]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
+                ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
+                static_cast<unsigned long>(gtc - g_last_gtc), static_cast<unsigned long>(faults - g_last_faults),
+                g_read_n.exchange(0), static_cast<long long>(g_read_bytes.exchange(0) / 1024),
+                ms(g_read_qpc.exchange(0)), g_open_n.exchange(0), ms(g_open_qpc.exchange(0)), g_map_n.exchange(0),
+                f.tris, f.polys, f.tex_n, f.tex_bytes / 1024, ms(f.tex_flush), ms(f.tex_create), (GetAsyncKeyState(VK_F8) & 0x8000) ? 1 : 0,
+                g_flushed ? 1 : 0);
+  g_buf += line;
+  g_flushed = false;
+  ++g_frames;
+  g_last_end = t;
+  g_last_faults = faults;
+  g_last_gtc = gtc;
+  g_frame = Frame{};
+  if (g_frames % 512 == 0) flush();
+}
+
+void shutdown() { flush(); }
+
+}  // namespace u9r::frame_trace

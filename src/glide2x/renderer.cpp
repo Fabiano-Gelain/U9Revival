@@ -12,6 +12,7 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
+#include "glide2x/frame_trace.h"
 #include "glide2x/shaders.h"
 #include "glide2x/window_input.h"
 
@@ -822,6 +823,7 @@ void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c)
 }
 
 void Renderer::draw_triangle(const GrVertex* a, const GrVertex* b, const GrVertex* c) {
+  frame_trace::count_tri();
   if (a && b && c) push_tri(*a, *b, *c);
 }
 
@@ -846,6 +848,7 @@ const GrVertex& Renderer::vertex_at(const GrVertex* list, int i) {
 }
 
 void Renderer::draw_polygon(int count, const GrVertex* list) {
+  frame_trace::count_poly();
   if (!list || count < 3) return;
   if (!vertex_stride_) detect_vertex_stride(count, list);
   for (int i = 1; i + 1 < count; ++i) push_tri(vertex_at(list, 0), vertex_at(list, i), vertex_at(list, i + 1));
@@ -887,8 +890,13 @@ void Renderer::tex_source(int tmu, uint32_t addr, const GrTexInfo& info) {
 void Renderer::tex_download(int tmu, uint32_t addr, const GrTexInfo& info) {
   if (!device_) return;
   // The batch may reference the texture being replaced.
+  LARGE_INTEGER t0, t1, t2;
+  QueryPerformanceCounter(&t0);
   flush();
+  QueryPerformanceCounter(&t1);
   texmem_.download(tmu, addr, info);
+  QueryPerformanceCounter(&t2);
+  frame_trace::add_tex_time(t1.QuadPart - t0.QuadPart, t2.QuadPart - t1.QuadPart);
   snap_.srv[0] = snap_.srv[1] = nullptr;
   dirty_ = true;
 }
@@ -982,6 +990,7 @@ void Renderer::pace_frame() {
   }
   LARGE_INTEGER freq;
   QueryPerformanceFrequency(&freq);
+  const int64_t t_wait = now.QuadPart;
   for (;;) {
     QueryPerformanceCounter(&now);
     int64_t left = next_frame_qpc_ - now.QuadPart;
@@ -990,6 +999,7 @@ void Renderer::pace_frame() {
     if (ms > 2.0) Sleep(DWORD(ms - 1.5));  // Timer resolution is 1 ms (timeBeginPeriod in grGlideInit).
     else YieldProcessor();
   }
+  frame_trace::add_pace(now.QuadPart - t_wait);
   next_frame_qpc_ += period;
 }
 

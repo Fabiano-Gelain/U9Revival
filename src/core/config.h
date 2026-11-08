@@ -8,6 +8,10 @@ struct Config {
   // false = forward everything to real_glide (nGlide), used for parity checks.
   bool use_d3d11 = true;
   std::wstring real_glide = L"glide2x_nglide.dll";
+  // Texture memory reported per TMU (grTexMaxAddress). u9.exe splits it into fixed slots per texture
+  // size class (0x5ab9e0); 4 MB (Voodoo2) gives 16 slots per class and the game re-uploads textures
+  // every frame in detailed scenes. Capped at 32: the slot nodes come from a fixed pool of 2048.
+  int texture_memory_mb = 16;
 
   bool borderless = true;  // Borderless window covering the monitor; false keeps the game's window size.
   // false: sync interval 0 + tearing, cadence from the emulated Voodoo refresh (stock nGlide, best on
@@ -39,6 +43,7 @@ struct Config {
   bool trace_input = false;
   bool trace_present = false;
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
+  bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
   double trace_interval_s = 5.0;
 };
 

@@ -45,11 +45,11 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
   - Movies play through DirectShow in a child window (0x584a70, GOG `dshow.dll` wrapper) and come out centered 4:3 with bars; main menu is a 3D scene and widens like gameplay.
 
 ## M4 — Stutter and high framerate
-- [ ] Measure: frame-time capture + disk IO timing per frame
+- [x] Measure: frame-time capture + disk IO timing per frame (`[Debug] TraceFrames`, `tools/frames.py`)
 - [ ] Replace `timeGetTime` timing with high-resolution timer where it drives frame logic
 - [ ] Find frame-rate-dependent logic (animation, physics, `SpeedFactor`) and decouple or fix timestep
 - [ ] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*`
-- [ ] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it
+- [x] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it — texture cache thrashing (4 MB/TMU → 16 slots per size class); fixed by reporting 16 MB/TMU (`[Glide] TextureMemoryMB`)
 
 ## M5 — Draw distance and lighting
 - [ ] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge
