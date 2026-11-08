@@ -13,6 +13,7 @@ Config load() {
   Config c;
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
   c.trace_input = GetPrivateProfileIntW(L"Debug", L"TraceInput", c.trace_input, path) != 0;
+  c.trace_present = GetPrivateProfileIntW(L"Debug", L"TracePresent", c.trace_present, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
 

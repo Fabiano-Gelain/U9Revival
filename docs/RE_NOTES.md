@@ -40,7 +40,13 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - Effect: game window acts as a game-res screen at (0,0): ClientToScreen/ScreenToClient identity, Get*Rect = game size, cursor scaled by picture scale/offset, PeekMessageA rescales mouse lParams, WM_MOVE lParam=0, WM_SIZE lParam=game size. Also a WH_KEYBOARD hook (Alt+Enter) and timeBeginPeriod.
 - grBufferSwap blocks ~12.7 ms (paces swaps to the requested refresh, GR_REFRESH_60Hz → 16 ms periods). u9.exe's mouse look relies on it: with a non-blocking swap the game's own frame wait falls between reading WM_MOUSEMOVE and SetCursorPos (14 ms vs 0.24 ms, TraceInput 2026-11-08) and the camera jitters.
 - u9.exe reads the mouse only through WM_MOUSEMOVE (PeekMessageA) in gameplay, never GetCursorPos; one message + one SetCursorPos per frame.
+- Presentation (PresentMon 2.6, 2026-11-08): D3D9, SyncInterval 0, tearing allowed, Hardware Composed Independent Flip; presents every 16.0 ms (own timeGetTime limiter), ~4 ms present-to-display. Display mode untouched (stays at desktop 2560x1440 180 Hz).
 - With a partial remap (only Get/SetCursorPos, or real ClientToScreen), u9.exe's mouse look spins or judders.
+
+## Test machine display
+
+- ASUS XG27ACS, 2560x1440, VRR range 48-180 Hz (EDID). With VRR, a frame later than 20.8 ms makes the panel repeat the old image (DXGI refresh-count step 2, ~21 ms interval).
+- D3D11 path with SyncInterval 1 had a variable flip delay (6.5-20 ms present-to-scanout) → 11-15% of frames >3 ms off; SyncInterval 0 + ALLOW_TEARING → 5.6% (nGlide: 2%).
 
 ## Options.ini (current)
 

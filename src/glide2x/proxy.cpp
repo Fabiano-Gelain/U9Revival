@@ -119,6 +119,10 @@ BOOL CALLBACK log_child(HWND w, LPARAM depth) {
 
 // Diagnostic for mouse handling: which windows the game has once rendering runs.
 void log_windows() {
+  DEVMODEW dm{};
+  dm.dmSize = sizeof(dm);
+  EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
+  U9R_LOG("display: %lux%lu %lu Hz %lu bpp", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dm.dmBitsPerPel);
   HWND fg = GetForegroundWindow();
   for (HWND w : {GetActiveWindow(), fg}) {
     char cls[64] = {};

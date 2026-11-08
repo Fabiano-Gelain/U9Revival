@@ -1,10 +1,11 @@
 #pragma once
 
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_5.h>
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -96,6 +97,8 @@ class Renderer {
   bool create_targets(HWND hwnd);
   void release_targets();
   void bind_pipeline();
+  void gpu_mark(int which);
+  void gpu_collect(std::string& out);
   void snapshot();
   void flush();
   void push(const GrVertex& v);
@@ -116,7 +119,8 @@ class Renderer {
   Com<ID3D11Device> device_;
   Com<ID3D11DeviceContext> ctx_;
   Com<IDXGIFactory2> factory_;
-  Com<IDXGISwapChain1> swapchain_;
+  Com<IDXGISwapChain2> swapchain_;
+  bool allow_tearing_ = false;
   Com<ID3D11RenderTargetView> backbuffer_rtv_;
   Com<ID3D11Texture2D> scene_;
   Com<ID3D11RenderTargetView> scene_rtv_;
@@ -124,6 +128,17 @@ class Renderer {
   Com<ID3D11Texture2D> depth_;
   Com<ID3D11DepthStencilView> dsv_;
   Com<ID3D11Texture2D> readback_;
+
+  // TracePresent GPU timing: disjoint + timestamps at frame start, scene end, present-pass end.
+  struct GpuFrame {
+    Com<ID3D11Query> disjoint, ts[3];
+    bool pending = false;
+    unsigned index = 0;
+  };
+  GpuFrame gpu_frames_[6];
+  unsigned gpu_frame_ = 0;
+  bool gpu_frame_open_ = false;
+  uint64_t gpu_prev_end_ = 0;
   Com<ID3D11Texture2D> lfb_tex_;
   Com<ID3D11ShaderResourceView> lfb_srv_;
 

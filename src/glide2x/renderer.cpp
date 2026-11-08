@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "core/config.h"
 #include "core/log.h"
@@ -188,7 +190,17 @@ bool Renderer::create_targets(HWND hwnd) {
   sc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   sc.BufferCount = 2;
   sc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-  HRESULT hr = factory_->CreateSwapChainForHwnd(device_.Get(), hwnd, &sc, nullptr, nullptr, &swapchain_);
+  Com<IDXGIFactory5> factory5;
+  BOOL tearing = FALSE;
+  if (SUCCEEDED(factory_.As(&factory5)) &&
+      SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) &&
+      tearing) {
+    sc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+  }
+  allow_tearing_ = tearing != FALSE;
+  Com<IDXGISwapChain1> sc1;
+  HRESULT hr = factory_->CreateSwapChainForHwnd(device_.Get(), hwnd, &sc, nullptr, nullptr, &sc1);
+  if (SUCCEEDED(hr)) hr = sc1.As(&swapchain_);
   if (FAILED(hr)) {
     U9R_LOG("d3d11: CreateSwapChainForHwnd failed (0x%08lx)", hr);
     return false;
@@ -393,12 +405,60 @@ void Renderer::snapshot() {
   dirty_ = false;
 }
 
+// which: 0 = first draw of the frame (opens the disjoint query), 1 = scene done, 2 = present pass done.
+void Renderer::gpu_mark(int which) {
+  if (!config().trace_present || !device_) return;
+  GpuFrame& f = gpu_frames_[gpu_frame_ % std::size(gpu_frames_)];
+  if (which == 0) {
+    if (gpu_frame_open_ || f.pending) return;
+    if (!f.disjoint) {
+      D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+      device_->CreateQuery(&d, &f.disjoint);
+      d.Query = D3D11_QUERY_TIMESTAMP;
+      for (auto& q : f.ts) device_->CreateQuery(&d, &q);
+    }
+    ctx_->Begin(f.disjoint.Get());
+    gpu_frame_open_ = true;
+  }
+  if (!gpu_frame_open_) return;
+  ctx_->End(f.ts[which].Get());
+  if (which == 2) {
+    ctx_->End(f.disjoint.Get());
+    f.pending = true;
+    f.index = gpu_frame_++;
+    gpu_frame_open_ = false;
+  }
+}
+
+void Renderer::gpu_collect(std::string& out) {
+  for (GpuFrame& f : gpu_frames_) {
+    if (!f.pending) continue;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+    uint64_t t[3];
+    if (ctx_->GetData(f.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+      ok = ok && ctx_->GetData(f.ts[i].Get(), &t[i], sizeof(t[i]), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+    }
+    if (!ok) continue;
+    f.pending = false;
+    if (dj.Disjoint) continue;
+    auto ms = [&](uint64_t a, uint64_t b) { return 1000.0 * double(int64_t(b - a)) / double(dj.Frequency); };
+    char line[160];
+    std::snprintf(line, sizeof(line), "gp n=%u idle_before=%.2f scene=%.2f present_pass=%.2f\n", f.index,
+                  gpu_prev_end_ ? ms(gpu_prev_end_, t[0]) : -1.0, ms(t[0], t[1]), ms(t[1], t[2]));
+    out += line;
+    gpu_prev_end_ = t[2];
+  }
+}
+
 void Renderer::flush() {
   if (verts_.empty() || !scene_rtv_) {
     verts_.clear();
     return;
   }
   bind_pipeline();
+  gpu_mark(0);
 
   if (!constants_valid_ || std::memcmp(&uploaded_.c, &snap_.c, sizeof(DrawConstants)) != 0) {
     D3D11_MAPPED_SUBRESOURCE m;
@@ -673,10 +733,33 @@ void Renderer::pace_frame() {
   next_frame_qpc_ += period;
 }
 
+namespace {
+
+// [Debug] TracePresent: per-frame swap timing and DXGI frame statistics (which vblank each present
+// reached), buffered and logged every 120 frames so file writes do not disturb the timing.
+struct PresentTrace {
+  std::string buf;
+  unsigned frames = 0;
+  LARGE_INTEGER freq{};
+  double ms(int64_t qpc) const { return 1000.0 * double(qpc) / double(freq.QuadPart); }
+} g_ptrace;
+
+int64_t qpc_now() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+
+}  // namespace
+
 void Renderer::swap() {
   if (!swapchain_) return;
+  const bool trace = config().trace_present;
+  const int64_t t_enter = qpc_now();
   flush();
+  gpu_mark(1);
   pace_frame();
+  const int64_t t_paced = qpc_now();
 
   float params[4] = {1.0f / gamma_, 0, 0, 0};
   D3D11_MAPPED_SUBRESOURCE m;
@@ -691,8 +774,48 @@ void Renderer::swap() {
   bool exact = UINT(present_vp_.Width) == scene_w_ && UINT(present_vp_.Height) == scene_h_;
   draw_fullscreen(scene_srv_.Get(), ps_present_.Get(), exact ? point_clamp_.Get() : linear_clamp_.Get());
 
-  HRESULT hr = swapchain_->Present(config().vsync ? 1 : 0, 0);
+  gpu_mark(2);
+  const int64_t t_present = qpc_now();
+  // Default (VSync=0) matches stock nGlide (PresentMon: D3D9, sync interval 0, tearing allowed,
+  // independent flip): pace_frame sets the cadence and a VRR display scans each frame out ~4 ms
+  // after Present. Sync interval 1 added a variable flip delay that pushed frames past the panel's
+  // 48 Hz hold limit, so it repeated the old image (11-15% of frames >3 ms off vs 2% for nGlide).
+  const bool vsync = config().vsync;
+  HRESULT hr = swapchain_->Present(vsync ? 1 : 0, !vsync && allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
   if (FAILED(hr)) U9R_LOG("d3d11: Present failed (0x%08lx)", hr);
+  if (trace) {
+    const int64_t t_done = qpc_now();
+    if (!g_ptrace.freq.QuadPart) {
+      QueryPerformanceFrequency(&g_ptrace.freq);
+      DEVMODEW dm{};
+      dm.dmSize = sizeof(dm);
+      EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
+      U9R_LOG("present trace: display %lu Hz, vsync %d, tearing %d", dm.dmDisplayFrequency, vsync, allow_tearing_);
+    }
+    DXGI_FRAME_STATISTICS fs{};
+    HRESULT fhr = swapchain_->GetFrameStatistics(&fs);
+    UINT last = 0;
+    swapchain_->GetLastPresentCount(&last);
+    // DXGI_FRAME_PRESENTATION_MODE: 0 composed (DWM), 1 overlay, 2 none, 3 composition failure.
+    int mode = -1;
+    Com<IDXGISwapChainMedia> media;
+    DXGI_FRAME_STATISTICS_MEDIA fsm{};
+    if (SUCCEEDED(swapchain_.As(&media)) && SUCCEEDED(media->GetFrameStatisticsMedia(&fsm))) {
+      mode = int(fsm.CompositionMode);
+    }
+    char line[200];
+    std::snprintf(line, sizeof(line),
+                  "pr t=%.2f flush+pace=%.2f present=%.2f last=%u stats=%08lx pc=%u prc=%u src=%u sync=%.2f mode=%d\n",
+                  g_ptrace.ms(t_enter), g_ptrace.ms(t_paced - t_enter), g_ptrace.ms(t_done - t_present), last,
+                  static_cast<unsigned long>(fhr), fs.PresentCount, fs.PresentRefreshCount, fs.SyncRefreshCount,
+                  g_ptrace.ms(fs.SyncQPCTime.QuadPart), mode);
+    g_ptrace.buf += line;
+    gpu_collect(g_ptrace.buf);
+    if (++g_ptrace.frames % 120 == 0) {
+      U9R_LOG("present trace block\n%s", g_ptrace.buf.c_str());
+      g_ptrace.buf.clear();
+    }
+  }
   // FLIP_DISCARD unbinds the back buffer after Present.
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);
 }
