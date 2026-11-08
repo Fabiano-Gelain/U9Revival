@@ -1,0 +1,3 @@
+LIBRARY glide2x
+; u9.exe resolves stdcall-decorated names (e.g. _grSstWinOpen@28); exports are added in M0/M1.
+EXPORTS

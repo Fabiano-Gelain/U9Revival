@@ -1,0 +1,25 @@
+param(
+  [string]$Config = 'Release',
+  [string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\Ultima IX',
+  [switch]$Restore
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$backup = Join-Path $GameDir 'u9r_backup'
+$files = @('glide2x.dll')
+
+if ($Restore) {
+  foreach ($f in $files) {
+    if (Test-Path "$backup\$f") { Copy-Item "$backup\$f" "$GameDir\$f" -Force; "restored $f" }
+  }
+  return
+}
+
+New-Item -ItemType Directory -Force $backup | Out-Null
+foreach ($f in $files) {
+  # Keep the very first original only; later deploys must not overwrite it with our build.
+  if (-not (Test-Path "$backup\$f") -and (Test-Path "$GameDir\$f")) { Copy-Item "$GameDir\$f" "$backup\$f"; "backed up $f" }
+  Copy-Item "$root\build\bin\$Config\$f" "$GameDir\$f" -Force
+  "deployed $f"
+}
+if (-not (Test-Path "$GameDir\u9remaster.ini")) { Copy-Item "$root\dist\u9remaster.ini" $GameDir; "deployed u9remaster.ini" }
