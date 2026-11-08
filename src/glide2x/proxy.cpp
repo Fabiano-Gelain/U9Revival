@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "glide2x/glide_api.h"
 #include "glide2x/input_trace.h"
+#include "glide2x/screenshot.h"
 
 // Each export is a naked thunk: count the call, make sure the backend is resolved, then jump to the
 // real entry point (nGlide's or ours) with the caller's stack untouched. This needs no knowledge of the signatures.
@@ -167,6 +168,7 @@ void on_frame() {
 void __stdcall buffer_swap_hook(int swap_interval) {
   on_frame();
   input_trace_on_swap();
+  screenshot_poll();
   g_real_buffer_swap(swap_interval);
 }
 

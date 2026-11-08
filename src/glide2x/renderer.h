@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "glide2x/glide_types.h"
+#include "glide2x/overlay.h"
 #include "glide2x/textures.h"
 
 namespace u9r::glide {
@@ -155,6 +156,11 @@ class Renderer {
   std::unordered_map<uint64_t, Com<ID3D11SamplerState>> sampler_cache_;
 
   TextureMemory texmem_;
+  Overlay overlay_;
+  bool overlay_ready_ = false;
+  bool overlay_on_ = false;
+  bool overlay_key_down_ = false;
+  int64_t last_present_qpc_ = 0;
   GlideState st_;
   Snapshot snap_{};
   Snapshot uploaded_{};

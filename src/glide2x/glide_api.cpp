@@ -3,9 +3,13 @@
 #include <windows.h>
 #include <timeapi.h>
 
+#include <cstdarg>
+#include <cstdio>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
+#include "core/config.h"
 #include "core/log.h"
 #include "glide2x/renderer.h"
 
@@ -21,6 +25,18 @@ void set(T& field, V value) {
     field = T(value);
     r().state_changed();
   }
+}
+
+// [Debug] TraceGlide: logs each distinct texture-state combination once, to see what u9.exe asks for.
+void log_once(const char* fmt, ...) {
+  static std::unordered_map<std::string, int> seen;
+  if (!config().trace_glide) return;
+  char key[128];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(key, sizeof(key), fmt, args);
+  va_end(args);
+  if (seen.emplace(key, 0).second) U9R_LOG("glide state: %s", key);
 }
 
 TmuState* tmu_state(int tmu) { return tmu >= 0 && tmu < kNumTmus ? &st().tmu[tmu] : nullptr; }
@@ -162,6 +178,7 @@ static void __stdcall impl_grTexClampMode(int tmu, int s, int t) {
 }
 
 static void __stdcall impl_grTexFilterMode(int tmu, int min, int mag) {
+  log_once("filter tmu=%d min=%d mag=%d", tmu, min, mag);
   if (TmuState* ts = tmu_state(tmu)) {
     set(ts->min_filter, min);
     set(ts->mag_filter, mag);
@@ -169,6 +186,7 @@ static void __stdcall impl_grTexFilterMode(int tmu, int min, int mag) {
 }
 
 static void __stdcall impl_grTexMipMapMode(int tmu, int mode, FxBool lod_blend) {
+  log_once("mipmap tmu=%d mode=%d lodblend=%d", tmu, mode, lod_blend);
   if (TmuState* ts = tmu_state(tmu)) {
     set(ts->mipmap_mode, mode);
     set(ts->lod_blend, lod_blend != 0);
@@ -176,11 +194,13 @@ static void __stdcall impl_grTexMipMapMode(int tmu, int mode, FxBool lod_blend) 
 }
 
 static void __stdcall impl_grTexLodBiasValue(int tmu, float bias) {
+  log_once("lodbias tmu=%d bias=%.3f", tmu, bias);
   if (TmuState* ts = tmu_state(tmu)) set(ts->lod_bias, bias);
 }
 
 // Same presets as Glide 2.x guTexCombineFunction/grTexCombineFunction.
 static void __stdcall impl_grTexCombineFunction(int tmu, int fn) {
+  log_once("texcombine tmu=%d fn=%d", tmu, fn);
   TmuState* ts = tmu_state(tmu);
   if (!ts) return;
   int func = GR_COMBINE_FUNCTION_ZERO, factor = GR_COMBINE_FACTOR_ZERO, invert = 0;
@@ -211,7 +231,11 @@ static void __stdcall impl_grTexCombineFunction(int tmu, int fn) {
   set(ts->alpha_invert, invert);
 }
 
-static void __stdcall impl_grTexSource(int tmu, FxU32 addr, FxU32, const GrTexInfo* info) {
+static void __stdcall impl_grTexSource(int tmu, FxU32 addr, FxU32 even_odd, const GrTexInfo* info) {
+  if (info) {
+    log_once("source tmu=%d lods=%d..%d aspect=%d fmt=%d evenodd=%u", tmu, info->largeLod, info->smallLod,
+             info->aspectRatio, info->format, even_odd);
+  }
   if (info) r().tex_source(tmu, addr, *info);
 }
 static void __stdcall impl_grTexDownloadMipMap(int tmu, FxU32 addr, FxU32, const GrTexInfo* info) {

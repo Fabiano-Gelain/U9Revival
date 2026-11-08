@@ -41,6 +41,8 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - grBufferSwap blocks ~12.7 ms (paces swaps to the requested refresh, GR_REFRESH_60Hz → 16 ms periods). u9.exe's mouse look relies on it: with a non-blocking swap the game's own frame wait falls between reading WM_MOUSEMOVE and SetCursorPos (14 ms vs 0.24 ms, TraceInput 2026-11-08) and the camera jitters.
 - u9.exe reads the mouse only through WM_MOUSEMOVE (PeekMessageA) in gameplay, never GetCursorPos; one message + one SetCursorPos per frame.
 - Presentation (PresentMon 2.6, 2026-11-08): D3D9, SyncInterval 0, tearing allowed, Hardware Composed Independent Flip; presents every 16.0 ms (own timeGetTime limiter), ~4 ms present-to-display. Display mode untouched (stays at desktop 2560x1440 180 Hz).
+- D3D9 setup (apitrace 14.0, 2026-11-08): exclusive fullscreen (Windowed=FALSE) at desktop mode 2560x1440@180, PresentationInterval ONE, D24S8. Bilinear → MINFILTER ANISOTROPIC + MAXANISOTROPY 8; mipmapped → MIPFILTER LINEAR. grTexLodBiasValue and the lodBlend flag are ignored (D3D9 path only traces the call).
+- grTexSource (D3D9, 0x10019121): textures get a full mip chain down to 1x1 and MIPMAPLODBIAS = smallLod − 8 (config flag at 0x10165038 forces 0). Not a clamp: it sharpens every texture by (8 − smallLod) levels, so nGlide looks sharper / shimmers more than real Voodoo LOD selection.
 - With a partial remap (only Get/SetCursorPos, or real ClientToScreen), u9.exe's mouse look spins or judders.
 
 ## Test machine display
@@ -55,6 +57,11 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - `FarClippingPlaneDistance=5000`, `MiddleClippingPlaneDistance=3000`, `CullStartDist=1000`, `MaximumPortalRange=700` — draw distance knobs.
 - `CameraZoom=600` — focal length, relevant to widescreen FOV.
 - `MaxMeshesPerFrame=2`, `MaxInstancesPerFrame=5`, `MeshCacheMemorySize=6291456` — streaming throttles, stutter/pop-in suspects.
+
+## Game texture state (TraceGlide, 2026-11-08)
+
+- grTexLodBiasValue always 0.0; grTexMipMapMode always GR_MIPMAP_NEAREST_DITHER (2) with lodBlend 0; filters point or bilinear (min = mag); grTexCombineFunction DECAL/OTHER on TMU0, DECAL on TMU1.
+- Formats seen: RGB_565 (0xa) and ARGB_1555 (0xb); mip ranges like GR_LOD_256..GR_LOD_16 (0..4/0..5) and single-level textures.
 
 ## Functions
 

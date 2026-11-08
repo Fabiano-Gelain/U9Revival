@@ -16,8 +16,10 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] Implement used Glide 2.x subset (state, textures, vertex draws, LFB if used)
   - All 48 functions u9.exe imports. LFB read/write emulated but not yet seen in use. Mouse mapping replicates stock nGlide (see RE_NOTES); swap paced to the requested Voodoo refresh like nGlide.
 - [x] Native resolution, borderless fullscreen, correct w-buffer → reversed-Z float depth
-- [ ] Vsync / fps cap / frame-time overlay (toggle key)
-- [ ] Parity check vs nGlide via screenshots at fixed locations
+- [x] Vsync / fps cap / frame-time overlay (toggle key)
+  - Default presents like stock nGlide (sync interval 0 + tearing, cadence = Glide refresh); measured with PresentMon to match nGlide. `FpsLimit`, `VSync`, overlay on F11.
+- [x] Parity check vs nGlide via screenshots at fixed locations
+  - F9 desktop-duplication screenshots in both modes; fog, alpha, colors, sky, HUD and lighting match (mean color within 0.2/255). Remaining difference is texture sharpness: nGlide applies MIPMAPLODBIAS = smallLod − 8 (see RE_NOTES); ours keeps real Voodoo LOD. Sharpness/anisotropic options belong to M2.
 
 ## M2 — Image quality
 - [ ] MSAA and SSAA (internal scale), optional SMAA

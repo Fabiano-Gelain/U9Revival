@@ -161,6 +161,8 @@ bool Renderer::init_device() {
   device_->CreateDepthStencilState(&dd, &no_depth_);
 
   texmem_.init(device_.Get());
+  overlay_ready_ = overlay_.init(device_.Get());
+  overlay_on_ = config().overlay;
   uint8_t zero_fog[64] = {};
   fog_table(zero_fog);
   return true;
@@ -305,6 +307,7 @@ bool Renderer::open(HWND hwnd, int resolution, int refresh, int color_format, in
   // GrScreenRefresh_t: 60, 70, 72, 75, 80, 90, 100, 85, 120 Hz.
   constexpr int kRefreshHz[] = {60, 70, 72, 75, 80, 90, 100, 85, 120};
   int hz = refresh >= 0 && refresh < int(std::size(kRefreshHz)) ? kRefreshHz[refresh] : 60;
+  if (config().fps_limit > 0) hz = config().fps_limit;
   LARGE_INTEGER freq;
   QueryPerformanceFrequency(&freq);
   frame_period_qpc_ = double(freq.QuadPart) / hz;
@@ -385,7 +388,10 @@ void Renderer::snapshot() {
     c.tex_scale[i * 2 + 1] = 8.0f / (256.0f * h);
     s.srv[i] = t.sourced ? texmem_.resolve(i, t.addr) : nullptr;
     s.sampler[i] = uint32_t(t.min_filter) | (t.mag_filter << 1) | (t.clamp_s << 2) | (t.clamp_t << 3) |
-                   ((t.mipmap_mode != GR_MIPMAP_DISABLE) << 4) | ((t.lod_blend != 0) << 5);
+                   ((t.mipmap_mode != GR_MIPMAP_DISABLE) << 4) |
+                   // NEAREST_DITHER dithers between two mip levels on the Voodoo; a linear mip blend is the
+                   // noise-free equivalent (stock nGlide also maps it to D3DTEXF_LINEAR). u9.exe uses it.
+                   ((t.lod_blend != 0 || t.mipmap_mode == GR_MIPMAP_NEAREST_DITHER) << 5);
     s.lod_bias[i] = t.lod_bias;
   }
 
@@ -774,8 +780,25 @@ void Renderer::swap() {
   bool exact = UINT(present_vp_.Width) == scene_w_ && UINT(present_vp_.Height) == scene_h_;
   draw_fullscreen(scene_srv_.Get(), ps_present_.Get(), exact ? point_clamp_.Get() : linear_clamp_.Get());
 
-  gpu_mark(2);
   const int64_t t_present = qpc_now();
+  if (last_present_qpc_) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    overlay_.add_frame(float(1000.0 * double(t_present - last_present_qpc_) / double(f.QuadPart)));
+  }
+  last_present_qpc_ = t_present;
+  // Polled here because the game owns the window procedure; edge-triggered, foreground only.
+  bool key = GetForegroundWindow() == hwnd_ && (GetAsyncKeyState(config().overlay_key) & 0x8000);
+  if (key && !overlay_key_down_) overlay_on_ = !overlay_on_;
+  overlay_key_down_ = key;
+  if (overlay_on_ && overlay_ready_) {
+    D3D11_TEXTURE2D_DESC bd;
+    Com<ID3D11Texture2D> bb;
+    swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb));
+    bb->GetDesc(&bd);
+    overlay_.draw(ctx_.Get(), bd.Width, bd.Height);
+  }
+  gpu_mark(2);
   // Default (VSync=0) matches stock nGlide (PresentMon: D3D9, sync interval 0, tearing allowed,
   // independent flip): pace_frame sets the cadence and a VRR display scans each frame out ~4 ms
   // after Present. Sync interval 1 added a variable flip delay that pushed frames past the panel's

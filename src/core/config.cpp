@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <cwchar>
+
 namespace u9r {
 namespace {
 
@@ -25,6 +27,12 @@ Config load() {
 
   c.borderless = GetPrivateProfileIntW(L"Display", L"Borderless", c.borderless, path) != 0;
   c.vsync = GetPrivateProfileIntW(L"Display", L"VSync", c.vsync, path) != 0;
+  c.fps_limit = GetPrivateProfileIntW(L"Display", L"FpsLimit", c.fps_limit, path);
+  c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
+  GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x7A", buf, MAX_PATH, path);
+  if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.overlay_key = key;  // Accepts 0x7A or 122.
+  GetPrivateProfileStringW(L"Debug", L"ScreenshotKey", L"0x78", buf, MAX_PATH, path);
+  if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.screenshot_key = key;
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
   GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);

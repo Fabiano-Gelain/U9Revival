@@ -28,6 +28,8 @@ add_library(glide2x SHARED
   src/glide2x/textures.cpp
   src/glide2x/window_input.cpp
   src/glide2x/input_trace.cpp
+  src/glide2x/overlay.cpp
+  src/glide2x/screenshot.cpp
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)
