@@ -69,7 +69,9 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 
 ## M7 — World-space rendering (advanced)
 - [x] Capture geometry before the engine's software transform: `[Performance] MeshFastPath` replaces 0x5624e0; opaque triangles in front of the near plane (~89%) go straight to D3D11 with GPU clipping, the rest keep the engine path. Bit-exact vs the engine (`[Debug] VerifyMeshPath`, 55.9M triangles, 0 mismatches); town render work 9.7 → 6.4 ms, p99 22 → 17.3 ms. The per-vertex projection in 0x55fb40 still runs on the CPU (next step if needed: camera-space vertices to the GPU)
-- [ ] Study: multithreading gains — profile the single-threaded frame (software transform, culling, mesh processing, Glide submission) and estimate what can run in parallel (e.g. transform/culling worker threads, render submission on its own thread) before committing to an implementation
+- [x] Study: multithreading gains — ~10.5 ms of real main-thread work per frame at 20000 (6.2 ms idle in vsync); spikes come from CPU vertex lighting 0x4d8e70. Recommendation (RE_NOTES "Main-thread frame budget"): single-threaded fixes first (~1.6 ms), then split vertex lighting across workers or move it to the GPU with per-pixel lighting; render thread only if frame interpolation needs the headroom
+- [ ] Single-threaded fixes from the study: texture lookup 0x5abeb0 from the MRU end, push_fast_tri (inline min/max, reserve), TextureMemory hash
+- [ ] Vertex lighting spikes (0x4d8e70, 30-40 ms when a large mesh is relit): parallelize per-vertex work or replace with GPU lighting
 - [ ] Real shadow maps and per-pixel lighting
 - [ ] Camera shakes entering the tavern by the side stairs (also at 60 fps). Compare with stock nGlide first: original bug or ours?
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4)

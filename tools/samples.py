@@ -13,7 +13,7 @@ import sys
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ZONES = ['update', 'render', 'tick', 'logic', 'sound', 'swap', 'pace', 'wait']
+ZONES = ['update', 'render', 'tick', 'logic', 'sound', 'swap', 'pace', 'wait', 'objects', 'mesh', 'camlist']
 
 
 def load_functions():

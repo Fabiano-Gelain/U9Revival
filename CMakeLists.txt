@@ -11,6 +11,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 add_compile_options(/W4 /permissive- /utf-8)
+# Release keeps symbols (glide2x.pdb) so TraceFrames stack samples can be attributed inside our DLL;
+# /OPT:REF,ICF restore the optimizations /DEBUG would otherwise turn off.
+add_compile_options($<$<CONFIG:Release>:/Zi>)
+add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
 include(FetchContent)

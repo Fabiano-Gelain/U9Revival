@@ -132,6 +132,14 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - Rasterizer distance fade (byte +0x29, on for every gameplay mesh): 0x5a0a2b scales vertex alpha by (end +0x2c − z) / range +0x34 when z > start +0x30; past the end v0/v1 get 0 and v2 gets 2.0 (quirk). Lazy Glide state: 0x5a0840 calls vtable +0xc0(0) when byte +0x49ce4 is 0, then sets it. x/y snap: __ftol(v·16)·0.0625. Fast path (mesh_path.cpp) matched the engine's GrVertex bit-exactly on 55.9M triangles.
 - TraceFrames town view, DrawDistance 20000: render 13.9 ms median (swap wait 4.2 inside); DrawObjects 8.9 ms, of which 0x5624e0 6.4 ms; 0x5624e0 issues 16050 of 16336 grDrawTriangle and 728 of 1102 polygons (98%: terrain goes through it too); 35105 triangles in drawn geometry (~54% backface). 33-40 ms spikes are inside DrawObjects but outside 0x5624e0 (streaming/LOD, not investigated).
 
+## Main-thread frame budget (M7 study, 2026-11-08)
+
+- Town view, DrawDistance 20000, MeshFastPath on, 60 fps, `tools/frame_budget.py` over all-frame samples (ms per 16.7 ms frame): vsync/pacing wait 6.2 (idle); mesh loop 4.9; DrawObjects outside the loop 2.3; main loop outside update/render 1.3; logic 0.8; our present/compose 0.4. About 10.5 ms of real work.
+- Mesh loop detail: engine texture lookup 0x5abeb0 0.9; push_fast_tri 0.8 + non-inlined std::min/max_element 0.3; draw_mesh 0.7; flush → driver 0.5 + memcpy 0.1; std::map in TextureMemory::resolve 0.17; plane test 0x4a6820 0.2; SetGroup 0x585c90 0.18.
+- 0x5abeb0 (texture manager bind) searches the per-size-class LRU list linearly from the head (+0x7d70, least recent) for (bitmap id, frame) while hits move to the tail (+0x7d74): hot textures sit at the end, so a lookup walks almost the whole list; longer since the M5 slot pool. Nodes are doubly linked (+0 next, +4 prev; new head's prev is cleared on unlink).
+- Per-object vertex lighting: 0x4d7360 → 0x4d8e70 walks the light list (0x5e4270/0x5e4290) and writes the triangles' per-vertex colors; per-light inner loop 0x4da7b0. ~0.5 ms average, but 30-40 ms in single frames when a large mesh is relit: it causes the remaining DrawObjects spikes (objects 33-47 ms with mesh ~7 ms).
+- Threading constraints: everything the mesh loop calls into the engine (SetGroup → texture manager uploads, lazy Glide state) is order-dependent and not thread-safe; game logic/simulation shares engine globals. Candidates: (1) D3D11 submission on a render thread (~1-1.3 ms: flush, present, snapshot lookups); (2) splitting 0x4d8e70's per-vertex work for big meshes across workers (spike 30-40 ms → ~10 ms on 4 cores; needs its writes mapped first); (3) pure-math part of the fast path farmed out with an ordered merge (~1 ms, complex). Single-threaded fixes first: 0x5abeb0 search from the tail (~1 ms), push_fast_tri/minmax/reserve (~0.4 ms), TextureMemory hash (~0.2 ms).
+
 ## Functions
 
 | Address | Name | Note |
