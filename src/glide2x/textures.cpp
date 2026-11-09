@@ -144,7 +144,7 @@ void TextureMemory::init(ID3D11Device* device) {
 }
 
 void TextureMemory::reset() {
-  for (Tmu& t : tmus_) t.textures.clear();
+  for (Tmu& t : tmus_) t.textures.clear(), t.by_addr.clear();
 }
 
 void TextureMemory::download(int tmu, uint32_t addr, const GrTexInfo& info) {
@@ -157,7 +157,10 @@ void TextureMemory::download(int tmu, uint32_t addr, const GrTexInfo& info) {
     auto prev = std::prev(it);
     if (prev->first + prev->second.size > addr) it = prev;
   }
-  while (it != t.textures.end() && it->first < addr + size) it = t.textures.erase(it);
+  while (it != t.textures.end() && it->first < addr + size) {
+    t.by_addr.erase(it->first);
+    it = t.textures.erase(it);
+  }
 
   Texture tex{size, info, {}, {}};
   const auto* data = static_cast<const uint8_t*>(info.data);
@@ -167,7 +170,7 @@ void TextureMemory::download(int tmu, uint32_t addr, const GrTexInfo& info) {
   } else {
     tex.variants.push_back({0, create(t, info, data)});
   }
-  t.textures.emplace(addr, std::move(tex));
+  t.by_addr[addr] = &t.textures.emplace(addr, std::move(tex)).first->second;
 }
 
 void TextureMemory::download_table(int tmu, int type, const void* data, int start, int end) {
@@ -188,9 +191,9 @@ void TextureMemory::download_table(int tmu, int type, const void* data, int star
 ID3D11ShaderResourceView* TextureMemory::resolve(int tmu, uint32_t addr) {
   if (tmu < 0 || tmu >= kNumTmus) return nullptr;
   Tmu& t = tmus_[tmu];
-  auto it = t.textures.find(addr);
-  if (it == t.textures.end()) return nullptr;
-  Texture& tex = it->second;
+  auto it = t.by_addr.find(addr);
+  if (it == t.by_addr.end()) return nullptr;
+  Texture& tex = *it->second;
   if (tex.raw.empty()) return tex.variants.empty() ? nullptr : tex.variants[0].srv.Get();
 
   bool yiq = tex.info.format == GR_TEXFMT_YIQ_422 || tex.info.format == GR_TEXFMT_AYIQ_8422;

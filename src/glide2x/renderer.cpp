@@ -861,8 +861,11 @@ bool Renderer::fast_path_ok() const {
 bool Renderer::push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c) {
   {
     constexpr float kMinUiOow = 0.002f;  // Keep is_ui_plane's verdict for camera-facing near triangles.
-    float lo = std::min({a.oow, b.oow, c.oow}), hi = std::max({a.oow, b.oow, c.oow});
-    if (lo >= kMinUiOow && hi - lo <= lo * 1e-4f) return false;
+    const float lo = a.oow < b.oow ? (a.oow < c.oow ? a.oow : c.oow) : (b.oow < c.oow ? b.oow : c.oow);
+    if (lo >= kMinUiOow) {
+      const float hi = a.oow > b.oow ? (a.oow > c.oow ? a.oow : c.oow) : (b.oow > c.oow ? b.oow : c.oow);
+      if (hi - lo <= lo * 1e-4f) return false;
+    }
   }
   if (cur_ui_) {
     cur_ui_ = false;

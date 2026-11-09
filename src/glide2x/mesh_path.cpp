@@ -14,7 +14,7 @@
 #include "glide2x/frame_trace.h"
 #include "glide2x/renderer.h"
 
-// Layouts and behavior are in docs/RE_NOTES.md (M7 mesh pipeline). This mirrors 0x5624e0 step by
+// Layouts and behavior are in docs/RE_NOTES.md (Mesh pipeline). This mirrors 0x5624e0 step by
 // step; only the final per-triangle call differs for triangles the fast path can take.
 namespace u9r::mesh_path {
 namespace {

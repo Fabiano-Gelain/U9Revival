@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <map>
+#include <unordered_map>
 #include <vector>
 
 #include "glide2x/glide_types.h"
@@ -41,7 +42,8 @@ class TextureMemory {
     std::vector<Variant> variants;
   };
   struct Tmu {
-    std::map<uint32_t, Texture> textures;
+    std::map<uint32_t, Texture> textures;  // Ordered for the overlap eviction in download().
+    std::unordered_map<uint32_t, Texture*> by_addr;  // resolve() runs per draw-state snapshot.
     uint32_t palette[256] = {};
     uint8_t ncc[2][112] = {};  // GuNccTable: yRGB[16], iRGB[4][3] (int16), qRGB[4][3] (int16), packed
     uint64_t palette_hash = 0;

@@ -34,9 +34,46 @@ void* __fastcall ctor(void* self, void* edx, int arg) {
   return orig_ctor(self, edx, arg);
 }
 
+// Texture bind 0x5abeb0 looks up (bitmap id, frame) in its size class's LRU list by walking from the
+// head (+0x7d70, least recently used) while every hit is moved to the tail (+0x7d74): hot textures
+// are found last, ~1000 nodes per class at 256 MB/TMU (~1 ms per frame in town). Walk from the tail
+// through the prev links (+4; the head's prev is cleared on unlink at 0x5ac379) instead: same node
+// for unique keys, and a bitmap is cached at most once per class.
+uint32_t g_search_loop = 0x5ac1d2;  // Compare the node in esi.
+uint32_t g_search_miss = 0x5ac3ae;  // Not found (esi = 0).
+
+__declspec(naked) void search_prev() {
+  __asm {
+    mov esi, [esi + 4]
+    test esi, esi
+    jz miss
+    jmp dword ptr [g_search_loop]
+  miss:
+    jmp dword ptr [g_search_miss]
+  }
+}
+
+void patch_search() {
+  static const uint8_t k_start[] = {0x8b, 0xb7, 0x70, 0x7d, 0x00, 0x00};  // mov esi, [edi+0x7d70]
+  static const uint8_t k_start_new[] = {0x8b, 0xb7, 0x74, 0x7d, 0x00, 0x00};
+  static const uint8_t k_step[] = {0x8b, 0x36, 0x85, 0xf6, 0x75, 0xe0};  // mov esi, [esi]; test; jne loop
+  uint8_t step_new[6] = {0xe9, 0, 0, 0, 0, 0x90};                         // jmp search_prev; nop
+  const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&search_prev) - (0x5ac1ec + 5));
+  memcpy(step_new + 1, &rel, 4);
+  // Both or neither: walking prev links from the head would miss every texture.
+  if (memcmp(reinterpret_cast<const void*>(0x5ac1bc), k_start, sizeof(k_start)) != 0 ||
+      memcmp(reinterpret_cast<const void*>(0x5ac1ec), k_step, sizeof(k_step)) != 0) {
+    U9R_LOG("texture lookup patch skipped (unexpected code)");
+    return;
+  }
+  hook::patch(0x5ac1ec, k_step, step_new, "texture lookup: walk prev links");
+  hook::patch(0x5ac1bc, k_start, k_start_new, "texture lookup: start at MRU tail");
+}
+
 }  // namespace
 
 void install() {
+  patch_search();
   if (config().texture_memory_mb <= 32) return;
   static const uint8_t k_ctor[] = {0x6a, 0xff, 0x68, 0x52, 0x20, 0x73, 0x00, 0x64};
   static const uint8_t k_base[] = {0x8d, 0x96, 0x18, 0x81, 0x00, 0x00};  // lea edx, [esi+0x8118]

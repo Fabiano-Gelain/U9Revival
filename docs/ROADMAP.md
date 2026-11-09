@@ -51,32 +51,52 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] Streaming: async loading / preload, tune `MaxMeshesPerFrame`, `MeshCache*` — texture uploads in native 16-bit DXGI formats (3.13 → 0.33 ms/MB); the periodic 28 ms hitches are the journal opening (screen capture + save list), not world streaming; cold archive reads (~5 ms) fit the frame budget; prefetch dropped (archives are exclusive, mapping crashed the game)
 - [x] Frame-time spikes when looking at a house with furnished interior (house in the starting area; present before M2): measure whether CPU (engine culling/mesh processing), streaming or draw count causes it — texture cache thrashing (4 MB/TMU → 16 slots per size class); fixed by reporting 16 MB/TMU (`[Glide] TextureMemoryMB`)
 
-## M5 — Draw distance and lighting
+## M5 — Draw distance
 - [x] Raise clip planes / cull distances beyond INI limits; fix fog to hide the edge ([World] DrawDistance/ObjectDistance/FogScale/LODsFromAvatar/PortalRange, texture slot pool up to 256 MB/TMU, fast __ftol, Voodoo W-depth quantization)
+- [x] Crash ~10 s into the town save at DrawDistance 20000 (0x4bf619: actor without world object, 0x4f3bb0); guard returns the actor's stored position (hit once for actor 194, no crash)
+- Remaining M5 items (post-processing, SSR, journal DoF, texture replacement) moved to M8 when performance and pop-in became the priority (2026-11-08).
+
+## M6 — Performance (priority)
+Goal: stable 60 fps with no spikes at DrawDistance 20000, plus headroom for M7 (fixing pop-in means drawing more). Baseline (RE_NOTES "Main-thread frame budget"): ~10.5 ms real work per frame in the town view, spikes 30-40 ms.
+- [x] Capture geometry before the engine's software transform: `[Performance] MeshFastPath` replaces 0x5624e0; opaque triangles in front of the near plane (~89%) go straight to D3D11 with GPU clipping, the rest keep the engine path. Bit-exact vs the engine (`[Debug] VerifyMeshPath`, 55.9M triangles, 0 mismatches); town render work 9.7 → 6.4 ms, p99 22 → 17.3 ms
+- [x] Study: multithreading gains — single-threaded fixes first (~1.6 ms), then split vertex lighting across workers or move it to the GPU; render thread only if frame interpolation needs the headroom
+- [ ] Single-threaded fixes from the study: texture lookup 0x5abeb0 searched from the MRU end (~1 ms), push_fast_tri (inline min/max, reserve, ~0.4 ms), TextureMemory hash instead of std::map (~0.2 ms). Measure each with `tools/frame_budget.py`
+- [ ] Vertex lighting spikes (0x4d8e70, 30-40 ms when a large mesh is relit): map its writes first, then split the per-vertex work across workers (target ≤ 10 ms) or move it to the GPU
+- [ ] Per-vertex projection in 0x55fb40 still runs on the CPU: send camera-space vertices to the GPU for fast-path meshes (only if the budget after the items above still justifies it)
+- [ ] Journal open hitch (~28 ms): our synchronous grLfbReadRegion GPU readback is ~7 ms of it; replace with a cheaper readback
+- [ ] Acceptance capture: TraceFrames + PresentMon on the town route at 20000, p99 frame time and spike count vs the baseline above
+
+## M7 — Geometry pop-in (priority)
+Objects appear/disappear/switch models abruptly. Mechanisms already identified (RE_NOTES "Draw distance"), none yet tied to a specific visible pop:
+(a) size cull in 0x55fb40: drawn only if radius·500/dist ≥ MaxObjCullSize, hard on/off;
+(b) objects without flag 0x40 clip at the Middle plane, not Far;
+(c) LOD switch round(dist² / LODScale²) swaps models instantly;
+(d) streaming throttles `MaxMeshesPerFrame=2` / `MaxInstancesPerFrame=5` delay newly needed meshes;
+(e) portal range (700) hides interiors/spaces.
+Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W quantization), LODs from the orbiting camera (`LODsFromAvatar`).
+- [ ] Measure: log per-object visibility/LOD transitions from 0x55fb40 (object, distance, cause a-e, frame) on a fixed route, and capture video; frame-by-frame analysis to attribute every visible pop to a cause
+- [ ] Fix per cause, in order of how many pops it explains: fade instead of pop (reuse the rasterizer distance fade 0x5a0a2b for cull/Middle transitions; dithered or alpha crossfade between LODs), tuned thresholds/streaming limits within the M6 budget
+- [ ] Expose the knobs in `u9remaster.ini` with defaults chosen from the measurements; verify the route again (no visible pops, frame budget held)
+
+## M8 — Visual polish and bugs
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
 - [ ] Study: screen-space reflections on water — identify water surfaces in the draw stream (texture/state signature), check what the depth buffer and reconstructed normals give us, and evaluate SSR quality/cost against the original look
-- [x] Crash ~10 s into the town save at DrawDistance 20000 (0x4bf619: actor without world object, 0x4f3bb0); guard returns the actor's stored position (hit once for actor 194, no crash)
-- [ ] Journal open hitch (~28 ms): our synchronous grLfbReadRegion GPU readback is ~7 ms of it; consider a cheaper readback
-- [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Optional texture replacement by hash (dump + load)
+- [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
+- [ ] Camera shakes entering the tavern by the side stairs (also at 60 fps). Compare with stock nGlide first: original bug or ours?
 
-## M6 — XInput controller
+## M9 — XInput controller
 - [ ] Hook input path (DirectInput / window messages)
 - [ ] Mouse look smoothness: the game reads one WM_MOUSEMOVE per frame in 640x480 units (≈4 physical px per step at 2560 wide), so slow turns step; measure, then feed sub-unit raw input (see `VirtualCursor`). Same feel as stock nGlide.
 - [ ] Movement, camera (right stick = mouse look), actions, menus; configurable bindings
 - [ ] Controller glyphs/prompts not required for v1
 
-## M7 — World-space rendering (advanced)
-- [x] Capture geometry before the engine's software transform: `[Performance] MeshFastPath` replaces 0x5624e0; opaque triangles in front of the near plane (~89%) go straight to D3D11 with GPU clipping, the rest keep the engine path. Bit-exact vs the engine (`[Debug] VerifyMeshPath`, 55.9M triangles, 0 mismatches); town render work 9.7 → 6.4 ms, p99 22 → 17.3 ms. The per-vertex projection in 0x55fb40 still runs on the CPU (next step if needed: camera-space vertices to the GPU)
-- [x] Study: multithreading gains — ~10.5 ms of real main-thread work per frame at 20000 (6.2 ms idle in vsync); spikes come from CPU vertex lighting 0x4d8e70. Recommendation (RE_NOTES "Main-thread frame budget"): single-threaded fixes first (~1.6 ms), then split vertex lighting across workers or move it to the GPU with per-pixel lighting; render thread only if frame interpolation needs the headroom
-- [ ] Single-threaded fixes from the study: texture lookup 0x5abeb0 from the MRU end, push_fast_tri (inline min/max, reserve), TextureMemory hash
-- [ ] Vertex lighting spikes (0x4d8e70, 30-40 ms when a large mesh is relit): parallelize per-vertex work or replace with GPU lighting
-- [ ] Real shadow maps and per-pixel lighting
-- [ ] Camera shakes entering the tavern by the side stairs (also at 60 fps). Compare with stock nGlide first: original bug or ours?
-- [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4)
+## M10 — Advanced rendering
+- [ ] Real shadow maps and per-pixel lighting (may replace the CPU vertex lighting from M6)
+- [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 
-## M8 — Physics and interactivity (advanced)
+## M11 — Physics and interactivity (advanced)
 - [ ] Map object system and movement/collision code
 - [ ] Evaluate: live world behind the open journal instead of the frozen capture (journal mode stops world rendering in 0x561f40)
 - [ ] Targeted improvements (object pickup/drop, collision bugs, falling-through-world)

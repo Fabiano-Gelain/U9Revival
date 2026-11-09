@@ -381,7 +381,7 @@ void install() {
   if (!game_timing::active()) hook::install(0x49cef0, k_tick, &hk_tick, &orig_tick, "GameTick (0x49cef0)");
   hook::install(0x49f610, k_logic, &hk_logic, &orig_logic, "game logic (0x49f610)");
   hook::install(0x585540, k_sound, &hk_sound, &orig_sound, "0x585540");
-  // M7 render breakdown, see docs/RE_NOTES.md (M7 mesh pipeline).
+  // Render breakdown, see docs/RE_NOTES.md (Mesh pipeline).
   static const uint8_t k_objects[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x58, 0x53};
   static const uint8_t k_camlist[] = {0x53, 0x8b, 0xd9, 0x56, 0x8b, 0xb3, 0x34, 0x01};
   hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40)");
