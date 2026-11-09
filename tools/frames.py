@@ -35,7 +35,7 @@ def main():
     cols = ['update_ms', 'render_ms', 'tick_ms', 'logic_ms', 'sound_ms', 'swap_ms', 'pace_ms',
             'wait_ms', 'wait_n', 'faults', 'read_n', 'read_kb', 'read_ms', 'open_n', 'open_ms', 'map_n', 'tris',
             'polys', 'tex_n', 'tex_kb', 'tex_flush_ms', 'tex_create_ms']
-    cols += [c for c in ('objects_ms', 'mesh_ms', 'camlist_ms', 'meshes', 'mesh_tris', 'mesh_gtris', 'mesh_gpolys', 'mesh_fast', 'light_n', 'light_ret', 'light_ms', 'light_max_ms', 'light_max_verts', 'light_deferred')
+    cols += [c for c in ('objects_ms', 'mesh_ms', 'camlist_ms', 'meshes', 'mesh_tris', 'mesh_gtris', 'mesh_gpolys', 'mesh_fast', 'light_n', 'light_ret', 'light_ms', 'light_max_ms', 'light_max_verts', 'light_deferred', 'sap_n', 'sap_ms', 'sap_max_ms', 'sap_max_swaps', 'swaps', 'chunk_loads', 'chunk_ms')
              if c in rows[0]]
     med = {c: statistics.median(num(r, c) for r in rows) for c in cols}
     print('median    : ' + ' '.join(f'{c.replace("_ms", "")}={med[c]:g}' for c in cols))

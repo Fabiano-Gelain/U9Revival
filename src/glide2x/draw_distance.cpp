@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 #include "core/config.h"
 #include "core/hook.h"
@@ -116,6 +117,77 @@ uint32_t* __fastcall actor_pos(uint32_t* actor, void* edx, uint32_t* out) {
   return orig_actor_pos(actor, edx, out);
 }
 
+// Camera::DrawObjects (0x55fb40) wakes the process of every object it draws (0x55afe0 sets +0x118 on
+// obj+0x28 and its chain; 0x49a110 only runs awake processes) and puts undrawn ones to sleep
+// (0x55b010, obj+0x170 |= 0x2000). With a long draw distance, objects kilometres away woke up, ran
+// their AI and resolved far objects (0x4c4e40 -> 0x4ceb30), activating whole map cells and
+// inserting their objects into the collision lists in one frame: 150-260 ms logic hitches, 28x the
+// collision work of stock settings (RE_NOTES M6). With [World] WakeDistance, objects drawn beyond it
+// (minus their radius +0xdc) are treated as undrawn for waking. Opt-in: it cut the logic hitches
+// 18 -> 3 but froze visible distant NPCs and did not reduce far cell activations.
+uint32_t g_wake_test = 0x55fe4c;  // je past the wake block, after "test cl, 1" on the asleep bit.
+uint32_t g_wake_skip = 0x55fe7d;  // First instruction after the wake block.
+uint64_t g_kept_asleep = 0, g_put_asleep = 0;
+DWORD g_wake_log = 0;
+
+bool __stdcall wake_allowed(const uint8_t* cam, const uint8_t* obj) {
+  const auto* p = reinterpret_cast<const float*>(obj + 0x1bc);  // 0x5a7e10, refreshed earlier in the loop.
+  const auto* c = reinterpret_cast<const float*>(cam + 0xc4);
+  const float dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+  const float limit = float(config().wake_distance);
+  const float reach = limit + *reinterpret_cast<const float*>(obj + 0xdc);
+  return dx * dx + dy * dy + dz * dz <= reach * reach;
+}
+
+void __stdcall keep_asleep(uint8_t* obj) {
+  auto& flags = *reinterpret_cast<uint32_t*>(obj + 0x170);
+  if (flags & 0x2000) {
+    ++g_kept_asleep;
+  } else {
+    if (void* proc = *reinterpret_cast<void**>(obj + 0x28))
+      reinterpret_cast<void(__fastcall*)(void*)>(0x55b010)(proc);
+    flags |= 0x2000;
+    ++g_put_asleep;
+  }
+  const DWORD t = GetTickCount();
+  if (t - g_wake_log > 10000) {
+    g_wake_log = t;
+    U9R_LOG("draw distance: far drawn objects kept asleep %llu, put to sleep %llu", g_kept_asleep, g_put_asleep);
+  }
+}
+
+__declspec(naked) void wake_stub() {
+  __asm {
+    push edx
+    mov eax, [esi + 0xfc]
+    push eax
+    push esi
+    call wake_allowed
+    test al, al
+    jz far_obj
+    pop edx
+    mov eax, [esi + 0xfc]
+    mov ecx, [eax + 0x170]
+    shr ecx, 0xd
+    test cl, 1
+    jmp dword ptr [g_wake_test]
+  far_obj:
+    push dword ptr [esi + 0xfc]
+    call keep_asleep
+    pop edx
+    jmp dword ptr [g_wake_skip]
+  }
+}
+
+void install_wake_limit() {
+  static const uint8_t k_wake[] = {0x8b, 0x86, 0xfc, 0x00, 0x00, 0x00};  // mov eax, [esi+0xfc]
+  uint8_t jmp[6] = {0xe9, 0, 0, 0, 0, 0x90};
+  const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&wake_stub) - (0x55fe3a + 5));
+  memcpy(jmp + 1, &rel, 4);
+  if (hook::patch(0x55fe3a, k_wake, jmp, "wake limit (0x55fe3a)"))
+    U9R_LOG("draw distance: objects wake within %d", config().wake_distance);
+}
+
 // Actor schedule init (0x4f7280, thiscall(table [0x98f324], actor), ret 4) writes actor +0x139/+0x13a
 // without a null check. A random-chance script process (0x5e9a30) creates an object (0x413810) and
 // passes [0x98f324][object id] (0x4f7260), checking only that the object exists: crashed reading
@@ -135,6 +207,7 @@ void __fastcall actor_init(void* table, void* edx, uint8_t* actor) {
 }  // namespace
 
 void install() {
+  if (config().draw_distance > 0 && config().wake_distance > 0) install_wake_limit();
   static const uint8_t k_actor_pos[] = {0x6a, 0xff, 0x68, 0x88, 0xda, 0x72, 0x00};
   hook::install(0x4f3bb0, k_actor_pos, &actor_pos, &orig_actor_pos, "actor position (0x4f3bb0)");
   static const uint8_t k_actor_init[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x57};

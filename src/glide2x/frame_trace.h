@@ -20,6 +20,8 @@ void mesh_begin(int geometry_tris);
 void mesh_end();
 void count_fast_tri();
 void count_light_deferred();  // lighting_budget.cpp
+int swap_count();              // Collision endpoint swaps (0x564340) so far this frame.
+void add_bubble(int swaps, bool no_contacts);  // collision_fast.cpp, per 0x564540 call.
 
 void count_tri();
 void count_poly();

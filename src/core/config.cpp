@@ -57,10 +57,14 @@ Config load() {
   c.lods_from_avatar = GetPrivateProfileIntW(L"World", L"LODsFromAvatar", c.lods_from_avatar, path) != 0;
   c.object_cull_size = std::max(0, int(GetPrivateProfileIntW(L"World", L"ObjectCullSize", c.object_cull_size, path)));
   c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));
+  c.wake_distance = std::max(0, int(GetPrivateProfileIntW(L"World", L"WakeDistance", c.wake_distance, path)));
   c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;
   c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
   c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));
+  c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
+  c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path) != 0;
+  if (c.benchmark) c.trace_frames = true;
   GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
   c.fog_scale = std::max(float(_wtof(buf)), 0.0f);
   if (c.fog_scale == 0.0f) c.fog_scale = c.draw_distance > 0 ? std::max(c.draw_distance / 5000.0f, 1.0f) : 1.0f;

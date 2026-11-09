@@ -16,6 +16,7 @@
 #include "core/hook.h"
 #include "core/iat.h"
 #include "core/log.h"
+#include "glide2x/bench.h"
 #include "glide2x/game_timing.h"
 
 namespace u9r::frame_trace {
@@ -43,6 +44,12 @@ struct Frame {
   // Vertex lighting 0x4d8d10: calls, summed return (the budget 0x4d7360 counts), total and longest
   // call, and the vertex count of the geometry in the longest call.
   int light_n = 0, light_ret = 0, light_max_verts = 0, light_deferred = 0;
+  // Collision sweep and prune: 0x565800 re-sorts one object's endpoints; 0x564340 is one endpoint
+  // swap (overlap test + contact add/remove). Longest 0x565800 call and its swap count.
+  int sap_n = 0, swaps = 0, sap_max_swaps = 0;
+  int chunk_loads = 0;  // Map chunk activations (0x570270) and their cost.
+  int64_t chunk_qpc = 0;
+  int64_t sap_qpc = 0, sap_max_qpc = 0;
   int64_t light_qpc = 0, light_max_qpc = 0;
   uint32_t tex_bytes = 0;
   int64_t tex_flush = 0, tex_create = 0;
@@ -102,6 +109,134 @@ uint64_t __fastcall hk_camlist(void* c, void* d) { Scope s(kCamList); return ori
 using LightFn = int(__fastcall*)(void*, void*, uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
                                  uint32_t, uint32_t);
 LightFn orig_light;
+// 0x4ca680 thiscall(map, cell x, cell y), ret 8: activates a map cell's objects (1024-unit cells;
+// collision insert via 0x4cc720 -> 0x565920). Reached from chunk loads (0x570270, lazy instance
+// resolution 0x4ceb30) and 0x573480. Records who asked for it and how far from the camera
+// ([[0x850228]+0xbc] +0xc4 = world position).
+using ChunkFn = uint64_t(__fastcall*)(void*, void*, int, int);
+ChunkFn orig_chunk;
+std::unordered_map<std::string, int> g_chunk_chains;
+int g_chunk_dist[8];  // Chebyshev distance in cells from the camera's cell: 0..6, 7 = 7+.
+
+// Per-object simulation calls a virtual at 0x57cf11 (call [edx+0x180], ecx = object, its position at
+// +0x160 among the args) that resolves objects (0x4c4e40) and caused 68% of far cell activations.
+// The thunk records which object is asking while that call runs.
+const uint8_t* g_requester = nullptr;
+uint32_t g_requester_ret = 0;
+std::unordered_map<std::string, int> g_requesters;  // "vtable cam:<cells> req->cell:<cells>"
+int g_requests_logged = 0;
+// Endpoint bubbles (0x564540, collision_fast.cpp): calls, swaps, and bubbles of >= 1000 swaps.
+uint64_t g_bubble_calls = 0, g_bubble_swaps = 0, g_long_calls = 0, g_long_swaps = 0, g_long_empty = 0;
+
+__declspec(naked) void requester_thunk() {
+  __asm {
+    mov g_requester, ecx
+    pop g_requester_ret
+    call dword ptr [edx + 0x180]
+    mov g_requester, 0
+    jmp g_requester_ret
+  }
+}
+
+void record_requester(int x, int y, int cx, int cy) {
+  const uint8_t* o = g_requester;
+  const auto* p = reinterpret_cast<const float*>(o + 0x160);
+  const int ox = int(p[0]) >> 10, oy = int(p[1]) >> 10;
+  const int cam_cells = std::min(std::max(std::abs(ox - cx), std::abs(oy - cy)), 99);
+  const int req_cells = std::min(std::max(std::abs(x - ox), std::abs(y - oy)), 99);
+  char key[64];
+  std::snprintf(key, sizeof(key), "vtbl %x cam:%d req->cell:%d", *reinterpret_cast<const uint32_t*>(o), cam_cells,
+                req_cells);
+  ++g_requesters[key];
+  if (g_requests_logged++ < 10)
+    U9R_LOG("frame trace: requester %p vtbl %x pos %.0f %.0f %.0f (+0xd8 %08x +0xdc %08x) camera cell %d,%d -> cell %d,%d",
+            o, *reinterpret_cast<const uint32_t*>(o), p[0], p[1], p[2], *reinterpret_cast<const uint32_t*>(o + 0xd8),
+            *reinterpret_cast<const uint32_t*>(o + 0xdc), cx, cy, x, y);
+}
+
+void record_chunk(int x, int y) {
+  void* frames[24];
+  const USHORT n = RtlCaptureStackBackTrace(2, 24, frames, nullptr);
+  std::string chain;
+  int found = 0;
+  for (USHORT i = 0; i < n && found < 6; ++i) {
+    const auto a = uintptr_t(frames[i]);
+    if (a < 0x401000 || a >= 0x740000) continue;
+    char b[12];
+    std::snprintf(b, sizeof(b), found ? "<%x" : "%x", unsigned(a));
+    chain += b;
+    ++found;
+  }
+  ++g_chunk_chains[chain];
+  const auto* holder = *reinterpret_cast<const uint8_t* const*>(0x850228);
+  const auto* cam = holder ? *reinterpret_cast<const uint8_t* const*>(holder + 0xbc) : nullptr;
+  if (!cam) return;
+  const int cx = int(*reinterpret_cast<const float*>(cam + 0xc4)) >> 10;
+  const int cy = int(*reinterpret_cast<const float*>(cam + 0xc8)) >> 10;
+  const int dx = std::abs(x - cx);
+  const int dy = std::abs(y - cy);
+  ++g_chunk_dist[std::min(std::max(dx, dy), 7)];
+  if (g_requester) record_requester(x, y, cx, cy);
+}
+
+uint64_t __fastcall hk_chunk(void* c, void* d, int x, int y) {
+  record_chunk(x, y);
+  const int64_t t0 = now();
+  const uint64_t r = orig_chunk(c, d, x, y);
+  ++g_frame.chunk_loads;
+  g_frame.chunk_qpc += now() - t0;
+  return r;
+}
+
+void log_chunks() {
+  if (g_chunk_chains.empty()) return;
+  U9R_LOG("frame trace: chunk activations by camera distance (cells 0..6, 7+): %d %d %d %d %d %d %d %d",
+          g_chunk_dist[0], g_chunk_dist[1], g_chunk_dist[2], g_chunk_dist[3], g_chunk_dist[4], g_chunk_dist[5],
+          g_chunk_dist[6], g_chunk_dist[7]);
+  std::vector<std::pair<int, std::string>> v;
+  for (const auto& [k, n] : g_chunk_chains) v.emplace_back(n, k);
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  for (size_t i = 0; i < v.size() && i < 12; ++i) U9R_LOG("  %6d  %s", v[i].first, v[i].second.c_str());
+  v.clear();
+  for (const auto& [k, n] : g_requesters) v.emplace_back(n, k);
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  U9R_LOG("frame trace: endpoint bubbles %llu (%llu swaps); >= 1000 swaps: %llu calls, %llu swaps, %llu with no contacts",
+          g_bubble_calls, g_bubble_swaps, g_long_calls, g_long_swaps, g_long_empty);
+  U9R_LOG("frame trace: 0x57cf11 requesters (cells from camera, requester to activated cell):");
+  for (size_t i = 0; i < v.size() && i < 16; ++i) U9R_LOG("  %6d  %s", v[i].first, v[i].second.c_str());
+}
+
+using SapMoveFn = uint64_t(__fastcall*)(void*, void*);
+using SapSwapFn = uint64_t(__fastcall*)(void*, void*, uint32_t);
+SapMoveFn orig_sap_move;
+SapSwapFn orig_sap_swap;
+int g_sap_depth = 0;
+
+uint64_t __fastcall hk_sap_swap(void* c, void* d, uint32_t a) {
+  ++g_frame.swaps;
+  return orig_sap_swap(c, d, a);
+}
+
+uint64_t __fastcall hk_sap_move(void* c, void* d) {
+  if (g_sap_depth++) {
+    const uint64_t r = orig_sap_move(c, d);
+    --g_sap_depth;
+    return r;
+  }
+  const int swaps0 = g_frame.swaps;
+  const int64_t t0 = now();
+  const uint64_t r = orig_sap_move(c, d);
+  const int64_t dt = now() - t0;
+  --g_sap_depth;
+  ++g_frame.sap_n;
+  g_frame.sap_qpc += dt;
+  if (dt > g_frame.sap_max_qpc) {
+    g_frame.sap_max_qpc = dt;
+    g_frame.sap_max_swaps = g_frame.swaps - swaps0;
+  }
+  return r;
+}
+
 int __fastcall hk_light(void* c, void* d, uint8_t* geo, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6,
                         uint32_t a7, uint32_t a8, uint32_t a9) {
   static bool logged = false;
@@ -384,7 +519,7 @@ void open_file() {
       "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
       "ticks,game_dt,gtc_delta,faults,read_n,read_kb,read_ms,open_n,open_ms,map_n,tris,polys,tex_n,tex_kb,"
       "tex_flush_ms,tex_create_ms,marker,flushed,objects_ms,mesh_ms,camlist_ms,meshes,mesh_tris,mesh_gtris,"
-      "mesh_gpolys,mesh_fast,light_n,light_ret,light_ms,light_max_ms,light_max_verts,light_deferred\n";
+      "mesh_gpolys,mesh_fast,light_n,light_ret,light_ms,light_max_ms,light_max_verts,light_deferred,sap_n,sap_ms,sap_max_ms,sap_max_swaps,swaps,chunk_loads,chunk_ms\n";
 }
 
 DWORD page_faults() {
@@ -421,6 +556,17 @@ void install() {
   hook::install(0x55fae0, k_camlist, &hk_camlist, &orig_camlist, "camera list draw (0x55fae0)");
   static const uint8_t k_light[] = {0x53, 0x8b, 0x5c, 0x24, 0x08, 0x56, 0x57};
   hook::install(0x4d8d10, k_light, &hk_light, &orig_light, "vertex lighting (0x4d8d10)");
+  static const uint8_t k_sap_move[] = {0x51, 0x8b, 0x51, 0x4c, 0x53};
+  static const uint8_t k_sap_swap[] = {0x6a, 0xff, 0x68, 0x6b, 0x14, 0x73, 0x00};
+  static const uint8_t k_chunk[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x3c};
+  hook::install(0x4ca680, k_chunk, &hk_chunk, &orig_chunk, "cell activation (0x4ca680)");
+  static const uint8_t k_vcall[] = {0xff, 0x92, 0x80, 0x01, 0x00, 0x00};  // call [edx+0x180]
+  uint8_t thunk_call[6] = {0xe8, 0, 0, 0, 0, 0x90};
+  const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&requester_thunk) - (0x57cf11 + 5));
+  std::memcpy(thunk_call + 1, &rel, 4);
+  hook::patch(0x57cf11, k_vcall, thunk_call, "simulation resolve call (0x57cf11)");
+  hook::install(0x565800, k_sap_move, &hk_sap_move, &orig_sap_move, "collision endpoint sort (0x565800)");
+  hook::install(0x564340, k_sap_swap, &hk_sap_swap, &orig_sap_swap, "collision endpoint swap (0x564340)");
 
   HMODULE exe = GetModuleHandleW(nullptr);
   iat(exe, "ReadFile", &hk_read, &next_read);
@@ -452,6 +598,16 @@ void mesh_end() {
 }
 
 void count_fast_tri() { ++g_frame.mesh_fast; }
+int swap_count() { return g_frame.swaps; }
+void add_bubble(int swaps, bool no_contacts) {
+  ++g_bubble_calls;
+  g_bubble_swaps += swaps;
+  if (swaps >= 1000) {
+    ++g_long_calls;
+    g_long_swaps += swaps;
+    if (no_contacts) ++g_long_empty;
+  }
+}
 void count_light_deferred() { ++g_frame.light_deferred; }
 
 void count_tri() {
@@ -509,29 +665,33 @@ void swap_end() {
   char line[640];
   std::snprintf(line, sizeof(line),
                 "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
-                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%d,%d\n",
+                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f\n",
                 g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
                 ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
                 ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
                 static_cast<unsigned long>(gtc - g_last_gtc), static_cast<unsigned long>(faults - g_last_faults),
                 g_read_n.exchange(0), static_cast<long long>(g_read_bytes.exchange(0) / 1024),
                 ms(g_read_qpc.exchange(0)), g_open_n.exchange(0), ms(g_open_qpc.exchange(0)), g_map_n.exchange(0),
-                f.tris, f.polys, f.tex_n, f.tex_bytes / 1024, ms(f.tex_flush), ms(f.tex_create), (GetAsyncKeyState(VK_F8) & 0x8000) ? 1 : 0,
+                f.tris, f.polys, f.tex_n, f.tex_bytes / 1024, ms(f.tex_flush), ms(f.tex_create), bench::active() ? bench::phase() : (GetAsyncKeyState(VK_F8) & 0x8000) ? 1 : 0,
                 g_flushed ? 1 : 0, ms(f.zone[kObjects]), ms(f.zone[kMesh]), ms(f.zone[kCamList]), f.meshes,
                 f.mesh_tris, f.mesh_gtris, f.mesh_gpolys, f.mesh_fast, f.light_n, f.light_ret, ms(f.light_qpc),
-                ms(f.light_max_qpc), f.light_max_verts, f.light_deferred);
+                ms(f.light_max_qpc), f.light_max_verts, f.light_deferred, f.sap_n, ms(f.sap_qpc),
+                ms(f.sap_max_qpc), f.sap_max_swaps, f.swaps, f.chunk_loads, ms(f.chunk_qpc));
   g_buf += line;
   g_flushed = false;
   ++g_frames;
   g_last_end = t;
   g_last_faults = faults;
   g_last_gtc = gtc;
+  const int meshes = f.meshes;
   g_frame = Frame{};
   if (g_frames % 512 == 0) flush();
-  if (g_frames % 1800 == 0) log_file_reads(), write_module_list();
+  if (g_frames % 1800 == 0) log_file_reads(), write_module_list(), log_chunks();
+  bench::on_frame(meshes);
 }
 
 void shutdown() {
+  log_chunks();
   g_sampler_run = false;
   log_file_reads();
   flush();

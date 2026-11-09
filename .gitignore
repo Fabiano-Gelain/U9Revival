@@ -5,3 +5,4 @@ re/exports/
 *.log
 *.rdc
 __pycache__/
+re/bench/

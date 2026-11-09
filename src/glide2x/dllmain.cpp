@@ -4,6 +4,7 @@
 #include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
+#include "glide2x/collision_fast.h"
 #include "glide2x/cpu_patches.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/frame_trace.h"
@@ -28,6 +29,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::game_timing::install();
       u9r::mesh_path::install();
       u9r::lighting_budget::install();
+      u9r::collision_fast::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:

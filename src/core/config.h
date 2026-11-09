@@ -56,6 +56,9 @@ struct Config {
   // drawn only while the camera is this close to one of their portals (0x53c254). 0 = auto: the
   // stock value times fog_scale (the draw distance factor), so doors stop popping as the camera orbits.
   int portal_range = 0;
+  // [World] WakeDistance: objects drawn farther than this from the camera stay asleep (no AI or
+  // physics; they look frozen). 0 = off: every drawn object wakes, as u9.exe does.
+  int wake_distance = 0;
   // [Performance] Replace the CRT __ftol (0x710e40, two fldcw per call, ~18% of render time at long
   // draw distances) with SSE3 fisttp. Same truncation and result.
   bool fast_ftol = true;
@@ -66,6 +69,9 @@ struct Config {
   // ~0.5 ms per 1000), for relighting geometry that was already lit; the rest waits for the next
   // frames. 0 = stock behavior (a global light change relights ~1000 meshes in one 20-40 ms frame).
   int lighting_budget = 4000;
+  // [Performance] CollisionShortcut: shorten collision endpoint walks of objects re-entering the
+  // world far from their place (collision_fast.cpp); same contacts as u9.exe.
+  bool collision_shortcut = true;
 
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).
@@ -82,6 +88,7 @@ struct Config {
   bool trace_present = false;
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
+  bool benchmark = false;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.
