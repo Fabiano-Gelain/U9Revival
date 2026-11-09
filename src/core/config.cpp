@@ -59,6 +59,7 @@ Config load() {
   c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));
   c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;
   c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
+  c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
   c.fog_scale = std::max(float(_wtof(buf)), 0.0f);

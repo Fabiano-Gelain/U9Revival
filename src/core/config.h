@@ -62,6 +62,10 @@ struct Config {
   // [Performance] MeshFastPath: opaque mesh triangles that need no near-plane clipping go straight to
   // the D3D11 renderer instead of through u9.exe's per-triangle rasterizer path (0x5624e0).
   bool mesh_fast_path = true;
+  // [Performance] LightingBudget: per-frame cap, in the engine's own relight units (0x4d8d10's return,
+  // ~0.5 ms per 1000), for relighting geometry that was already lit; the rest waits for the next
+  // frames. 0 = stock behavior (a global light change relights ~1000 meshes in one 20-40 ms frame).
+  int lighting_budget = 4000;
 
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).

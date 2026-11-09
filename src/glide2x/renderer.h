@@ -88,6 +88,7 @@ class Renderer {
   bool lfb_read_region(int buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t stride, void* dst);
 
   int width() const { return game_w_; }
+  uint32_t frame_index() const { return frame_index_; }  // Incremented by every swap().
   int height() const { return game_h_; }
 
  private:
@@ -234,6 +235,7 @@ class Renderer {
   double frame_period_qpc_ = 0.0;  // Emulated Voodoo refresh period, in QPC ticks.
   int64_t next_frame_qpc_ = 0;
   int vertex_stride_ = 0;  // 0 = not detected yet
+  uint32_t frame_index_ = 0;
   std::vector<GrVertex>* capture_ = nullptr;
 
   // [Debug] FrameDumpKey: every batch of one frame, with screen bounds and 1/w range, to the log.

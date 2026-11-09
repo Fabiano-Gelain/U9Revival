@@ -19,6 +19,7 @@ void add_pace(int64_t qpc_ticks);
 void mesh_begin(int geometry_tris);
 void mesh_end();
 void count_fast_tri();
+void count_light_deferred();  // lighting_budget.cpp
 
 void count_tri();
 void count_poly();

@@ -62,6 +62,7 @@ add_library(glide2x SHARED
   src/glide2x/frame_trace.cpp
   src/glide2x/game_timing.cpp
   src/glide2x/mesh_path.cpp
+  src/glide2x/lighting_budget.cpp
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)

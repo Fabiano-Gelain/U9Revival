@@ -1094,6 +1094,7 @@ int64_t qpc_now() {
 }  // namespace
 
 void Renderer::swap() {
+  ++frame_index_;
   if (!swapchain_) return;
   const bool trace = config().trace_present;
   const int64_t t_enter = qpc_now();

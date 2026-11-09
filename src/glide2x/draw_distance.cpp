@@ -116,11 +116,29 @@ uint32_t* __fastcall actor_pos(uint32_t* actor, void* edx, uint32_t* out) {
   return orig_actor_pos(actor, edx, out);
 }
 
+// Actor schedule init (0x4f7280, thiscall(table [0x98f324], actor), ret 4) writes actor +0x139/+0x13a
+// without a null check. A random-chance script process (0x5e9a30) creates an object (0x413810) and
+// passes [0x98f324][object id] (0x4f7260), checking only that the object exists: crashed reading
+// [0+0x20] when that object had no actor record. Skip the init in that case.
+using ActorInitFn = void(__fastcall*)(void* table, void*, uint8_t* actor);
+ActorInitFn orig_actor_init;
+int g_actor_init_skips = 0;
+
+void __fastcall actor_init(void* table, void* edx, uint8_t* actor) {
+  if (!actor) {
+    if (g_actor_init_skips++ < 8) U9R_LOG("actor init (0x4f7280) without an actor record: skipped");
+    return;
+  }
+  orig_actor_init(table, edx, actor);
+}
+
 }  // namespace
 
 void install() {
   static const uint8_t k_actor_pos[] = {0x6a, 0xff, 0x68, 0x88, 0xda, 0x72, 0x00};
   hook::install(0x4f3bb0, k_actor_pos, &actor_pos, &orig_actor_pos, "actor position (0x4f3bb0)");
+  static const uint8_t k_actor_init[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x57};
+  hook::install(0x4f7280, k_actor_init, &actor_init, &orig_actor_init, "actor init (0x4f7280)");
   if (config().draw_distance <= 0 && !config().lods_from_avatar && config().object_cull_size <= 0 &&
       config().portal_range <= 0)
     return;

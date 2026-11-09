@@ -40,6 +40,10 @@ struct Frame {
   // Mesh path 0x5624e0: calls, triangles in the drawn geometry, Glide tris/polys it issued, triangles
   // our fast path drew.
   int meshes = 0, mesh_tris = 0, mesh_gtris = 0, mesh_gpolys = 0, mesh_fast = 0;
+  // Vertex lighting 0x4d8d10: calls, summed return (the budget 0x4d7360 counts), total and longest
+  // call, and the vertex count of the geometry in the longest call.
+  int light_n = 0, light_ret = 0, light_max_verts = 0, light_deferred = 0;
+  int64_t light_qpc = 0, light_max_qpc = 0;
   uint32_t tex_bytes = 0;
   int64_t tex_flush = 0, tex_create = 0;
 } g_frame;
@@ -92,6 +96,35 @@ uint64_t __fastcall hk_tick(void* c, void* d) { Scope s(kTick); return orig_tick
 uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_sound(c, d); }
 uint64_t __fastcall hk_objects(void* c, void* d) { Scope s(kObjects); return orig_objects(c, d); }
 uint64_t __fastcall hk_camlist(void* c, void* d) { Scope s(kCamList); return orig_camlist(c, d); }
+
+// 0x4d8d10 thiscall(lighting, geometry, 8 more args), ret 0x24: relights one geometry's vertex colors;
+// called from 0x4d7360 under its per-frame budget. geometry+0xa8 -> +0x10 = vertex count.
+using LightFn = int(__fastcall*)(void*, void*, uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                 uint32_t, uint32_t);
+LightFn orig_light;
+int __fastcall hk_light(void* c, void* d, uint8_t* geo, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6,
+                        uint32_t a7, uint32_t a8, uint32_t a9) {
+  static bool logged = false;
+  if (!logged) {
+    logged = true;
+    const auto* m = static_cast<const uint8_t*>(c);
+    U9R_LOG("frame trace: lighting %p interval(+0x40)=%u budget(+0x8c)=%d frame(+0x78)=%u", c,
+            *reinterpret_cast<const uint32_t*>(m + 0x40), *reinterpret_cast<const int*>(m + 0x8c),
+            *reinterpret_cast<const uint32_t*>(m + 0x78));
+  }
+  const int64_t t0 = now();
+  const int r = orig_light(c, d, geo, a2, a3, a4, a5, a6, a7, a8, a9);
+  const int64_t dt = now() - t0;
+  ++g_frame.light_n;
+  g_frame.light_ret += r;
+  g_frame.light_qpc += dt;
+  if (dt > g_frame.light_max_qpc) {
+    g_frame.light_max_qpc = dt;
+    const uint8_t* g = geo ? *reinterpret_cast<uint8_t* const*>(geo + 0xa8) : nullptr;
+    g_frame.light_max_verts = g ? *reinterpret_cast<const int*>(g + 0x10) : -1;
+  }
+  return r;
+}
 
 // Sampling profiler for long logic steps (world chunk loads cost 16-28 ms inside 0x49f610): while
 // logic has run for more than kSampleAfterMs, a thread suspends the main thread about every
@@ -351,7 +384,7 @@ void open_file() {
       "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
       "ticks,game_dt,gtc_delta,faults,read_n,read_kb,read_ms,open_n,open_ms,map_n,tris,polys,tex_n,tex_kb,"
       "tex_flush_ms,tex_create_ms,marker,flushed,objects_ms,mesh_ms,camlist_ms,meshes,mesh_tris,mesh_gtris,"
-      "mesh_gpolys,mesh_fast\n";
+      "mesh_gpolys,mesh_fast,light_n,light_ret,light_ms,light_max_ms,light_max_verts,light_deferred\n";
 }
 
 DWORD page_faults() {
@@ -386,6 +419,8 @@ void install() {
   static const uint8_t k_camlist[] = {0x53, 0x8b, 0xd9, 0x56, 0x8b, 0xb3, 0x34, 0x01};
   hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40)");
   hook::install(0x55fae0, k_camlist, &hk_camlist, &orig_camlist, "camera list draw (0x55fae0)");
+  static const uint8_t k_light[] = {0x53, 0x8b, 0x5c, 0x24, 0x08, 0x56, 0x57};
+  hook::install(0x4d8d10, k_light, &hk_light, &orig_light, "vertex lighting (0x4d8d10)");
 
   HMODULE exe = GetModuleHandleW(nullptr);
   iat(exe, "ReadFile", &hk_read, &next_read);
@@ -417,6 +452,7 @@ void mesh_end() {
 }
 
 void count_fast_tri() { ++g_frame.mesh_fast; }
+void count_light_deferred() { ++g_frame.light_deferred; }
 
 void count_tri() {
   ++g_frame.tris;
@@ -473,7 +509,7 @@ void swap_end() {
   char line[640];
   std::snprintf(line, sizeof(line),
                 "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
-                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d\n",
+                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%d,%d\n",
                 g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
                 ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
                 ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
@@ -482,7 +518,8 @@ void swap_end() {
                 ms(g_read_qpc.exchange(0)), g_open_n.exchange(0), ms(g_open_qpc.exchange(0)), g_map_n.exchange(0),
                 f.tris, f.polys, f.tex_n, f.tex_bytes / 1024, ms(f.tex_flush), ms(f.tex_create), (GetAsyncKeyState(VK_F8) & 0x8000) ? 1 : 0,
                 g_flushed ? 1 : 0, ms(f.zone[kObjects]), ms(f.zone[kMesh]), ms(f.zone[kCamList]), f.meshes,
-                f.mesh_tris, f.mesh_gtris, f.mesh_gpolys, f.mesh_fast);
+                f.mesh_tris, f.mesh_gtris, f.mesh_gpolys, f.mesh_fast, f.light_n, f.light_ret, ms(f.light_qpc),
+                ms(f.light_max_qpc), f.light_max_verts, f.light_deferred);
   g_buf += line;
   g_flushed = false;
   ++g_frames;

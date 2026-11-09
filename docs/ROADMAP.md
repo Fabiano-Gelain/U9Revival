@@ -61,7 +61,8 @@ Goal: stable 60 fps with no spikes at DrawDistance 20000, plus headroom for M7 (
 - [x] Capture geometry before the engine's software transform: `[Performance] MeshFastPath` replaces 0x5624e0; opaque triangles in front of the near plane (~89%) go straight to D3D11 with GPU clipping, the rest keep the engine path. Bit-exact vs the engine (`[Debug] VerifyMeshPath`, 55.9M triangles, 0 mismatches); town render work 9.7 → 6.4 ms, p99 22 → 17.3 ms
 - [x] Study: multithreading gains — single-threaded fixes first (~1.6 ms), then split vertex lighting across workers or move it to the GPU; render thread only if frame interpolation needs the headroom
 - [x] Single-threaded fixes from the study: texture lookup 0x5abeb0 walks from the MRU tail (0.91 → 0.34 ms), push_fast_tri without initializer_list min/max (1.15 → 0.79 ms), TextureMemory hash index (0.17 → 0.09 ms); mesh loop 4.89 → 4.10 ms, p99 17.8 → 16.9 ms, texture uploads unchanged
-- [ ] Vertex lighting spikes (0x4d8e70, 30-40 ms when a large mesh is relit): map its writes first, then split the per-vertex work across workers (target ≤ 10 ms) or move it to the GPU
+- [x] Vertex lighting spikes: not big meshes but mass relights — a global light change every ~6 s dirties ~1000 already-lit geometries and the engine gate (budget +0x8c = 0, forced on (frame+1)%5) relights them in one frame (21-38 ms). `[Performance] LightingBudget` (4000 engine units ≈ 2 ms/frame) defers already-lit geometry past the budget (still valid colors), never-lit always passes; bursts now spread over 6-12 frames at 16.7 ms, max lighting per frame 38 → 4.6 ms
+- [ ] Logic hitches 70-300 ms (dialogs) and 300-600 ms area transitions: collision broadphase 0x564340/0x565800 dominates the slow frames (RE_NOTES M6). Measure pair counts and cost at DrawDistance 0 vs 20000 (is the long range activating more objects?), then fix (spatial cull of pairs, contact lookup)
 - [ ] Per-vertex projection in 0x55fb40 still runs on the CPU: send camera-space vertices to the GPU for fast-path meshes (only if the budget after the items above still justifies it)
 - [ ] Journal open hitch (~28 ms): our synchronous grLfbReadRegion GPU readback is ~7 ms of it; replace with a cheaper readback
 - [ ] Acceptance capture: TraceFrames + PresentMon on the town route at 20000, p99 frame time and spike count vs the baseline above
@@ -84,6 +85,7 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Optional texture replacement by hash (dump + load)
 - [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
+- [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
 - [ ] Camera shakes entering the tavern by the side stairs (also at 60 fps). Compare with stock nGlide first: original bug or ours?
 
 ## M9 — XInput controller

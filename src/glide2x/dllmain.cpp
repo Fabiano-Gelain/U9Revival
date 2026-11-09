@@ -8,6 +8,7 @@
 #include "glide2x/draw_distance.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/game_timing.h"
+#include "glide2x/lighting_budget.h"
 #include "glide2x/mesh_path.h"
 #include "glide2x/proxy.h"
 #include "glide2x/texture_slots.h"
@@ -26,6 +27,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::cpu_patches::install();
       u9r::game_timing::install();
       u9r::mesh_path::install();
+      u9r::lighting_budget::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:
