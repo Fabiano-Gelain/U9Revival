@@ -91,9 +91,10 @@ struct Config {
   // u9.exe completes one cell per frame, so at long draw distances the view fills in over seconds.
   // 0 = stock.
   int cell_stream_us = 0;
-  // [World] CellRadius: visible map cells = the square of this many cells (1024 units) around the
-  // viewpoint instead of the camera's footprint, so turning never reloads cells (cell_stream.cpp).
-  // 0 = stock.
+  // [World] CellRadius: map cells (1024 units) within this radius of the viewpoint stay loaded with
+  // their objects in every direction, on top of the camera's footprint, so turning does not reload
+  // them (cell_stream.cpp). The radius used shrinks to keep the game's 1024 in-memory texture ids
+  // (one per terrain cell) from running out. 0 = stock.
   int cell_radius = 0;
   // [Performance] ResourceSpinUs: microseconds a synchronous resource request and the resource
   // worker poll their events before blocking (resource_spin.cpp). 0 = stock (two thread wake-ups

@@ -117,28 +117,100 @@ void __fastcall hk_update(void* map, void* edx, void* viewpoint, int a, int* b, 
   }
 }
 
-// The in-game visible-set builder 0x571ab0 (fastcall map) rasterizes the camera's ground footprint
-// into cells, so turning the camera unloads and reloads cells. It has an unused radius mode (camera
-// +0xf0 == 0: every cell within R = 1 / camera[+0xac] of the viewpoint cell), whose polygon counts
-// [ebp-0x58]/[ebp-0x48] are only written on the frustum path. CellRadius takes that mode with R from
-// the INI: 0x571b65 sets R and continues at the clamp's end (0x571ba8), 0x571bbd zeroes both counts
-// and jumps to the cell loop (0x5720db).
+// The in-game visible-set builder 0x571ab0 (fastcall map) keeps only the cells under the camera's
+// ground footprint, so turning the camera unloads cells and reloads them (objects popping in for
+// seconds at DrawDistance 20000). CellRadius adds every cell within a circle around the viewpoint
+// as a near cell (objects loaded) on top of that footprint:
+// - 0x5720db: the loop extents (x: cx - [ebp-0x30] .. cx + edi, y: cy - [ebp-0x28] .. cy + ebx;
+//   cx = [ebp-0x4c], cy = [ebp-0x50]) are widened to at least the radius;
+// - 0x57221d: before the two polygon tests, a cell (x [ebp-0x1c], y [ebp-0x24]) inside the circle
+//   takes the near path (0x5722fc, near flag [ebp-0x2c] already 1).
+// Every cell in the set gets a terrain texture with an in-memory texture id (0x52bfb0 → 0x52b770 →
+// 0x573800 → 0x41de40), and there are only 1024 (8000..9023); past that the game draws its magenta
+// "default" bitmap. The radius used therefore follows the ids in use (table [0x84f7f4] +0x6af70):
+// it shrinks above kIdsHigh and grows back below kIdsLow, up to CellRadius.
+constexpr int kIdsHigh = 880, kIdsLow = 780;
+int g_radius_max = 0;
 int g_radius = 0;
-const uint32_t g_after_radius = 0x571ba8, g_cell_loop = 0x5720db;
+int g_radius_sq = -1;  // radius^2, -1 = no circle.
+int g_ids = 0, g_ids_max = 0, g_shrinks = 0;
+DWORD g_radius_log = 0;
+void log_radius();
+const uint32_t g_extents_back = 0x5720e1, g_near_path = 0x5722fc, g_polygon_test = 0x572222;
 
-__declspec(naked) void radius_stub() {
+__declspec(naked) void extents_stub() {
   __asm {
-    mov dword ptr [ebp - 0x50], eax
     mov eax, g_radius
-    jmp dword ptr [g_after_radius]
+    test eax, eax
+    jle done
+    cmp dword ptr [ebp - 0x30], eax
+    jge x_plus
+    mov dword ptr [ebp - 0x30], eax
+  x_plus:
+    cmp edi, eax
+    jge y_minus
+    mov edi, eax
+  y_minus:
+    cmp dword ptr [ebp - 0x28], eax
+    jge y_plus
+    mov dword ptr [ebp - 0x28], eax
+  y_plus:
+    cmp ebx, eax
+    jge done
+    mov ebx, eax
+  done:
+    mov ecx, dword ptr [ebp - 0x4c]
+    mov edx, dword ptr [ebp - 0x30]
+    jmp dword ptr [g_extents_back]
   }
 }
 
-__declspec(naked) void counts_stub() {
+__declspec(naked) void circle_stub() {
   __asm {
-    mov dword ptr [ebp - 0x58], 0
-    mov dword ptr [ebp - 0x48], 0
-    jmp dword ptr [g_cell_loop]
+    push eax
+    push ecx
+    mov eax, dword ptr [ebp - 0x1c]
+    sub eax, dword ptr [ebp - 0x4c]
+    imul eax, eax
+    mov ecx, dword ptr [ebp - 0x24]
+    sub ecx, dword ptr [ebp - 0x50]
+    imul ecx, ecx
+    add eax, ecx
+    cmp eax, g_radius_sq
+    pop ecx
+    pop eax
+    jle near_cell
+    mov eax, dword ptr [ebp - 0x58]
+    xor edx, edx
+    jmp dword ptr [g_polygon_test]
+  near_cell:
+    jmp dword ptr [g_near_path]
+  }
+}
+
+int ids_in_use() {
+  const uint8_t* bitmaps = *reinterpret_cast<uint8_t* const*>(0x84f7f4);
+  if (!bitmaps) return 0;
+  const auto* table = reinterpret_cast<const int*>(bitmaps + 0x6af70);
+  int n = 0;
+  for (int i = 0; i < 0x400; ++i) n += table[i] != 0;
+  return n;
+}
+
+using BuildFn = void(__fastcall*)(void*);
+BuildFn orig_build;
+
+void __fastcall hk_build(void* map) {
+  g_ids = ids_in_use();
+  g_ids_max = std::max(g_ids_max, g_ids);
+  if (g_ids > kIdsHigh && g_radius > 0) --g_radius, ++g_shrinks;
+  else if (g_ids < kIdsLow && g_radius < g_radius_max) ++g_radius;
+  g_radius_sq = g_radius > 0 ? g_radius * g_radius : -1;
+  orig_build(map);
+  const DWORD tick = GetTickCount();
+  if (tick - g_radius_log > 10000) {
+    g_radius_log = tick;
+    log_radius();
   }
 }
 
@@ -152,13 +224,23 @@ bool jump_patch(uintptr_t at, const uint8_t* expect, size_t n, void* to, const c
 }
 
 void install_radius() {
-  g_radius = config().cell_radius;
-  static const uint8_t k_radius[] = {0x8b, 0xb9, 0xf0, 0x00, 0x00, 0x00, 0x89, 0x45, 0xb0};
-  static const uint8_t k_counts[] = {0x8b, 0x81, 0xf0, 0x00, 0x00, 0x00, 0x85, 0xc0, 0x0f, 0x84, 0x10, 0x05, 0x00, 0x00};
-  if (jump_patch(0x571b65, k_radius, sizeof(k_radius), &radius_stub, "cell set radius (0x571b65)") &&
-      jump_patch(0x571bbd, k_counts, sizeof(k_counts), &counts_stub, "cell set radius counts (0x571bbd)"))
-    U9R_LOG("cell stream: visible cells = square of %d cells around the viewpoint (%d cells)", g_radius,
-            (2 * g_radius + 1) * (2 * g_radius + 1));
+  // Starts at 0 and grows one ring per set build while ids allow: starting at the maximum could
+  // overshoot the id table in the first build.
+  g_radius_max = config().cell_radius;
+  static const uint8_t k_build[] = {0x55, 0x8b, 0xec, 0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff};
+  static const uint8_t k_extents[] = {0x8b, 0x4d, 0xb4, 0x8b, 0x55, 0xd0};
+  static const uint8_t k_circle[] = {0x8b, 0x45, 0xa8, 0x33, 0xd2};
+  // Hook first: the patches need g_radius_sq maintained by it.
+  if (!hook::install(0x571ab0, k_build, &hk_build, &orig_build, "visible cell set build (0x571ab0)")) return;
+  if (jump_patch(0x5720db, k_extents, sizeof(k_extents), &extents_stub, "cell set extents (0x5720db)") &&
+      jump_patch(0x57221d, k_circle, sizeof(k_circle), &circle_stub, "cell set circle (0x57221d)"))
+    U9R_LOG("cell stream: near cells within %d cells all around, plus the camera footprint (texture ids %d-%d)",
+            g_radius_max, kIdsLow, kIdsHigh);
+}
+
+void log_radius() {
+  U9R_LOG("cell stream: circle radius %d of %d (%d shrinks), texture ids in use %d (max %d of 1024)", g_radius,
+          g_radius_max, g_shrinks, g_ids, g_ids_max);
 }
 
 }  // namespace
