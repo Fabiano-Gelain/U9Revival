@@ -65,6 +65,7 @@ Config load() {
   c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));
   c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
   c.sound_pump_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"SoundPumpMs", c.sound_pump_ms, path)));
+  c.cell_stream_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellStreamUs", c.cell_stream_us, path)));
   c.activation_budget_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ActivationBudgetMs", c.activation_budget_ms, path)));
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;

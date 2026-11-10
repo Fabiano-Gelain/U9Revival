@@ -1,6 +1,7 @@
 #include "glide2x/pop_trace.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -64,6 +65,7 @@ std::unordered_map<void*, Camera> g_cameras;
 uint64_t g_counts[kEvents][kCauses] = {};
 DWORD g_last_flush = 0, g_last_summary = 0;
 LARGE_INTEGER g_freq{}, g_t0{};
+ULONGLONG g_start_tick = 0;
 
 template <class T>
 T at(const void* base, uint32_t off) {
@@ -271,6 +273,32 @@ void __fastcall hk_cell_done(void* map, void* edx, uint8_t* req) {
   g_buf += line;
 }
 
+// CPU time per thread with its start address (u9.exe workers: 0x4e39f0 loader A, 0x4e4160 appearance
+// worker), to tell a CPU-bound loader from one that waits on IO or locks.
+void log_thread_times() {
+  using QueryFn = LONG(WINAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+  const auto query = reinterpret_cast<QueryFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE || !query) return;
+  const double wall = double(GetTickCount64() - g_start_tick) / 1000.0;
+  THREADENTRY32 te{sizeof(te)};
+  for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+    if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
+    HANDLE h = OpenThread(THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+    if (!h) continue;
+    void* start = nullptr;
+    query(h, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof(start), nullptr);
+    FILETIME c, e, k, u;
+    if (GetThreadTimes(h, &c, &e, &k, &u)) {
+      auto secs = [](const FILETIME& f) { return double(uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime) / 1e7; };
+      U9R_LOG("pop trace: thread %5lu start %p user %.1f s kernel %.1f s (trace %.0f s)", te.th32ThreadID, start, secs(u),
+              secs(k), wall);
+    }
+    CloseHandle(h);
+  }
+  CloseHandle(snap);
+}
+
 void summary() {
   std::string s = "pop trace (visible rows only exclude side/near):";
   char part[64];
@@ -411,6 +439,7 @@ void install() {
   g_buf = "frame,ms,cam,obj,type,event,cause,dist,radius,size,depth,px,sx,sy,on_screen,lod_from,lod_to,geom,flags,x,y,z\n";
   QueryPerformanceFrequency(&g_freq);
   QueryPerformanceCounter(&g_t0);
+  g_start_tick = GetTickCount64();
   g_enabled = true;
   if (config().wake_distance > 0) U9R_LOG("pop trace: WakeDistance also sets 0x2000 on drawn objects; drawn state is unreliable");
   U9R_LOG("pop trace: writing %ls", path);
@@ -425,6 +454,7 @@ void shutdown() {
   if (!g_enabled) return;
   summary();
   log_request_chains();
+  log_thread_times();
   flush();
 }
 

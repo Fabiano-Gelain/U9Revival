@@ -87,6 +87,10 @@ struct Config {
   // probes request beyond the stock range (activation_budget.cpp); later ones wait for the next
   // frames. 0 = stock. Refuted (the stuck-actor fallback activates the cells anyway): opt-in only.
   int activation_budget_ms = 0;
+  // [Performance] CellStreamUs: per-frame time for extra map cell streaming steps (cell_stream.cpp);
+  // u9.exe completes one cell per frame, so at long draw distances the view fills in over seconds.
+  // 0 = stock.
+  int cell_stream_us = 0;
   // [Performance] ResourceSpinUs: microseconds a synchronous resource request and the resource
   // worker poll their events before blocking (resource_spin.cpp). 0 = stock (two thread wake-ups
   // per request, ~3500 requests on a dialog camera switch).
