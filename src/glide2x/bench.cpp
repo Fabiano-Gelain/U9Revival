@@ -7,8 +7,10 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
+#include "glide2x/input_inject.h"
 #include "glide2x/pop_trace.h"
 #include "glide2x/renderer.h"
+#include "glide2x/screenshot.h"
 
 namespace u9r::bench {
 namespace {
@@ -29,8 +31,20 @@ bool set_heading(float h) {
 }
 
 constexpr float kTwoPi = 6.2831853f;
-enum Phase { kLoading, kIdle, kCuts, kSpin, kSettle, kDone };
+enum Phase { kLoading, kIdle, kCuts, kSpin, kWalk, kSettle, kDone };
 constexpr int64_t kIdleMs = 5000, kCutMs = 3000, kCuts8 = 8, kSpinMs = 15000, kSettleMs = 3000;
+// Walking route (Benchmark=2): run along the save's heading, turn around, run back; a screenshot
+// every kShotMs. Keys are held inside the game's DirectInput keyboard (input_inject.cpp):
+// Up = forward, Shift = move fast (Default.kmp).
+constexpr int64_t kWalkLegMs = 30000, kShotMs = 2000;
+constexpr uint8_t kDikUp = 0xc8, kDikLShift = 0x2a;
+int g_shots = 0;
+int64_t g_route_start = 0;  // Screenshots every kShotMs from the end of the idle phase.
+
+void run_keys(bool down) {
+  input_inject::hold(kDikUp, down);
+  input_inject::hold(kDikLShift, down);
+}
 
 int g_phase = kLoading;
 int g_loaded_frames = 0;
@@ -54,12 +68,16 @@ void enter(int phase) {
 
 }  // namespace
 
-bool active() { return config().benchmark; }
+bool active() { return config().benchmark != 0; }
 int phase() { return active() ? g_phase : 0; }
 
 void on_frame(int meshes_drawn) {
   if (!active() || g_phase == kDone) return;
   const int64_t t = now_ms() - g_phase_start;
+  if ((g_phase == kCuts || g_phase == kSpin || g_phase == kWalk) && now_ms() - g_route_start >= g_shots * kShotMs) {
+    ++g_shots;
+    glide::screenshot_capture();
+  }
   switch (g_phase) {
     case kLoading:
       // In the world once meshes have been drawn for 2 s in a row; then 3 s for streaming to settle.
@@ -73,7 +91,22 @@ void on_frame(int meshes_drawn) {
     case kIdle:
       if (t >= kIdleMs) {
         g_cuts_done = 0;
-        enter(kCuts);
+        enter(config().benchmark == 2 ? kWalk : kCuts);
+        g_route_start = now_ms();
+      }
+      break;
+    case kWalk:
+      if (t < kWalkLegMs) {
+        run_keys(true);
+      } else if (t < kWalkLegMs + 1000) {
+        run_keys(false);
+        set_heading(g_base + kTwoPi / 2);
+      } else if (t < 2 * kWalkLegMs + 1000) {
+        run_keys(true);
+      } else {
+        run_keys(false);
+        enter(kSettle);
+        break;
       }
       break;
     case kCuts:
@@ -93,6 +126,7 @@ void on_frame(int meshes_drawn) {
         glide::renderer().verify_read_back();
       }
       if (t >= kSettleMs) {
+        run_keys(false);
         g_phase = kDone;
         U9R_LOG("bench: done, exiting without saving");
         pop_trace::shutdown();

@@ -65,12 +65,13 @@ Config load() {
   c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));
   c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
   c.sound_pump_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"SoundPumpMs", c.sound_pump_ms, path)));
+  c.cell_radius = std::clamp<int>(GetPrivateProfileIntW(L"World", L"CellRadius", c.cell_radius, path), 0, 64);
   c.cell_stream_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellStreamUs", c.cell_stream_us, path)));
   c.activation_budget_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ActivationBudgetMs", c.activation_budget_ms, path)));
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   c.trace_pops = GetPrivateProfileIntW(L"Debug", L"TracePops", c.trace_pops, path) != 0;
-  c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path) != 0;
+  c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path);
   if (c.benchmark) c.trace_frames = true;
   GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
   c.fog_scale = std::max(float(_wtof(buf)), 0.0f);

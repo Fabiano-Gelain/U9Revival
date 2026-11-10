@@ -156,4 +156,6 @@ void screenshot_poll() {
   g_key_down = key;
 }
 
+void screenshot_capture() { capture(); }
+
 }  // namespace u9r::glide

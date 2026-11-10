@@ -17,6 +17,8 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "glide2x/renderer.h"
+#include "glide2x/texture_slots.h"
+#include "glide2x/textures.h"
 
 namespace u9r::pop_trace {
 namespace {
@@ -322,6 +324,130 @@ uint64_t __fastcall hk_objects(void* cam, void* edx) {
 
 bool enabled() { return g_enabled; }
 
+namespace {
+// Texture bind 0x5abeb0 thiscall(manager, info) ret 4: info +8 s16 bitmap id, +0xa frame. It takes
+// bitmap 0 when the bitmap table [0x84f7f4] (0x30-byte entries at +0x36c, present byte +0x37b,
+// 0x41dcb0) has no entry for the id.
+using BindFn = void(__fastcall*)(void*, void*, uint8_t*);
+BindFn orig_bind;
+int g_bind_id = -1, g_bind_frame = -1;
+uint64_t g_binds = 0, g_bind0 = 0, g_bind0_frames = 0, g_bind_fallbacks = 0, g_magenta = 0, g_downloads = 0;
+std::unordered_map<uint32_t, uint32_t> g_magenta_ids, g_fallback_ids;
+
+void __fastcall hk_bind(void* mgr, void* edx, uint8_t* info) {
+  g_bind_id = *reinterpret_cast<const int16_t*>(info + 8);
+  g_bind_frame = *reinterpret_cast<const int16_t*>(info + 0xa);
+  ++g_binds;
+  if (g_bind_id == 0) {
+    // Bitmap 0 is the "default" placeholder (magenta) the terrain shows until its texture loads.
+    static uint32_t last_frame = ~0u;
+    ++g_bind0;
+    const uint32_t f = glide::renderer().frame_index();
+    if (f != last_frame) last_frame = f, ++g_bind0_frames;
+  }
+  const uint8_t* table = *reinterpret_cast<uint8_t* const*>(0x84f7f4);
+  if (table && g_bind_id >= 0 && !table[g_bind_id * 0x30 + 0x37b]) {
+    if (g_bind_fallbacks < 6) {
+      void* frames[32];
+      const USHORT k = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
+      std::string s;
+      char part[16];
+      for (USHORT i = 0, shown = 0; i < k && shown < 12; ++i) {
+        const auto a = reinterpret_cast<uintptr_t>(frames[i]);
+        if (a < 0x401000 || a >= 0x740000) continue;
+        std::snprintf(part, sizeof(part), " %08x", unsigned(a));
+        s += part;
+        ++shown;
+      }
+      U9R_LOG("pop trace: bitmap %d missing (drawn as bitmap 0), stack%s", g_bind_id, s.c_str());
+    }
+    ++g_bind_fallbacks;
+    ++g_fallback_ids[uint32_t(g_bind_id)];
+  }
+  orig_bind(mgr, edx, info);
+  g_bind_id = g_bind_frame = -1;
+}
+
+// In-memory texture id allocator 0x41de40 thiscall(bitmaps, out[2]) ret 4: first free index of the
+// 0x400-entry table at +0x6af70 -> id 8000 + index. When all are taken its scan runs past the table
+// and can return 9025, which 0x41df00 (valid 8000..9024) refuses: that texture never exists.
+using AllocFn = int*(__fastcall*)(void*, void*, int*);
+AllocFn orig_alloc;
+uint64_t g_alloc = 0, g_alloc_bad = 0;
+int g_alloc_max = 0;
+
+int* __fastcall hk_alloc(void* bitmaps, void* edx, int* out) {
+  int* r = orig_alloc(bitmaps, edx, out);
+  ++g_alloc;
+  if (out[0] >= 9024 || out[0] < 0) ++g_alloc_bad;
+  g_alloc_max = std::max(g_alloc_max, out[0]);
+  return r;
+}
+
+void log_textures() {
+  int live = 0;
+  if (const uint8_t* bm = *reinterpret_cast<uint8_t* const*>(0x84f7f4))
+    for (int i = 0; i < 0x400; ++i) live += at<int>(bm, 0x6af70 + i * 4) != 0;
+  U9R_LOG("pop trace: in-memory texture ids: %llu allocated, %llu out of range, max id %d, %d of 1024 in use at exit",
+          g_alloc, g_alloc_bad, g_alloc_max, live);
+  U9R_LOG("pop trace: bitmap 0 (default) binds %llu on %llu frames", g_bind0, g_bind0_frames);
+  U9R_LOG("pop trace: texture binds %llu, bitmap-0 fallbacks %llu (%zu ids); downloads %llu, magenta %llu (%zu ids)",
+          g_binds, g_bind_fallbacks, g_fallback_ids.size(), g_downloads, g_magenta, g_magenta_ids.size());
+  const glide::TexStats& ts = glide::tex_stats();
+  U9R_LOG("pop trace: TMU downloads %llu, replaced same address %llu, overlapping another slot %llu; highest end "
+          "%08x / %08x (TMU size %d MB)", ts.downloads, ts.same_addr, ts.overlaps, ts.max_end[0], ts.max_end[1],
+          texture_slots::memory_mb());
+  for (const auto* m : {&g_magenta_ids, &g_fallback_ids}) {
+    std::vector<std::pair<uint32_t, uint32_t>> v(m->begin(), m->end());
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string s = m == &g_magenta_ids ? "pop trace: magenta bitmap:frame x count:" : "pop trace: fallback ids:";
+    char part[32];
+    for (size_t i = 0; i < v.size() && i < 20; ++i) {
+      if (m == &g_magenta_ids)
+        std::snprintf(part, sizeof(part), " %u:%u x%u", v[i].first >> 16, v[i].first & 0xffff, v[i].second);
+      else
+        std::snprintf(part, sizeof(part), " %u x%u", v[i].first, v[i].second);
+      s += part;
+    }
+    U9R_LOG("%s", s.c_str());
+  }
+}
+}  // namespace
+
+void note_download(const void* data, unsigned bytes, int format) {
+  ++g_downloads;
+  // 16-bit formats only: 0xa RGB_565 (magenta 0xf81f), 0xb ARGB_1555 (0x7c1f, any alpha bit).
+  if ((format != 0xa && format != 0xb) || bytes < 2) return;
+  const auto* p = static_cast<const uint16_t*>(data);
+  const unsigned n = bytes / 2;
+  unsigned hits = 0;
+  // Magenta-ish (the terrain "default" placeholder is magenta/pink stripes with text).
+  for (unsigned i = 0; i < n; ++i) {
+    const unsigned v = p[i];
+    const bool m = format == 0xa ? ((v >> 11) >= 24 && (v & 31) >= 24 && ((v >> 5) & 63) < 24)
+                                 : (((v >> 10) & 31) >= 24 && (v & 31) >= 24 && ((v >> 5) & 31) < 12);
+    hits += m;
+  }
+  if (hits * 10 < n * 3) return;
+  if (g_magenta < 12) {
+    void* frames[24];
+    const USHORT k = RtlCaptureStackBackTrace(0, 24, frames, nullptr);
+    std::string s;
+    char part[16];
+    for (USHORT i = 0, shown = 0; i < k && shown < 10; ++i) {
+      const auto a = reinterpret_cast<uintptr_t>(frames[i]);
+      if (a < 0x401000 || a >= 0x740000) continue;
+      std::snprintf(part, sizeof(part), " %08x", unsigned(a));
+      s += part;
+      ++shown;
+    }
+    U9R_LOG("pop trace: magenta texture bitmap %d frame %d (%u%% of %u px), stack%s", g_bind_id, g_bind_frame,
+            hits * 100 / n, n, s.c_str());
+  }
+  ++g_magenta;
+  ++g_magenta_ids[uint32_t(g_bind_id & 0xffff) << 16 | uint32_t(g_bind_frame & 0xffff)];
+}
+
 void note_request() {
   // u9.exe return addresses only (our hook frames are skipped); the EBP chain walk of
   // RtlCaptureStackBackTrace works because u9.exe keeps frame pointers in these paths.
@@ -445,6 +571,10 @@ void install() {
   U9R_LOG("pop trace: writing %ls", path);
   static const uint8_t k_cell_done[] = {0x6a, 0xff, 0x68, 0x5b, 0x18, 0x73, 0x00};
   hook::install(0x5759a0, k_cell_done, &hk_cell_done, &orig_cell_done, "cell load completion (0x5759a0, pop trace)");
+  static const uint8_t k_bind[] = {0x81, 0xec, 0x20, 0x01, 0x00, 0x00, 0x53};
+  hook::install(0x5abeb0, k_bind, &hk_bind, &orig_bind, "texture bind (0x5abeb0, pop trace)");
+  static const uint8_t k_alloc[] = {0x83, 0xec, 0x08, 0x33, 0xd2, 0x89, 0x91, 0x70};
+  hook::install(0x41de40, k_alloc, &hk_alloc, &orig_alloc, "in-memory texture id (0x41de40, pop trace)");
   if (config().trace_frames) return;  // frame_trace owns the 0x55fb40 hook and calls after_objects().
   static const uint8_t k_objects[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x58, 0x53};
   hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40, pop trace)");
@@ -455,6 +585,7 @@ void shutdown() {
   summary();
   log_request_chains();
   log_thread_times();
+  log_textures();
   flush();
 }
 

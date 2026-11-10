@@ -16,6 +16,14 @@ inline constexpr int kNumTmus = 2;
 
 uint32_t tex_mem_required(int small_lod, int large_lod, int aspect, int format);
 
+// Download bookkeeping for diagnostics (pop_trace): a download replacing a texture at another start
+// address means two game slots overlap in TMU memory.
+struct TexStats {
+  uint64_t downloads = 0, same_addr = 0, overlaps = 0;
+  uint32_t max_end[kNumTmus] = {};
+};
+const TexStats& tex_stats();
+
 // Emulates TMU texture memory: textures are keyed by the start address the game downloaded them
 // to; a download evicts every texture whose address range it overlaps.
 class TextureMemory {

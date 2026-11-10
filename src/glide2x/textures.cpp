@@ -143,6 +143,11 @@ void TextureMemory::init(ID3D11Device* device) {
   U9R_LOG("d3d11: native 16-bit textures 565=%d 1555=%d 4444=%d", native16_[0], native16_[1], native16_[2]);
 }
 
+namespace {
+TexStats g_stats;
+}
+const TexStats& tex_stats() { return g_stats; }
+
 void TextureMemory::reset() {
   for (Tmu& t : tmus_) t.textures.clear(), t.by_addr.clear();
 }
@@ -157,7 +162,10 @@ void TextureMemory::download(int tmu, uint32_t addr, const GrTexInfo& info) {
     auto prev = std::prev(it);
     if (prev->first + prev->second.size > addr) it = prev;
   }
+  ++g_stats.downloads;
+  g_stats.max_end[tmu] = std::max(g_stats.max_end[tmu], addr + size);
   while (it != t.textures.end() && it->first < addr + size) {
+    ++(it->first == addr ? g_stats.same_addr : g_stats.overlaps);
     t.by_addr.erase(it->first);
     it = t.textures.erase(it);
   }

@@ -9,6 +9,7 @@
 #include "glide2x/cpu_patches.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/frame_trace.h"
+#include "glide2x/input_inject.h"
 #include "glide2x/game_timing.h"
 #include "glide2x/lighting_budget.h"
 #include "glide2x/cell_cache.h"
@@ -41,6 +42,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::cell_stream::install();
       u9r::resource_spin::install();
       u9r::activation_budget::install();
+      if (u9r::config().benchmark == 2) u9r::input_inject::install();
       u9r::pop_trace::install();
       u9r::frame_trace::install();
       break;

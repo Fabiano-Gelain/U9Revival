@@ -7,7 +7,9 @@
 param([Parameter(Mandatory)][string]$Label,
       [string[]]$Set = @(),
       [string[]]$Options = @(),
-      [switch]$Video,  # Also record the screen (ffmpeg ddagrab + NVENC) to <results>\capture.mp4.
+      [switch]$Video,  # Also record the screen (ffmpeg ddagrab) to <results>\capture.mp4; froze the game for 77-124 s once per run (RE_NOTES M7).
+      [ValidateSet('cuts', 'walk')][string]$Route = 'cuts',  # walk: run forward 30 s, turn, run back; screenshots every 2 s.
+      [string]$Snapshot = 'u9r_bench_save',  # <game>\<name>; taken from the current savegame when missing.
       [string]$Game = 'C:\Program Files (x86)\Steam\steamapps\common\Ultima IX',
       [int]$TimeoutSec = 300)
 $ErrorActionPreference = 'Stop'
@@ -15,7 +17,7 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (Get-Process u9 -ErrorAction SilentlyContinue) { throw 'u9.exe is running' }
 
 $save = Join-Path $Game 'savegame'
-$snapshot = Join-Path $Game 'u9r_bench_save'
+$snapshot = Join-Path $Game $Snapshot
 $userSave = Join-Path $Game 'u9r_user_save'
 $ini = Join-Path $Game 'u9remaster.ini'
 $iniBackup = Join-Path $Game 'u9remaster.ini.bench'
@@ -50,7 +52,7 @@ Move-Item $save $userSave
 try {
   Copy-Item $snapshot $save -Recurse
   $lines = Get-Content $ini
-  $lines = Set-IniValue $lines 'Debug' 'Benchmark' '1'
+  $lines = Set-IniValue $lines 'Debug' 'Benchmark' $(if ($Route -eq 'walk') { '2' } else { '1' })
   foreach ($s in $Set) {
     if ($s -notmatch '^(\w+)\.(\w+)=(.*)$') { throw "bad -Set '$s' (Section.Key=Value)" }
     $lines = Set-IniValue $lines $Matches[1] $Matches[2] $Matches[3]
@@ -77,6 +79,8 @@ try {
     $psi.CreateNoWindow = $true
     $rec = [System.Diagnostics.Process]::Start($psi)
   }
+  $shots = Join-Path $Game 'u9r_shots'
+  $shotsBefore = @(if (Test-Path $shots) { Get-ChildItem $shots -File | ForEach-Object Name })
   $t0 = Get-Date
   $p = Start-Process (Join-Path $Game 'u9.exe') -WorkingDirectory $Game -PassThru
   if (-not $p.WaitForExit($TimeoutSec * 1000)) {
@@ -92,6 +96,14 @@ try {
   }
   foreach ($f in 'u9r_frames.csv', 'u9r_samples.csv', 'u9r_pops.csv', 'u9remaster.log') {
     if (Test-Path (Join-Path $Game $f)) { Copy-Item (Join-Path $Game $f) $out -Force }
+  }
+  if (Test-Path $shots) {
+    $new = Get-ChildItem $shots -File | Where-Object { $shotsBefore -notcontains $_.Name }
+    if ($new) {
+      New-Item -ItemType Directory -Force (Join-Path $out 'shots') | Out-Null
+      $new | Move-Item -Destination (Join-Path $out 'shots')
+      "$(@($new).Count) screenshots -> $(Join-Path $out 'shots')"
+    }
   }
   "results -> $out"
 } finally {

@@ -989,6 +989,9 @@ void Renderer::tex_download(int tmu, uint32_t addr, const GrTexInfo& info) {
   QueryPerformanceCounter(&t1);
   texmem_.download(tmu, addr, info);
   QueryPerformanceCounter(&t2);
+  if (pop_trace::enabled() && info.data)
+    pop_trace::note_download(info.data, tex_mem_required(info.smallLod, info.largeLod, info.aspectRatio, info.format),
+                             info.format);
   frame_trace::add_tex_time(t1.QuadPart - t0.QuadPart, t2.QuadPart - t1.QuadPart);
   snap_.srv[0] = snap_.srv[1] = nullptr;
   dirty_ = true;

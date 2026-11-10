@@ -91,6 +91,10 @@ struct Config {
   // u9.exe completes one cell per frame, so at long draw distances the view fills in over seconds.
   // 0 = stock.
   int cell_stream_us = 0;
+  // [World] CellRadius: visible map cells = the square of this many cells (1024 units) around the
+  // viewpoint instead of the camera's footprint, so turning never reloads cells (cell_stream.cpp).
+  // 0 = stock.
+  int cell_radius = 0;
   // [Performance] ResourceSpinUs: microseconds a synchronous resource request and the resource
   // worker poll their events before blocking (resource_spin.cpp). 0 = stock (two thread wake-ups
   // per request, ~3500 requests on a dialog camera switch).
@@ -111,7 +115,7 @@ struct Config {
   bool trace_present = false;
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
-  bool benchmark = false;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
+  int benchmark = 0;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;

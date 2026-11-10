@@ -53,6 +53,7 @@ add_library(glide2x SHARED
   src/glide2x/textures.cpp
   src/glide2x/window_input.cpp
   src/glide2x/input_trace.cpp
+  src/glide2x/input_inject.cpp
   src/glide2x/overlay.cpp
   src/glide2x/screenshot.cpp
   src/glide2x/camera_patch.cpp

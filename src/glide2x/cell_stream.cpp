@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
+#include <cstring>
 
 #include "core/config.h"
 #include "core/hook.h"
@@ -116,9 +117,54 @@ void __fastcall hk_update(void* map, void* edx, void* viewpoint, int a, int* b, 
   }
 }
 
+// The in-game visible-set builder 0x571ab0 (fastcall map) rasterizes the camera's ground footprint
+// into cells, so turning the camera unloads and reloads cells. It has an unused radius mode (camera
+// +0xf0 == 0: every cell within R = 1 / camera[+0xac] of the viewpoint cell), whose polygon counts
+// [ebp-0x58]/[ebp-0x48] are only written on the frustum path. CellRadius takes that mode with R from
+// the INI: 0x571b65 sets R and continues at the clamp's end (0x571ba8), 0x571bbd zeroes both counts
+// and jumps to the cell loop (0x5720db).
+int g_radius = 0;
+const uint32_t g_after_radius = 0x571ba8, g_cell_loop = 0x5720db;
+
+__declspec(naked) void radius_stub() {
+  __asm {
+    mov dword ptr [ebp - 0x50], eax
+    mov eax, g_radius
+    jmp dword ptr [g_after_radius]
+  }
+}
+
+__declspec(naked) void counts_stub() {
+  __asm {
+    mov dword ptr [ebp - 0x58], 0
+    mov dword ptr [ebp - 0x48], 0
+    jmp dword ptr [g_cell_loop]
+  }
+}
+
+bool jump_patch(uintptr_t at, const uint8_t* expect, size_t n, void* to, const char* name) {
+  uint8_t code[16];
+  std::memset(code, 0x90, sizeof(code));
+  code[0] = 0xe9;
+  const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(to) - (at + 5));
+  std::memcpy(code + 1, &rel, 4);
+  return hook::patch(at, expect, n, code, n, name);
+}
+
+void install_radius() {
+  g_radius = config().cell_radius;
+  static const uint8_t k_radius[] = {0x8b, 0xb9, 0xf0, 0x00, 0x00, 0x00, 0x89, 0x45, 0xb0};
+  static const uint8_t k_counts[] = {0x8b, 0x81, 0xf0, 0x00, 0x00, 0x00, 0x85, 0xc0, 0x0f, 0x84, 0x10, 0x05, 0x00, 0x00};
+  if (jump_patch(0x571b65, k_radius, sizeof(k_radius), &radius_stub, "cell set radius (0x571b65)") &&
+      jump_patch(0x571bbd, k_counts, sizeof(k_counts), &counts_stub, "cell set radius counts (0x571bbd)"))
+    U9R_LOG("cell stream: visible cells = square of %d cells around the viewpoint (%d cells)", g_radius,
+            (2 * g_radius + 1) * (2 * g_radius + 1));
+}
+
 }  // namespace
 
 void install() {
+  if (config().cell_radius > 0) install_radius();
   if (config().cell_stream_us <= 0) return;
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
