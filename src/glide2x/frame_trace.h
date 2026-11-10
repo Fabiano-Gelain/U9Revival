@@ -22,8 +22,12 @@ void count_fast_tri();
 void count_light_deferred();  // lighting_budget.cpp
 void count_sound_pump_skipped();  // sound_pump.cpp
 void count_wake(bool deferred);    // draw_distance.cpp: far asleep object woken or deferred.
+void count_activation_deferred();  // activation_budget.cpp
 int swap_count();              // Collision endpoint swaps (0x564340) so far this frame.
 void add_bubble(int swaps, bool no_contacts);  // collision_fast.cpp, per 0x564540 call.
+// collision_fast.cpp, per 0x564540 walk done by CollisionShortcut: steps, steps of walks that started
+// at the list head, steps that could have no effect, time.
+void add_walk(int steps, int head_steps, int pure_steps, int64_t qpc);
 
 void count_tri();
 void count_poly();

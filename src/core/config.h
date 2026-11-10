@@ -83,6 +83,14 @@ struct Config {
   // [Performance] SoundPumpMs: minimum ms between the extra sound manager updates u9.exe runs after
   // each map cell (de)activation (sound_pump.cpp); 0 = stock (one per cell, ~200 in a camera cut).
   int sound_pump_ms = 4;
+  // [Performance] ActivationBudgetMs: per-frame time for map cell activations that actors' ground
+  // probes request beyond the stock range (activation_budget.cpp); later ones wait for the next
+  // frames. 0 = stock. Refuted (the stuck-actor fallback activates the cells anyway): opt-in only.
+  int activation_budget_ms = 0;
+  // [Performance] ResourceSpinUs: microseconds a synchronous resource request and the resource
+  // worker poll their events before blocking (resource_spin.cpp). 0 = stock (two thread wake-ups
+  // per request, ~3500 requests on a dialog camera switch).
+  int resource_spin_us = 200;
 
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).

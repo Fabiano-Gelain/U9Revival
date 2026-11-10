@@ -3,6 +3,7 @@
 #include "core/config.h"
 #include "core/crash_log.h"
 #include "core/log.h"
+#include "glide2x/activation_budget.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/collision_fast.h"
 #include "glide2x/cpu_patches.h"
@@ -14,6 +15,7 @@
 #include "glide2x/sound_pump.h"
 #include "glide2x/mesh_path.h"
 #include "glide2x/proxy.h"
+#include "glide2x/resource_spin.h"
 #include "glide2x/texture_slots.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
@@ -34,6 +36,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::collision_fast::install();
       u9r::sound_pump::install();
       u9r::cell_cache::install();
+      u9r::resource_spin::install();
+      u9r::activation_budget::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:

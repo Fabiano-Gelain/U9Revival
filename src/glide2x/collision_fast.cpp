@@ -2,7 +2,12 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
+#include <algorithm>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 #include "core/config.h"
 #include "core/hook.h"
@@ -42,6 +47,14 @@ int& g_stat_pair_tests = *reinterpret_cast<int*>(0x98c7a0);
 bool g_enabled = false;
 uint64_t g_relinked = 0, g_engine_swaps = 0;
 DWORD g_last_log = 0;
+
+// TraceFrames: steps of the current walk by loop. A min node moving right and a max node moving left
+// can have no effect when the owner has no contacts ("pure"); the other two loops test overlaps.
+int g_steps[4];
+struct CallerStats {
+  uint64_t calls = 0, steps = 0, head_calls = 0, head_steps = 0;
+};
+std::unordered_map<uint32_t, CallerStats> g_callers;
 
 int32_t at(const uint8_t* obj, int off) { return *reinterpret_cast<const int32_t*>(obj + off); }
 uint32_t flags(const uint8_t* obj) { return *reinterpret_cast<const uint32_t*>(obj + 0x4c); }
@@ -99,12 +112,37 @@ void swap(Node* l, uint32_t axis) {
 // 0x564540, same loops (disassembly 0x564540-0x5645d4).
 void bubble_exact(Node* p, uint32_t axis) {
   if (p->value & 1) {
-    while (p->prev && p->value < p->prev->value) swap(p->prev, axis);
-    while (p->next && (p->value >= p->next->value || p->owner == p->next->owner)) swap(p, axis);
+    while (p->prev && p->value < p->prev->value) swap(p->prev, axis), ++g_steps[0];
+    while (p->next && (p->value >= p->next->value || p->owner == p->next->owner)) swap(p, axis), ++g_steps[1];
   } else {
-    while (p->next && p->value > p->next->value) swap(p, axis);
-    while (p->prev && p->value <= p->prev->value) swap(p->prev, axis);
+    while (p->next && p->value > p->next->value) swap(p, axis), ++g_steps[2];
+    while (p->prev && p->value <= p->prev->value) swap(p->prev, axis), ++g_steps[3];
   }
+}
+
+void log_callers() {
+  std::vector<std::pair<uint32_t, CallerStats>> v(g_callers.begin(), g_callers.end());
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.steps > b.second.steps; });
+  for (size_t i = 0; i < v.size() && i < 8; ++i)
+    U9R_LOG("collision walk: caller %x: %llu calls, %llu steps; from the list head %llu calls, %llu steps", v[i].first,
+            v[i].second.calls, v[i].second.steps, v[i].second.head_calls, v[i].second.head_steps);
+}
+
+void bubble_traced(Node* n, uint32_t axis, uint32_t ret) {
+  const bool head = !n->prev;
+  const bool no_contacts = !*reinterpret_cast<void* const*>(n->owner + 0x78);
+  g_steps[0] = g_steps[1] = g_steps[2] = g_steps[3] = 0;
+  LARGE_INTEGER t0, t1;
+  QueryPerformanceCounter(&t0);
+  bubble_exact(n, axis);
+  QueryPerformanceCounter(&t1);
+  const int steps = g_steps[0] + g_steps[1] + g_steps[2] + g_steps[3];
+  const int pure = no_contacts ? g_steps[1] + g_steps[3] : 0;
+  frame_trace::add_walk(steps, head ? steps : 0, pure, t1.QuadPart - t0.QuadPart);
+  auto& c = g_callers[ret];
+  ++c.calls;
+  c.steps += steps;
+  if (head) ++c.head_calls, c.head_steps += steps;
 }
 
 uint64_t __fastcall bubble(Node* n, void* edx, uint32_t axis) {
@@ -116,11 +154,13 @@ uint64_t __fastcall bubble(Node* n, void* edx, uint32_t axis) {
     if (trace) frame_trace::add_bubble(frame_trace::swap_count() - swaps0, no_contacts);
     return r;
   }
-  bubble_exact(n, axis);
+  if (frame_trace::enabled()) bubble_traced(n, axis, uint32_t(uintptr_t(_ReturnAddress())));
+  else bubble_exact(n, axis);
   const DWORD t = GetTickCount();
   if (t - g_last_log > 10000) {
     g_last_log = t;
     U9R_LOG("collision walk: %llu swaps relinked here, %llu through 0x564340", g_relinked, g_engine_swaps);
+    if (frame_trace::enabled()) log_callers();
   }
   return 0;
 }

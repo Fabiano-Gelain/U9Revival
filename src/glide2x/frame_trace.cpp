@@ -17,6 +17,7 @@
 #include "core/hook.h"
 #include "core/iat.h"
 #include "core/log.h"
+#include "glide2x/activation_budget.h"
 #include "glide2x/bench.h"
 #include "glide2x/game_timing.h"
 
@@ -61,7 +62,11 @@ struct Frame {
   int wake_far = 0, wake_defer = 0;
   // Cell activations requested by object simulation (0x57cf11), and by time since that cell was last
   // deactivated: under 3 s, under 30 s, never in this session.
-  int act_sim = 0, act_re3 = 0, act_re30 = 0, act_new = 0;  // Far asleep objects woken / deferred (WakeBudget).
+  int act_sim = 0, act_re3 = 0, act_re30 = 0, act_new = 0;
+  int act_defer = 0;  // Far ground-probe activations deferred (activation_budget.cpp).
+  int region_act = 0, region_step = 0;  // Cells activated by box queries 0x573480 (inside a movement step).
+  int walk_n = 0, walk_steps = 0, walk_head = 0, walk_pure = 0;
+  int64_t walk_qpc = 0;
   int64_t res_qpc = 0;
   int64_t sap_qpc = 0, sap_max_qpc = 0;
   int64_t light_qpc = 0, light_max_qpc = 0;
@@ -134,26 +139,14 @@ int g_chunk_dist[8];  // Chebyshev distance in cells from the camera's cell: 0..
 
 // Per-object simulation calls a virtual at 0x57cf11 (call [edx+0x180], ecx = object, its position at
 // +0x160 among the args) that resolves objects (0x4c4e40) and caused 68% of far cell activations.
-// The thunk records which object is asking while that call runs.
-const uint8_t* g_requester = nullptr;
-uint32_t g_requester_ret = 0;
+// activation_budget.cpp's thunk records which object is asking while that call runs.
 std::unordered_map<std::string, int> g_requesters;  // "vtable cam:<cells> req->cell:<cells>"
 int g_requests_logged = 0;
 // Endpoint bubbles (0x564540, collision_fast.cpp): calls, swaps, and bubbles of >= 1000 swaps.
 uint64_t g_bubble_calls = 0, g_bubble_swaps = 0, g_long_calls = 0, g_long_swaps = 0, g_long_empty = 0;
 
-__declspec(naked) void requester_thunk() {
-  __asm {
-    mov g_requester, ecx
-    pop g_requester_ret
-    call dword ptr [edx + 0x180]
-    mov g_requester, 0
-    jmp g_requester_ret
-  }
-}
-
 void record_requester(int x, int y, int cx, int cy) {
-  const uint8_t* o = g_requester;
+  const uint8_t* o = activation_budget::requester();
   const auto* p = reinterpret_cast<const float*>(o + 0x160);
   const int ox = int(p[0]) >> 10, oy = int(p[1]) >> 10;
   const int cam_cells = std::min(std::max(std::abs(ox - cx), std::abs(oy - cy)), 99);
@@ -190,7 +183,7 @@ void record_chunk(int x, int y) {
   const int dx = std::abs(x - cx);
   const int dy = std::abs(y - cy);
   ++g_chunk_dist[std::min(std::max(dx, dy), 7)];
-  if (g_requester) record_requester(x, y, cx, cy);
+  if (activation_budget::requester()) record_requester(x, y, cx, cy);
 }
 
 std::unordered_map<uint32_t, int64_t> g_cell_unloaded;  // (x << 16 | y) -> QPC of its last deactivation.
@@ -198,7 +191,7 @@ std::unordered_map<uint32_t, int64_t> g_cell_unloaded;  // (x << 16 | y) -> QPC 
 uint32_t cell_key(int x, int y) { return uint32_t(x) << 16 | (uint32_t(y) & 0xffff); }
 
 void record_reactivation(int x, int y) {
-  if (g_requester) ++g_frame.act_sim;
+  if (activation_budget::requester()) ++g_frame.act_sim;
   const auto it = g_cell_unloaded.find(cell_key(x, y));
   if (it == g_cell_unloaded.end()) {
     ++g_frame.act_new;
@@ -207,6 +200,49 @@ void record_reactivation(int x, int y) {
   const double age = ms(now() - it->second);
   if (age < 3000) ++g_frame.act_re3;
   else if (age < 30000) ++g_frame.act_re30;
+}
+
+// 0x573480 thiscall(map, x0, y0, x1, y1, force) ret 0x14 activates every cell under a world-space
+// box (collision queries 0x566880/0x568950/0x56eab0/0x56f770, plus 0x49ed20/0x4ab330). Its callers
+// are frame-pointer-less, so the chain is rebuilt from return addresses found on the stack (a value
+// in .text right after a call instruction): approximate, but enough to name the caller paths.
+using RegionFn = uint32_t(__fastcall*)(void*, void*, int, int, int, int, int);
+RegionFn orig_region;
+std::unordered_map<std::string, int> g_region_chains;  // Only calls that activated cells.
+
+bool after_call(uint32_t a) {
+  if (a < 0x401006 || a >= 0x740000) return false;
+  const auto* p = reinterpret_cast<const uint8_t*>(a);
+  return p[-5] == 0xe8 || (p[-2] == 0xff && (p[-1] & 0x38) == 0x10) ||
+         (p[-3] == 0xff && (p[-2] & 0x38) == 0x10) || (p[-6] == 0xff && (p[-5] & 0x38) == 0x10);
+}
+
+std::string stack_chain(const uint32_t* sp, uint32_t first) {
+  char b[16];
+  std::snprintf(b, sizeof(b), "%x", unsigned(first));
+  std::string chain = b;
+  int found = 0;
+  for (int i = 0; i < 160 && found < 4; ++i) {
+    if (!after_call(sp[i])) continue;
+    std::snprintf(b, sizeof(b), "<%x", unsigned(sp[i]));
+    chain += b;
+    ++found;
+  }
+  return chain;
+}
+
+uint32_t __fastcall hk_region(void* map, void* d, int x0, int y0, int x1, int y1, int force) {
+  const int before = g_frame.chunk_loads;
+  const bool in_step = activation_budget::requester() != nullptr;
+  const auto* ret = static_cast<const uint32_t*>(_AddressOfReturnAddress());
+  const uint32_t r = orig_region(map, d, x0, y0, x1, y1, force);
+  const int n = g_frame.chunk_loads - before;
+  if (n > 0) {
+    g_frame.region_act += n;
+    if (in_step) g_frame.region_step += n;
+    g_region_chains[(in_step ? "step " : "") + stack_chain(ret + 6, *ret)] += n;
+  }
+  return r;
 }
 
 uint64_t __fastcall hk_chunk(void* c, void* d, int x, int y) {
@@ -420,6 +456,11 @@ void log_chunks() {
   U9R_LOG("frame trace: endpoint bubbles %llu (%llu swaps); >= 1000 swaps: %llu calls, %llu swaps, %llu with no contacts",
           g_bubble_calls, g_bubble_swaps, g_long_calls, g_long_swaps, g_long_empty);
   U9R_LOG("frame trace: 0x57cf11 requesters (cells from camera, requester to activated cell):");
+  for (size_t i = 0; i < v.size() && i < 16; ++i) U9R_LOG("  %6d  %s", v[i].first, v[i].second.c_str());
+  v.clear();
+  for (const auto& [k, n] : g_region_chains) v.emplace_back(n, k);
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  U9R_LOG("frame trace: cells activated by box queries 0x573480 (caller < stack return addresses):");
   for (size_t i = 0; i < v.size() && i < 16; ++i) U9R_LOG("  %6d  %s", v[i].first, v[i].second.c_str());
 }
 
@@ -738,7 +779,7 @@ void open_file() {
       "tex_flush_ms,tex_create_ms,marker,flushed,objects_ms,mesh_ms,camlist_ms,meshes,mesh_tris,mesh_gtris,"
       "mesh_gpolys,mesh_fast,light_n,light_ret,light_ms,light_max_ms,light_max_verts,light_deferred,sap_n,sap_ms,sap_max_ms,sap_max_swaps,swaps,chunk_loads,chunk_ms,"
       "flush_n,flush_ms,unload_n,unload_ms,snd_n,snd_ms,snd_skipped,objd_n,objd_ms,terrain_ms,chunk_free_ms,"
-      "res_n,res_idle,res_ms,res_make_n,res_make_ms,wake_far,wake_defer,act_sim,act_re3,act_re30,act_new\n";
+      "res_n,res_idle,res_ms,res_make_n,res_make_ms,wake_far,wake_defer,act_sim,act_re3,act_re30,act_new,act_defer,region_act,region_step,walk_n,walk_ms,walk_steps,walk_head,walk_pure\n";
 }
 
 DWORD page_faults() {
@@ -781,6 +822,8 @@ void install() {
   static const uint8_t k_sap_swap[] = {0x6a, 0xff, 0x68, 0x6b, 0x14, 0x73, 0x00};
   static const uint8_t k_chunk[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x3c};
   hook::install(0x4ca680, k_chunk, &hk_chunk, &orig_chunk, "cell activation (0x4ca680)");
+  static const uint8_t k_region[] = {0x8b, 0x44, 0x24, 0x0c, 0x53};
+  hook::install(0x573480, k_region, &hk_region, &orig_region, "cell box activation (0x573480)");
   static const uint8_t k_flush[] = {0x53, 0x55, 0x56, 0x57, 0x8b, 0xe9};
   static const uint8_t k_unload[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x24};
   static const uint8_t k_snd[] = {0x53, 0x56, 0x57, 0x8b, 0xf9, 0x80, 0x3f, 0x00};
@@ -797,11 +840,6 @@ void install() {
   static const uint8_t k_res_make[] = {0x6a, 0xff, 0x68, 0x3b, 0x1f, 0x73, 0x00};
   hook::install(0x4e4570, k_res, &hk_res, &orig_res, "resource request (0x4e4570)");
   hook::install(0x5a5cf0, k_res_make, &hk_res_make, &orig_res_make, "resource build (0x5a5cf0)");
-  static const uint8_t k_vcall[] = {0xff, 0x92, 0x80, 0x01, 0x00, 0x00};  // call [edx+0x180]
-  uint8_t thunk_call[6] = {0xe8, 0, 0, 0, 0, 0x90};
-  const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&requester_thunk) - (0x57cf11 + 5));
-  std::memcpy(thunk_call + 1, &rel, 4);
-  hook::patch(0x57cf11, k_vcall, thunk_call, "simulation resolve call (0x57cf11)");
   hook::install(0x565800, k_sap_move, &hk_sap_move, &orig_sap_move, "collision endpoint sort (0x565800)");
   hook::install(0x564340, k_sap_swap, &hk_sap_swap, &orig_sap_swap, "collision endpoint swap (0x564340)");
 
@@ -845,10 +883,18 @@ void add_bubble(int swaps, bool no_contacts) {
     if (no_contacts) ++g_long_empty;
   }
 }
+void add_walk(int steps, int head_steps, int pure_steps, int64_t qpc) {
+  ++g_frame.walk_n;
+  g_frame.walk_steps += steps;
+  g_frame.walk_head += head_steps;
+  g_frame.walk_pure += pure_steps;
+  g_frame.walk_qpc += qpc;
+}
 void count_light_deferred() { ++g_frame.light_deferred; }
 void count_sound_pump_skipped() { ++g_frame.snd_skipped; }
 
 void count_wake(bool deferred) { ++(deferred ? g_frame.wake_defer : g_frame.wake_far); }
+void count_activation_deferred() { ++g_frame.act_defer; }
 
 void count_tri() {
   ++g_frame.tris;
@@ -906,7 +952,7 @@ void swap_end() {
   std::snprintf(line, sizeof(line),
                 "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
                 "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f,"
-                "%d,%.3f,%d,%.3f,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f,%d,%.3f,%d,%d,%d,%d,%d,%d\n",
+                "%d,%.3f,%d,%.3f,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.3f,%d,%d,%d\n",
                 g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
                 ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
                 ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
@@ -921,7 +967,7 @@ void swap_end() {
                 f.flush_n, ms(f.flush_qpc), f.unload_n, ms(f.unload_qpc), f.snd_n, ms(f.snd_qpc), f.snd_skipped, f.objd_n,
                 ms(f.objd_qpc), ms(f.terrain_qpc), ms(f.chunk_free_qpc), f.res_n, f.res_idle,
                 ms(f.res_qpc), g_res_make_n.exchange(0), ms(g_res_make_qpc.exchange(0)), f.wake_far,
-                f.wake_defer, f.act_sim, f.act_re3, f.act_re30, f.act_new);
+                f.wake_defer, f.act_sim, f.act_re3, f.act_re30, f.act_new, f.act_defer, f.region_act, f.region_step, f.walk_n, ms(f.walk_qpc), f.walk_steps, f.walk_head, f.walk_pure);
   g_buf += line;
   g_flushed = false;
   ++g_frames;
