@@ -1,0 +1,431 @@
+#include "glide2x/pop_trace.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "core/config.h"
+#include "core/hook.h"
+#include "core/log.h"
+#include "glide2x/renderer.h"
+
+namespace u9r::pop_trace {
+namespace {
+
+// Camera (see docs/RE_NOTES.md "Geometry pop-in"): +0x10 clip mode for 0x5600d0 (0x20 = far,
+// 0x40 = middle), +0x8 x focal (game pixels), +0xe0 position, +0x11c / +0x128 object list heads
+// (byte +0x13c selects +0x128 and skips the portal test), +0x168 near, +0x16c far, +0x170 middle.
+// Object: +0x4 next, +0x14 shape record (+0xa u16 type), +0xdc radius, +0x168 s16 current LOD,
+// +0x16c LOD count, +0x170 flags, +0x174 first mesh (+0xa8 geometry), +0x1bc world position.
+constexpr uint32_t kNotDrawn = 0x2000;  // Set by 0x55fb40 on every object it did not draw this frame.
+constexpr uint32_t kHiddenFlag = 0x10;
+constexpr uint32_t kNoSizeCull = 0x50000;
+constexpr uint32_t kFarClip = 0x40;  // Clips at the far plane instead of the middle plane.
+constexpr uint32_t kTranslucent = 0x20;
+
+enum Cause : uint8_t { kNone, kHidden, kSize, kPortal, kSide, kNear, kMiddle, kFar, kOther, kCell, kCauses };
+const char* const kCauseName[kCauses] = {"", "hidden", "size", "portal", "side", "near", "middle", "far", "other", "cell"};
+enum Event : uint8_t { kShow, kHide, kEnter, kLeave, kLod, kModel, kCellDone, kEvents };
+const char* const kEventName[kEvents] = {"show", "hide", "enter", "leave", "lod", "model", "cell"};
+
+struct State {
+  uint32_t seen;
+  uint16_t type;
+  bool drawn;
+  int16_t lod;
+  const void* geom;
+  Cause cause;  // Why it was hidden, while !drawn.
+  float dist;
+  float pos[3];  // obj +0x1bc, kept so a leave row can be projected without touching the object.
+  float radius;
+};
+
+struct Camera {
+  uint32_t pass = 0;
+  std::unordered_map<uint8_t*, State> objects;
+};
+
+using DrawObjectsFn = uint64_t(__fastcall*)(void*, void*);
+DrawObjectsFn orig_objects;
+bool g_enabled = false;
+HANDLE g_file = INVALID_HANDLE_VALUE;
+std::string g_buf;
+uint64_t g_rows = 0;
+constexpr uint64_t kMaxRows = 4000000;
+std::unordered_map<void*, Camera> g_cameras;
+uint64_t g_counts[kEvents][kCauses] = {};
+DWORD g_last_flush = 0, g_last_summary = 0;
+LARGE_INTEGER g_freq{}, g_t0{};
+
+template <class T>
+T at(const void* base, uint32_t off) {
+  return *reinterpret_cast<const T*>(static_cast<const uint8_t*>(base) + off);
+}
+
+void flush() {
+  if (g_file == INVALID_HANDLE_VALUE || g_buf.empty()) return;
+  DWORD written;
+  WriteFile(g_file, g_buf.data(), DWORD(g_buf.size()), &written, nullptr);
+  g_buf.clear();
+}
+
+const void* geometry(const uint8_t* obj) {
+  const uint8_t* mesh = at<uint8_t*>(obj, 0x174);
+  return mesh ? at<void*>(mesh, 0xa8) : nullptr;
+}
+
+// 0x55fc49..0x55fc8c: k = 500 (0x74efd4), CullStartDist 0x794490, MaxObjCullSize 0x79448c.
+bool size_culled(const uint8_t*, const uint8_t* obj, float dist) {
+  const float r = at<float>(obj, 0xdc);
+  const float k = *reinterpret_cast<const float*>(0x74efd4);
+  return !(at<uint32_t>(obj, 0x170) & kNoSizeCull) && r < k && dist > *reinterpret_cast<const float*>(0x794490) &&
+         r * k / dist < *reinterpret_cast<const float*>(0x79448c);
+}
+
+struct Test {
+  Cause cause = kNone;
+  float x = 0, depth = 0, z = 0;  // Camera-space center (y = depth).
+  bool on_screen = false;
+};
+
+// The frustum test 0x5600d0 (thiscall(camera, object) -> al, camera-space center left at 0xae8ee0)
+// with the far plane lifted, so its result only reflects the side and near planes.
+void project(uint8_t* cam, uint8_t* obj, Test& t) {
+  auto& mode = *reinterpret_cast<uint32_t*>(cam + 0x10);
+  auto& far_ = *reinterpret_cast<float*>(cam + 0x16c);
+  const uint32_t saved_mode = mode;
+  const float saved_far = far_;
+  mode = 0x20;
+  far_ = FLT_MAX;
+  const bool culled = reinterpret_cast<uint32_t(__fastcall*)(void*, void*, void*)>(0x5600d0)(cam, nullptr, obj) & 0xff;
+  mode = saved_mode;
+  far_ = saved_far;
+  const auto* c = reinterpret_cast<const float*>(0xae8ee0);
+  t.x = c[0];
+  t.depth = c[1];
+  t.z = c[2];
+  t.on_screen = !culled;
+}
+
+// Replays the culling of 0x55fb40 for one object after the frame, in the engine's order; depth is
+// compared against the far/middle planes here.
+Test classify(uint8_t* cam, uint8_t* obj, float dist) {
+  Test t;
+  const uint32_t flags = at<uint32_t>(obj, 0x170);
+  const float r = at<float>(obj, 0xdc);
+  project(cam, obj, t);
+  const bool culled = !t.on_screen;
+
+  if (flags & kHiddenFlag) {
+    t.cause = kHidden;
+    return t;
+  }
+  if (size_culled(cam, obj, dist)) {
+    t.cause = kSize;
+    return t;
+  }
+  void* spaces = *reinterpret_cast<void**>(0xad1340);
+  if (spaces && !at<uint8_t>(cam, 0x13c) &&
+      reinterpret_cast<int(__fastcall*)(void*, void*, void*)>(0x53c7c0)(spaces, nullptr, obj) == 0) {
+    t.cause = kPortal;
+    return t;
+  }
+  if (culled) {
+    t.cause = t.depth + r < at<float>(cam, 0x168) ? kNear : kSide;
+    return t;
+  }
+  if (t.depth - r > at<float>(cam, 0x16c))
+    t.cause = kFar;
+  else if (!(flags & kFarClip) && t.depth - r > at<float>(cam, 0x170))
+    t.cause = kMiddle;
+  else
+    t.cause = kOther;  // Translucency 0x4bf010(0x20) > 0xff (0x55fd7d) or an unmodelled path.
+  return t;
+}
+
+float distance(const uint8_t* cam, const uint8_t* obj) {
+  const auto* p = reinterpret_cast<const float*>(obj + 0x1bc);
+  const auto* c = reinterpret_cast<const float*>(cam + 0xe0);
+  const float dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// Rows for events that can be seen: frustum side/near changes and objects entering or leaving the
+// list undrawn are only counted.
+void row(uint32_t frame, uint8_t* cam, uint8_t* obj, const State& s, Event e, Cause c, const Test* t,
+         int lod_from, int lod_to, const void* obj_id = nullptr) {
+  ++g_counts[e][c];
+  if (c == kSide || c == kNear || g_rows >= kMaxRows) return;
+  ++g_rows;
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  const double ms = 1000.0 * double(now.QuadPart - g_t0.QuadPart) / double(g_freq.QuadPart);
+  char line[320];
+  if (obj) {
+    Test projected;
+    if (!t) {
+      project(cam, obj, projected);
+      t = &projected;
+    }
+    // Projection of the vertex loop in 0x55fb40: sx = cam[2]*x/y + cam[0x29], sy = cam[0x2a] - cam[3]*z/y.
+    const auto* cf = reinterpret_cast<const float*>(cam);
+    const float depth = t->depth;
+    const bool front = depth > 1.0f;
+    const float sx = front ? cf[2] * t->x / depth + cf[0x29] : 0.0f;
+    const float sy = front ? cf[0x2a] - cf[3] * t->z / depth : 0.0f;
+    const auto* p = reinterpret_cast<const float*>(obj + 0x1bc);
+    const float r = at<float>(obj, 0xdc);
+    std::snprintf(line, sizeof(line),
+                  "%u,%.1f,%p,%p,%u,%s,%s,%.0f,%.1f,%.2f,%.0f,%.1f,%.0f,%.0f,%d,%d,%d,%d,%08x,%.0f,%.0f,%.0f\n", frame, ms,
+                  cam, obj, s.type, kEventName[e], kCauseName[c], s.dist, r, s.dist > 0 ? r * 500.0f / s.dist : 0.0f,
+                  depth, front ? r * cf[2] / depth : 0.0f, sx, sy, int(t->on_screen), lod_from, lod_to, s.geom != nullptr,
+                  at<uint32_t>(obj, 0x170), p[0], p[1], p[2]);
+  } else {
+    // Object possibly freed: project its last position with the world->camera 3x4 matrix at
+    // cam +0x44 (as 0x5600d0 does through 0x4e1f60).
+    const auto* m = reinterpret_cast<const float*>(cam + 0x44);
+    const float* p = s.pos;
+    const float x = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
+    const float depth = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+    const float z = m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11];
+    const auto* cf = reinterpret_cast<const float*>(cam);
+    const bool front = depth > 1.0f;
+    std::snprintf(line, sizeof(line), "%u,%.1f,%p,%p,%u,%s,%s,%.0f,%.1f,%.2f,%.0f,%.1f,%.0f,%.0f,,%d,%d,%d,,%.0f,%.0f,%.0f\n",
+                  frame, ms, cam, obj_id, s.type, kEventName[e], kCauseName[c], s.dist, s.radius,
+                  s.dist > 0 ? s.radius * 500.0f / s.dist : 0.0f, depth, front ? s.radius * cf[2] / depth : 0.0f,
+                  front ? cf[2] * x / depth + cf[0x29] : 0.0f, front ? cf[0x2a] - cf[3] * z / depth : 0.0f, lod_from,
+                  lod_to, s.geom != nullptr, p[0], p[1], p[2]);
+  }
+  g_buf += line;
+}
+
+struct Chain {
+  uint32_t ret[6];
+  bool operator==(const Chain& o) const { return std::memcmp(ret, o.ret, sizeof(ret)) == 0; }
+};
+struct ChainHash {
+  size_t operator()(const Chain& c) const {
+    size_t h = 0;
+    for (uint32_t r : c.ret) h = h * 31 + r;
+    return h;
+  }
+};
+std::unordered_map<Chain, uint32_t, ChainHash> g_request_chains;
+
+void log_request_chains() {
+  std::vector<std::pair<uint32_t, Chain>> v;
+  for (const auto& [c, n] : g_request_chains) v.emplace_back(n, c);
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  for (size_t i = 0; i < v.size() && i < 25; ++i) {
+    const uint32_t* r = v[i].second.ret;
+    U9R_LOG("pop trace: requests %6u from %08x < %08x < %08x < %08x < %08x < %08x", v[i].first, r[0], r[1], r[2], r[3],
+            r[4], r[5]);
+  }
+}
+
+// Map streaming (0x572d60, per frame): pending cell-load requests on the list headed at map +0xbc
+// (distance to the viewpoint at node +0x18); the nearest one is issued each frame. Finished loads
+// (head +0xd4) are completed one per frame by 0x5759a0 thiscall(map, request), which creates the
+// cell's object appearances (0x4c9b10) when the cell is in view (flags +0x1c: 0x10 wanted, 1 shown).
+// Request: +0xc/+0x10 cell x/y (1024 units), +0x14 cell.
+using CellDoneFn = void(__fastcall*)(void*, void*, uint8_t*);
+CellDoneFn orig_cell_done;
+std::vector<uint32_t> g_cells_shown;  // Since the last DrawObjects pass.
+uint32_t pack_cell(int x, int y) { return (uint32_t(x) & 0xffff) << 16 | (uint32_t(y) & 0xffff); }
+
+int list_len(const uint8_t* map, uint32_t head) {
+  int n = 0;
+  for (auto* node = at<uint8_t*>(map, head); node && n < 100000; node = at<uint8_t*>(node, 4)) ++n;
+  return n;
+}
+
+void __fastcall hk_cell_done(void* map, void* edx, uint8_t* req) {
+  const int x = at<int>(req, 0xc), y = at<int>(req, 0x10);
+  const uint8_t* cell = at<uint8_t*>(req, 0x14);
+  const uint32_t f = cell ? at<uint32_t>(cell, 0x1c) : 0;
+  const bool show = (f & 8) && (f & 0x10) && !(f & 1);
+  orig_cell_done(map, edx, req);
+  if (!g_enabled) return;
+  if (show) g_cells_shown.push_back(pack_cell(x, y));
+  ++g_counts[kCellDone][show ? kCell : kNone];
+  const auto* m = static_cast<const uint8_t*>(map);
+  const uint8_t* vp = at<uint8_t*>(m, 0x60);
+  const float cx = x * 1024.0f + 512.0f, cy = y * 1024.0f + 512.0f;
+  const float dx = vp ? cx - at<float>(vp, 0xe0) : 0.0f, dy = vp ? cy - at<float>(vp, 0xe4) : 0.0f;
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  char line[200];
+  // lod_from/lod_to/geom columns carry the pending, issued and finished list lengths.
+  std::snprintf(line, sizeof(line), "%u,%.1f,%p,,0,cell,%s,%.0f,,,,,,,,%d,%d,%d,%08x,%.0f,%.0f,\n",
+                glide::renderer().frame_index(), 1000.0 * double(now.QuadPart - g_t0.QuadPart) / double(g_freq.QuadPart),
+                map, show ? "cell" : "", std::sqrt(dx * dx + dy * dy), list_len(m, 0xbc), list_len(m, 0xc8),
+                list_len(m, 0xd4), f, cx, cy);
+  g_buf += line;
+}
+
+void summary() {
+  std::string s = "pop trace (visible rows only exclude side/near):";
+  char part[64];
+  for (int e = 0; e < kEvents; ++e) {
+    for (int c = 0; c < kCauses; ++c) {
+      if (!g_counts[e][c]) continue;
+      std::snprintf(part, sizeof(part), " %s%s%s=%llu", kEventName[e], c ? "/" : "", kCauseName[c], g_counts[e][c]);
+      s += part;
+    }
+  }
+  U9R_LOG("%s; %llu rows", s.c_str(), g_rows);
+}
+
+uint64_t __fastcall hk_objects(void* cam, void* edx) {
+  const uint64_t r = orig_objects(cam, edx);
+  after_objects(cam);
+  return r;
+}
+
+}  // namespace
+
+bool enabled() { return g_enabled; }
+
+void note_request() {
+  // u9.exe return addresses only (our hook frames are skipped); the EBP chain walk of
+  // RtlCaptureStackBackTrace works because u9.exe keeps frame pointers in these paths.
+  void* frames[24];
+  const USHORT n = RtlCaptureStackBackTrace(1, 24, frames, nullptr);
+  Chain c{};
+  int k = 0;
+  for (USHORT i = 0; i < n && k < 6; ++i) {
+    const auto a = reinterpret_cast<uintptr_t>(frames[i]);
+    if (a >= 0x401000 && a < 0x740000) c.ret[k++] = uint32_t(a);
+  }
+  ++g_request_chains[c];
+}
+
+void after_objects(void* camera) {
+  if (!g_enabled) return;
+  auto* cam = static_cast<uint8_t*>(camera);
+  Camera& c = g_cameras[camera];
+  const uint32_t pass = ++c.pass;
+  const uint32_t frame = glide::renderer().frame_index();
+  const bool first = pass == 1;
+  if (first) {
+    const auto* cf = reinterpret_cast<const float*>(cam);
+    U9R_LOG("pop trace: camera %p focal %.1f/%.1f center %.1f/%.1f near %.0f middle %.0f far %.0f", camera, cf[2], cf[3],
+            cf[0x29], cf[0x2a], at<float>(cam, 0x168), at<float>(cam, 0x170), at<float>(cam, 0x16c));
+    // Resource loader A ([0x98c750], worker 0x4e39f0): +0x10 low-priority loads per frame
+    // (MaxMeshesPerFrame); 0x98fbd0 frames an unreferenced resource is kept (MaxInstancesPerFrame).
+    const uint8_t* loader = *reinterpret_cast<uint8_t**>(0x98c750);
+    U9R_LOG("pop trace: loader budget %d per frame, keep %d frames", loader ? at<int>(loader, 0x10) : -1,
+            *reinterpret_cast<const int*>(0x98fbd0));
+  }
+  for (uint8_t* obj = at<uint8_t*>(cam, at<uint8_t>(cam, 0x13c) ? 0x128 : 0x11c); obj; obj = at<uint8_t*>(obj, 0x4)) {
+    const uint32_t flags = at<uint32_t>(obj, 0x170);
+    const uint8_t* shape = at<uint8_t*>(obj, 0x14);
+    State now{pass, uint16_t(shape ? at<uint16_t>(shape, 0xa) : 0xffff), !(flags & kNotDrawn),
+              int16_t(at<int32_t>(obj, 0x16c) > 1 ? at<int16_t>(obj, 0x168) : 0), geometry(obj), kNone,
+              distance(cam, obj), {}, at<float>(obj, 0xdc)};
+    std::memcpy(now.pos, obj + 0x1bc, sizeof(now.pos));
+    auto it = c.objects.find(obj);
+    const bool known = it != c.objects.end() && it->second.type == now.type;
+    if (it != c.objects.end() && !known) {
+      if (it->second.drawn) row(frame, cam, nullptr, it->second, kLeave, kNone, nullptr, it->second.lod, -1, it->first);
+      c.objects.erase(it);
+      it = c.objects.end();
+    }
+    // A hidden object's cause can change while it stays hidden (behind the camera, then too small);
+    // a show is attributed to the last cause seen. Hidden flag and size are re-tested every pass,
+    // portal and frustum when those clear or every 4th pass.
+    Test t;
+    if (!now.drawn) {
+      const Cause cheap = (flags & kHiddenFlag) ? kHidden : size_culled(cam, obj, now.dist) ? kSize : kNone;
+      const Cause last = known && !it->second.drawn ? it->second.cause : kNone;
+      if (!known || first || last == kNone || last == kHidden || last == kSize || ((pass ^ (uintptr_t(obj) >> 4)) & 3) == 0)
+        t = classify(cam, obj, now.dist);
+      else if (cheap != kNone)
+        t.cause = cheap;
+      else
+        t.cause = last;
+      now.cause = t.cause;
+    }
+    if (!known) {
+      Cause cause = now.drawn ? kNone : now.cause;
+      if (now.drawn && !g_cells_shown.empty()) {
+        const uint32_t key = pack_cell(int(now.pos[0]) >> 10, int(now.pos[1]) >> 10);
+        if (std::find(g_cells_shown.begin(), g_cells_shown.end(), key) != g_cells_shown.end()) cause = kCell;
+      }
+      if (!first) row(frame, cam, obj, now, kEnter, cause, now.drawn ? nullptr : &t, -1, now.lod);
+      c.objects.emplace(obj, now);
+      continue;
+    }
+    State& prev = it->second;
+    if (now.drawn != prev.drawn) {
+      if (now.drawn)
+        row(frame, cam, obj, now, kShow, prev.cause, nullptr, prev.lod, now.lod);
+      else
+        row(frame, cam, obj, now, kHide, now.cause, &t, prev.lod, now.lod);
+    } else if (now.drawn && now.lod != prev.lod) {
+      row(frame, cam, obj, now, kLod, kNone, nullptr, prev.lod, now.lod);
+    } else if (now.drawn && now.geom != prev.geom) {
+      row(frame, cam, obj, now, kModel, kNone, nullptr, prev.lod, now.lod);
+    }
+    prev = now;
+  }
+  for (auto it = c.objects.begin(); it != c.objects.end();) {
+    if (it->second.seen != pass) {
+      if (it->second.drawn) row(frame, cam, nullptr, it->second, kLeave, kNone, nullptr, it->second.lod, -1, it->first);
+      else ++g_counts[kLeave][it->second.cause];
+      it = c.objects.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  g_cells_shown.clear();
+  const DWORD tick = GetTickCount();
+  if (g_buf.size() > (1u << 20) || tick - g_last_flush > 2000) {
+    g_last_flush = tick;
+    flush();
+  }
+  if (tick - g_last_summary > 10000) {
+    g_last_summary = tick;
+    summary();
+  }
+}
+
+void install() {
+  if (!config().trace_pops) return;
+  wchar_t path[MAX_PATH];
+  GetModuleFileNameW(nullptr, path, MAX_PATH);
+  if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9r_pops.csv");
+  g_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (g_file == INVALID_HANDLE_VALUE) {
+    U9R_LOG("pop trace: cannot create %ls (%lu)", path, GetLastError());
+    return;
+  }
+  g_buf = "frame,ms,cam,obj,type,event,cause,dist,radius,size,depth,px,sx,sy,on_screen,lod_from,lod_to,geom,flags,x,y,z\n";
+  QueryPerformanceFrequency(&g_freq);
+  QueryPerformanceCounter(&g_t0);
+  g_enabled = true;
+  if (config().wake_distance > 0) U9R_LOG("pop trace: WakeDistance also sets 0x2000 on drawn objects; drawn state is unreliable");
+  U9R_LOG("pop trace: writing %ls", path);
+  static const uint8_t k_cell_done[] = {0x6a, 0xff, 0x68, 0x5b, 0x18, 0x73, 0x00};
+  hook::install(0x5759a0, k_cell_done, &hk_cell_done, &orig_cell_done, "cell load completion (0x5759a0, pop trace)");
+  if (config().trace_frames) return;  // frame_trace owns the 0x55fb40 hook and calls after_objects().
+  static const uint8_t k_objects[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x58, 0x53};
+  hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40, pop trace)");
+}
+
+void shutdown() {
+  if (!g_enabled) return;
+  summary();
+  log_request_chains();
+  flush();
+}
+
+}  // namespace u9r::pop_trace

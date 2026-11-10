@@ -108,6 +108,7 @@ struct Config {
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
   bool benchmark = false;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
+  bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.

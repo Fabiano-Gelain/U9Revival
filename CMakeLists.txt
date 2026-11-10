@@ -69,6 +69,7 @@ add_library(glide2x SHARED
   src/glide2x/cell_cache.cpp
   src/glide2x/activation_budget.cpp
   src/glide2x/resource_spin.cpp
+  src/glide2x/pop_trace.cpp
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)

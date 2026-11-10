@@ -3,6 +3,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <cstdint>
+
 #include <vector>
 
 namespace u9r::glide {
@@ -13,7 +15,9 @@ class Overlay {
  public:
   bool init(ID3D11Device* device);
   void add_frame(float ms);
-  void draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h);
+  // stamp >= 0 also draws that number at the bottom left as text and as a 24-bit barcode
+  // (tools/pops.py decodes it from video frames).
+  void draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h, bool graph, int64_t stamp);
 
  private:
   struct Vertex {
@@ -22,6 +26,8 @@ class Overlay {
   };
   void rect(float x, float y, float w, float h, const float rgba[4]);
   void text(float x, float y, float px, const char* s, const float rgba[4]);
+  void graph();
+  void stamp(uint32_t n);
 
   static constexpr int kSamples = 240;
   float samples_[kSamples] = {};

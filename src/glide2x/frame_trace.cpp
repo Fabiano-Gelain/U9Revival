@@ -20,6 +20,7 @@
 #include "glide2x/activation_budget.h"
 #include "glide2x/bench.h"
 #include "glide2x/game_timing.h"
+#include "glide2x/pop_trace.h"
 
 namespace u9r::frame_trace {
 namespace {
@@ -120,7 +121,15 @@ LogicFn orig_logic;
 uint64_t __fastcall hk_render(void* c, void* d) { Scope s(kRender); return orig_render(c, d); }
 uint64_t __fastcall hk_tick(void* c, void* d) { Scope s(kTick); return orig_tick(c, d); }
 uint64_t __fastcall hk_sound(void* c, void* d) { Scope s(kSound); return orig_sound(c, d); }
-uint64_t __fastcall hk_objects(void* c, void* d) { Scope s(kObjects); return orig_objects(c, d); }
+uint64_t __fastcall hk_objects(void* c, void* d) {
+  uint64_t r;
+  {
+    Scope s(kObjects);
+    r = orig_objects(c, d);
+  }
+  pop_trace::after_objects(c);
+  return r;
+}
 uint64_t __fastcall hk_camlist(void* c, void* d) { Scope s(kCamList); return orig_camlist(c, d); }
 
 // 0x4d8d10 thiscall(lighting, geometry, 8 more args), ret 0x24: relights one geometry's vertex colors;
@@ -400,6 +409,7 @@ std::atomic<int64_t> g_res_make_qpc{0};
 uint64_t __fastcall hk_res(void* c, void* d, void* out, int id) {
   if (!on_main()) return orig_res(c, d, out, id);
   ++g_frame.res_n;
+  if (pop_trace::enabled()) pop_trace::note_request();
   if (!*reinterpret_cast<void* const*>(0x96d304)) ++g_frame.res_idle;
   const int64_t t0 = now();
   const uint64_t r = orig_res(c, d, out, id);

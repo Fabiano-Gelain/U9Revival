@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/frame_trace.h"
+#include "glide2x/pop_trace.h"
 #include "glide2x/shaders.h"
 #include "glide2x/window_input.h"
 
@@ -1146,12 +1147,14 @@ void Renderer::swap() {
   bool key = key_down_in_game(config().overlay_key);
   if (key && !overlay_key_down_) overlay_on_ = !overlay_on_;
   overlay_key_down_ = key;
-  if (overlay_on_ && overlay_ready_) {
+  // TracePops stamps the number of the frame just drawn (the one pop_trace rows carry).
+  const int64_t stamp = pop_trace::enabled() ? int64_t(frame_index_) - 1 : -1;
+  if ((overlay_on_ || stamp >= 0) && overlay_ready_) {
     D3D11_TEXTURE2D_DESC bd;
     Com<ID3D11Texture2D> bb;
     swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb));
     bb->GetDesc(&bd);
-    overlay_.draw(ctx_.Get(), bd.Width, bd.Height);
+    overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on_, stamp);
   }
   gpu_mark(2);
   // Default (VSync=0) matches stock nGlide (PresentMon: D3D9, sync interval 0, tearing allowed,

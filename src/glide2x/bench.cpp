@@ -7,6 +7,7 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
+#include "glide2x/pop_trace.h"
 #include "glide2x/renderer.h"
 
 namespace u9r::bench {
@@ -94,6 +95,7 @@ void on_frame(int meshes_drawn) {
       if (t >= kSettleMs) {
         g_phase = kDone;
         U9R_LOG("bench: done, exiting without saving");
+        pop_trace::shutdown();
         frame_trace::shutdown();
         log::shutdown();
         TerminateProcess(GetCurrentProcess(), 0);

@@ -111,12 +111,8 @@ void Overlay::text(float x, float y, float px, const char* s, const float rgba[4
   }
 }
 
-void Overlay::draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h) {
-  if (!vb_ || count_ == 0) return;
-  screen_w_ = screen_w;
-  screen_h_ = screen_h;
-  verts_.clear();
-
+void Overlay::graph() {
+  const float screen_h = float(screen_h_);
   // Scale with screen height so it stays readable at 4K; 1440p gives bar width 1, height 4 px/ms.
   const float s = std::max(1.0f, screen_h / 1440.0f);
   const float bar_w = 1.0f * s, ms_h = 4.0f * s, graph_h = 40.0f * ms_h, pad = 8.0f * s, font = 3.0f * s;
@@ -146,6 +142,34 @@ void Overlay::draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h) {
     const float* color = ms > 33.4f ? kBad : (ms > 20.0f ? kSlow : kGood);
     rect(gx + i * bar_w, base - bh, bar_w, bh, color);
   }
+}
+
+// Layout shared with tools/pops.py: cell = max(4, h / 120) px; a black box from (0, h - 4 cells) to
+// (27 cells, h); bits at y = h - 2.5 cells, x = (1.5 + i) cells: i = 0 white guard, then 24 bits
+// MSB first, then a black guard; white = 1. The decimal text sits above the box.
+void Overlay::stamp(uint32_t n) {
+  const float cell = std::max(4.0f, float(screen_h_ / 120)), h = float(screen_h_);
+  constexpr float kBlack[4] = {0, 0, 0, 1};
+  rect(0, h - 4 * cell, 27 * cell, 4 * cell, kBlack);
+  rect(1 * cell, h - 3 * cell, cell, cell, kText);
+  for (int i = 0; i < 24; ++i) {
+    if (n & (1u << (23 - i))) rect((2 + i) * cell, h - 3 * cell, cell, cell, kText);
+  }
+  char line[16];
+  std::snprintf(line, sizeof(line), "%u", n);
+  const float font = cell / 2;
+  rect(0, h - 4 * cell - 7 * font, (4 * float(std::strlen(line)) + 2) * font, 7 * font, kBlack);
+  text(font, h - 4 * cell - 6 * font, font, line, kText);
+}
+
+void Overlay::draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h, bool show_graph, int64_t stamp_value) {
+  if (!vb_) return;
+  screen_w_ = screen_w;
+  screen_h_ = screen_h;
+  verts_.clear();
+  if (show_graph && count_ > 0) graph();
+  if (stamp_value >= 0) stamp(uint32_t(stamp_value));
+  if (verts_.empty()) return;
 
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx->Map(vb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
