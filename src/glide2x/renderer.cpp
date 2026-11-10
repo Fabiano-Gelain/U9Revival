@@ -131,7 +131,9 @@ bool Renderer::init_device() {
   auto psl = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb", "ps_5_0");
   auto psd = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_downsample", "ps_5_0");
   auto psc = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_copy", "ps_5_0");
-  if (!vs || !ps || !pss || !psb || !vsp || !psp || !psl || !psd || !psc) return false;
+  auto psk = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb_pick", "ps_5_0");
+  if (!vs || !ps || !pss || !psb || !vsp || !psp || !psl || !psd || !psc || !psk) return false;
+  device_->CreatePixelShader(psk->GetBufferPointer(), psk->GetBufferSize(), nullptr, &ps_lfb_pick_);
   device_->CreatePixelShader(pss->GetBufferPointer(), pss->GetBufferSize(), nullptr, &ps_sample_);
   device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps_backdrop_);
   device_->CreatePixelShader(psd->GetBufferPointer(), psd->GetBufferSize(), nullptr, &ps_downsample_);
@@ -158,7 +160,8 @@ bool Renderer::init_device() {
       !make_buffer(sizeof(DrawConstants), D3D11_BIND_CONSTANT_BUFFER, cb_draw_) ||
       !make_buffer(17 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_) ||
-      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_)) {
+      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_) ||
+      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_lfb_pick_)) {
     U9R_LOG("d3d11: buffer creation failed");
     return false;
   }
@@ -335,10 +338,28 @@ bool Renderer::create_targets(HWND hwnd) {
   td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   device_->CreateTexture2D(&td, nullptr, &lfb_tex_);
   device_->CreateShaderResourceView(lfb_tex_.Get(), nullptr, &lfb_srv_);
+  td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  device_->CreateTexture2D(&td, nullptr, &lfb_pick_);
+  device_->CreateRenderTargetView(lfb_pick_.Get(), nullptr, &lfb_pick_rtv_);
+  td.BindFlags = 0;
+  td.Usage = D3D11_USAGE_STAGING;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device_->CreateTexture2D(&td, nullptr, &lfb_pick_staging_);
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.CPUAccessFlags = 0;
+  {
+    const int params[4] = {int(scene_w_), int(scene_h_), game_w_, game_h_};
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ctx_->Map(cb_lfb_pick_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+      std::memcpy(m.pData, params, sizeof(params));
+      ctx_->Unmap(cb_lfb_pick_.Get(), 0);
+    }
+  }
   lfb_read_.assign(size_t(game_w_) * game_h_, 0);
   lfb_write_.assign(size_t(game_w_) * game_h_, 0);
 
-  if (!scene_rtv_ || !scene_srv_ || !dsv_ || !ui_srv_ || !final_srv_ || !readback_ || !lfb_srv_) {
+  if (!scene_rtv_ || !scene_srv_ || !dsv_ || !ui_srv_ || !final_srv_ || !readback_ || !lfb_srv_ ||
+      !lfb_pick_rtv_ || !lfb_pick_staging_) {
     U9R_LOG("d3d11: render target creation failed");
     return false;
   }
@@ -374,6 +395,9 @@ void Renderer::release_targets() {
   depth_.Reset();
   dsv_.Reset();
   readback_.Reset();
+  lfb_pick_.Reset();
+  lfb_pick_rtv_.Reset();
+  lfb_pick_staging_.Reset();
   backdrop_.Reset();
   backdrop_srv_.Reset();
   lfb_tex_.Reset();
@@ -1223,24 +1247,71 @@ void Renderer::dump_poll() {
   dump_key_down_ = key;
 }
 
+// u9.exe reads the screen at game size (854x480) to build the journal backdrop (0x561f40); final_ is
+// at output size. The game-size pick runs on the GPU (ps_lfb_pick), so 1.6 MB instead of the whole
+// output frame crosses to the CPU, and the conversion loop only sees game pixels.
 void Renderer::read_back() {
   if (dump_active_) dump_note("lfb read");
   compose();
-  ctx_->CopyResource(readback_.Get(), final_.Get());
   ctx_->CopyResource(backdrop_.Get(), final_.Get());
   backdrop_valid_ = true;
+  D3D11_VIEWPORT vp{0, 0, float(game_w_), float(game_h_), 0, 1};
+  ctx_->OMSetRenderTargets(1, lfb_pick_rtv_.GetAddressOf(), nullptr);
+  ctx_->RSSetViewports(1, &vp);
+  ctx_->PSSetConstantBuffers(1, 1, cb_lfb_pick_.GetAddressOf());
+  draw_fullscreen(final_srv_.Get(), ps_lfb_pick_.Get(), point_clamp_.Get());
+  ctx_->CopyResource(lfb_pick_staging_.Get(), lfb_pick_.Get());
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(lfb_pick_staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+  for (int y = 0; y < game_h_; ++y) {
+    const auto* p = reinterpret_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
+    uint16_t* out = lfb_read_.data() + size_t(y) * game_w_;
+    for (int x = 0; x < game_w_; ++x, p += 4)
+      out[x] = uint16_t(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+  }
+  ctx_->Unmap(lfb_pick_staging_.Get(), 0);
+}
+
+// The previous readback (whole output frame to the CPU, picked there), kept to check read_back.
+void Renderer::read_back_full(std::vector<uint16_t>& out) {
+  compose();
+  ctx_->CopyResource(readback_.Get(), final_.Get());
+  out.assign(size_t(game_w_) * game_h_, 0);
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(readback_.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
   for (int y = 0; y < game_h_; ++y) {
     UINT sy = UINT((y + 0.5) * scene_h_ / game_h_);
     const auto* row = reinterpret_cast<const uint8_t*>(m.pData) + size_t(sy) * m.RowPitch;
-    uint16_t* out = lfb_read_.data() + size_t(y) * game_w_;
     for (int x = 0; x < game_w_; ++x) {
       const uint8_t* p = row + size_t((x + 0.5) * scene_w_ / game_w_) * 4;
-      out[x] = uint16_t(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
+      out[size_t(y) * game_w_ + x] = uint16_t(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
     }
   }
   ctx_->Unmap(readback_.Get(), 0);
+}
+
+void Renderer::verify_read_back() {
+  if (!scene_) return;
+  LARGE_INTEGER f, t0, t1, t2;
+  QueryPerformanceFrequency(&f);
+  std::vector<uint16_t> full;
+  // Alternate which path runs first: the first one also waits for the GPU to finish queued work.
+  static int calls = 0;
+  const bool pick_first = calls++ % 2 == 0;
+  double ms_full = 0, ms_pick = 0;
+  QueryPerformanceCounter(&t0);
+  if (pick_first) read_back(); else read_back_full(full);
+  QueryPerformanceCounter(&t1);
+  if (pick_first) read_back_full(full); else read_back();
+  QueryPerformanceCounter(&t2);
+  const double first = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+  const double second = double(t2.QuadPart - t1.QuadPart) * 1000.0 / double(f.QuadPart);
+  (pick_first ? ms_pick : ms_full) = first;
+  (pick_first ? ms_full : ms_pick) = second;
+  size_t diff = 0;
+  for (size_t i = 0; i < full.size(); ++i) diff += full[i] != lfb_read_[i];
+  U9R_LOG("lfb read check (%s first): full frame %ux%u -> %.2f ms, GPU pick %dx%d -> %.2f ms, %zu of %zu pixels differ",
+          pick_first ? "pick" : "full", scene_w_, scene_h_, ms_full, game_w_, game_h_, ms_pick, diff, full.size());
 }
 
 bool Renderer::lfb_lock(int type, int buffer, int write_mode, int origin, GrLfbInfo* info) {

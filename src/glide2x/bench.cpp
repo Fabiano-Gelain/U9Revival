@@ -7,6 +7,7 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
+#include "glide2x/renderer.h"
 
 namespace u9r::bench {
 namespace {
@@ -35,6 +36,7 @@ int g_loaded_frames = 0;
 int64_t g_phase_start = 0;
 float g_base = 0.0f;
 int g_cuts_done = 0;
+int g_lfb_checks = 0;
 
 int64_t now_ms() {
   LARGE_INTEGER t, f;
@@ -85,6 +87,10 @@ void on_frame(int meshes_drawn) {
       if (t >= kSpinMs) enter(kSettle);
       break;
     case kSettle:
+      if (g_lfb_checks < 6) {
+        ++g_lfb_checks;
+        glide::renderer().verify_read_back();
+      }
       if (t >= kSettleMs) {
         g_phase = kDone;
         U9R_LOG("bench: done, exiting without saving");

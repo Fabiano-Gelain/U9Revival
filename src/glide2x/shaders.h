@@ -247,6 +247,16 @@ float4 ps_copy(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   return scene.Load(int3(pos.xy, 0));
 }
 
+// LFB read: one source texel per game pixel, floor((p + 0.5) * src / game) in exact integers, the
+// texel the CPU readback picked; only the game-size result crosses to the CPU.
+cbuffer LfbPick : register(b1) {
+  int4 lfb_pick;  // xy: source size, zw: game size
+};
+float4 ps_lfb_pick(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  return scene.Load(int3((2 * p + 1) * lfb_pick.xy / (2 * lfb_pick.zw), 0));
+}
+
 // LFB writes: pixels whose alpha is 0 were not written by the game.
 float4 ps_lfb(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float4 c = scene.Sample(linear_smp, uv);

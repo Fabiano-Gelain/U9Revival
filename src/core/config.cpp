@@ -58,10 +58,13 @@ Config load() {
   c.object_cull_size = std::max(0, int(GetPrivateProfileIntW(L"World", L"ObjectCullSize", c.object_cull_size, path)));
   c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));
   c.wake_distance = std::max(0, int(GetPrivateProfileIntW(L"World", L"WakeDistance", c.wake_distance, path)));
-  c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;
-  c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
+  c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;  c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
+  c.cell_keep_seconds = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepSeconds", c.cell_keep_seconds, path)));
+  c.cell_keep_max = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepMax", c.cell_keep_max, path)));
+  c.wake_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"WakeBudget", c.wake_budget, path)));
   c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));
   c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
+  c.sound_pump_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"SoundPumpMs", c.sound_pump_ms, path)));
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path) != 0;
   if (c.benchmark) c.trace_frames = true;

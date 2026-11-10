@@ -9,6 +9,8 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/frame_trace.h"
+#include "glide2x/renderer.h"
 
 namespace u9r::draw_distance {
 
@@ -124,22 +126,27 @@ uint32_t* __fastcall actor_pos(uint32_t* actor, void* edx, uint32_t* out) {
 // inserting their objects into the collision lists in one frame: 150-260 ms logic hitches, 28x the
 // collision work of stock settings (RE_NOTES M6). With [World] WakeDistance, objects drawn beyond it
 // (minus their radius +0xdc) are treated as undrawn for waking. Opt-in: it cut the logic hitches
-// 18 -> 3 but froze visible distant NPCs and did not reduce far cell activations.
+// 18 -> 3 but froze visible distant NPCs and did not reduce far cell activations. [Performance]
+// WakeBudget instead caps how many asleep objects beyond the stock far distance wake per frame; the
+// others stay asleep (still drawn) and are offered again on the next frames, so a camera cut spreads
+// their activations over several frames instead of one.
 uint32_t g_wake_test = 0x55fe4c;  // je past the wake block, after "test cl, 1" on the asleep bit.
 uint32_t g_wake_skip = 0x55fe7d;  // First instruction after the wake block.
-uint64_t g_kept_asleep = 0, g_put_asleep = 0;
+constexpr float kStockFar = 5000.0f;  // Options.ini far distance default (0x4fb840).
+uint64_t g_kept_asleep = 0, g_put_asleep = 0, g_far_woken = 0, g_deferred = 0;
+uint32_t g_wake_frame = 0;
+int g_far_wakes = 0;
 DWORD g_wake_log = 0;
 
-bool __stdcall wake_allowed(const uint8_t* cam, const uint8_t* obj) {
+bool within(const uint8_t* cam, const uint8_t* obj, float limit) {
   const auto* p = reinterpret_cast<const float*>(obj + 0x1bc);  // 0x5a7e10, refreshed earlier in the loop.
   const auto* c = reinterpret_cast<const float*>(cam + 0xc4);
   const float dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
-  const float limit = float(config().wake_distance);
   const float reach = limit + *reinterpret_cast<const float*>(obj + 0xdc);
   return dx * dx + dy * dy + dz * dz <= reach * reach;
 }
 
-void __stdcall keep_asleep(uint8_t* obj) {
+void keep_asleep(uint8_t* obj) {
   auto& flags = *reinterpret_cast<uint32_t*>(obj + 0x170);
   if (flags & 0x2000) {
     ++g_kept_asleep;
@@ -149,11 +156,42 @@ void __stdcall keep_asleep(uint8_t* obj) {
     flags |= 0x2000;
     ++g_put_asleep;
   }
+}
+
+void log_wakes() {
   const DWORD t = GetTickCount();
-  if (t - g_wake_log > 10000) {
-    g_wake_log = t;
+  if (t - g_wake_log < 10000) return;
+  g_wake_log = t;
+  if (config().wake_distance > 0)
     U9R_LOG("draw distance: far drawn objects kept asleep %llu, put to sleep %llu", g_kept_asleep, g_put_asleep);
+  else
+    U9R_LOG("draw distance: far objects woken %llu, wakes deferred %llu", g_far_woken, g_deferred);
+}
+
+// 0 = run the stock wake test, 1 = skip the wake block for this object this frame.
+int __stdcall wake_gate(const uint8_t* cam, uint8_t* obj) {
+  log_wakes();
+  if (config().wake_distance > 0) {
+    if (within(cam, obj, float(config().wake_distance))) return 0;
+    keep_asleep(obj);
+    return 1;
   }
+  if (!(*reinterpret_cast<const uint32_t*>(obj + 0x170) & 0x2000) || within(cam, obj, kStockFar)) return 0;
+  const uint32_t frame = glide::renderer().frame_index();
+  if (frame != g_wake_frame) {
+    g_wake_frame = frame;
+    g_far_wakes = 0;
+  }
+  const int budget = config().wake_budget;
+  const bool defer = budget > 0 && g_far_wakes >= budget;
+  if (frame_trace::enabled()) frame_trace::count_wake(defer);
+  if (defer) {
+    ++g_deferred;
+    return 1;
+  }
+  ++g_far_wakes;
+  ++g_far_woken;
+  return 0;
 }
 
 __declspec(naked) void wake_stub() {
@@ -162,19 +200,16 @@ __declspec(naked) void wake_stub() {
     mov eax, [esi + 0xfc]
     push eax
     push esi
-    call wake_allowed
-    test al, al
-    jz far_obj
+    call wake_gate
     pop edx
+    test eax, eax
+    jnz skip
     mov eax, [esi + 0xfc]
     mov ecx, [eax + 0x170]
     shr ecx, 0xd
     test cl, 1
     jmp dword ptr [g_wake_test]
-  far_obj:
-    push dword ptr [esi + 0xfc]
-    call keep_asleep
-    pop edx
+  skip:
     jmp dword ptr [g_wake_skip]
   }
 }
@@ -184,8 +219,11 @@ void install_wake_limit() {
   uint8_t jmp[6] = {0xe9, 0, 0, 0, 0, 0x90};
   const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&wake_stub) - (0x55fe3a + 5));
   memcpy(jmp + 1, &rel, 4);
-  if (hook::patch(0x55fe3a, k_wake, jmp, "wake limit (0x55fe3a)"))
+  if (!hook::patch(0x55fe3a, k_wake, jmp, "wake gate (0x55fe3a)")) return;
+  if (config().wake_distance > 0)
     U9R_LOG("draw distance: objects wake within %d", config().wake_distance);
+  else
+    U9R_LOG("draw distance: far object wakes per frame %d (0 = no cap)", config().wake_budget);
 }
 
 // Actor schedule init (0x4f7280, thiscall(table [0x98f324], actor), ret 4) writes actor +0x139/+0x13a
@@ -207,7 +245,8 @@ void __fastcall actor_init(void* table, void* edx, uint8_t* actor) {
 }  // namespace
 
 void install() {
-  if (config().draw_distance > 0 && config().wake_distance > 0) install_wake_limit();
+  if (config().draw_distance > 0 && (config().wake_distance > 0 || config().wake_budget > 0 || config().trace_frames))
+    install_wake_limit();
   static const uint8_t k_actor_pos[] = {0x6a, 0xff, 0x68, 0x88, 0xda, 0x72, 0x00};
   hook::install(0x4f3bb0, k_actor_pos, &actor_pos, &orig_actor_pos, "actor position (0x4f3bb0)");
   static const uint8_t k_actor_init[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x57};

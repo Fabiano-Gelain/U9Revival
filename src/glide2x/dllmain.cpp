@@ -10,6 +10,8 @@
 #include "glide2x/frame_trace.h"
 #include "glide2x/game_timing.h"
 #include "glide2x/lighting_budget.h"
+#include "glide2x/cell_cache.h"
+#include "glide2x/sound_pump.h"
 #include "glide2x/mesh_path.h"
 #include "glide2x/proxy.h"
 #include "glide2x/texture_slots.h"
@@ -30,6 +32,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::mesh_path::install();
       u9r::lighting_budget::install();
       u9r::collision_fast::install();
+      u9r::sound_pump::install();
+      u9r::cell_cache::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:

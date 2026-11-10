@@ -86,6 +86,8 @@ class Renderer {
   bool lfb_lock(int type, int buffer, int write_mode, int origin, GrLfbInfo* info);
   void lfb_unlock(int type, int buffer);
   bool lfb_read_region(int buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t stride, void* dst);
+  // Benchmark check: the GPU-picked LFB read against the full-frame CPU pick (timing + pixel diff).
+  void verify_read_back();
 
   int width() const { return game_w_; }
   uint32_t frame_index() const { return frame_index_; }  // Incremented by every swap().
@@ -132,6 +134,7 @@ class Renderer {
   ID3D11SamplerState* sampler_state(uint32_t key, float lod_bias);
   void pace_frame();
   void read_back();
+  void read_back_full(std::vector<uint16_t>& out);
   void draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader* ps, ID3D11SamplerState* smp,
                        ID3D11BlendState* blend = nullptr);
   void compose();
@@ -180,11 +183,13 @@ class Renderer {
   uint64_t gpu_prev_end_ = 0;
   Com<ID3D11Texture2D> lfb_tex_;
   Com<ID3D11ShaderResourceView> lfb_srv_;
+  Com<ID3D11Texture2D> lfb_pick_, lfb_pick_staging_;  // Game-size LFB read target and its staging copy.
+  Com<ID3D11RenderTargetView> lfb_pick_rtv_;
 
   Com<ID3D11VertexShader> vs_, vs_present_;
-  Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_;
+  Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_;
   Com<ID3D11InputLayout> layout_;
-  Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_;
+  Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;
   Com<ID3D11RasterizerState> raster_;
   Com<ID3D11SamplerState> point_clamp_, linear_clamp_;
   Com<ID3D11BlendState> opaque_, premultiplied_, depth_only_;

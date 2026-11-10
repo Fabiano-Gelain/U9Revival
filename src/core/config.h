@@ -59,6 +59,14 @@ struct Config {
   // [World] WakeDistance: objects drawn farther than this from the camera stay asleep (no AI or
   // physics; they look frozen). 0 = off: every drawn object wakes, as u9.exe does.
   int wake_distance = 0;
+  // [Performance] WakeBudget: asleep objects drawn beyond the stock far distance (5000) that may wake
+  // per frame; the rest wake on the next frames. 0 = no cap (a camera cut wakes them all at once).
+  int wake_budget = 0;
+  // [Performance] CellKeepSeconds: map cells that leave the visible set stay active this long (up to
+  // CellKeepMax cells), instead of being unloaded and reloaded by far objects' scripts after every
+  // camera change. 0 = stock (unload at once). Only with DrawDistance > 0.
+  int cell_keep_seconds = 0;
+  int cell_keep_max = 1024;
   // [Performance] Replace the CRT __ftol (0x710e40, two fldcw per call, ~18% of render time at long
   // draw distances) with SSE3 fisttp. Same truncation and result.
   bool fast_ftol = true;
@@ -72,6 +80,9 @@ struct Config {
   // [Performance] CollisionShortcut: shorten collision endpoint walks of objects re-entering the
   // world far from their place (collision_fast.cpp); same contacts as u9.exe.
   bool collision_shortcut = true;
+  // [Performance] SoundPumpMs: minimum ms between the extra sound manager updates u9.exe runs after
+  // each map cell (de)activation (sound_pump.cpp); 0 = stock (one per cell, ~200 in a camera cut).
+  int sound_pump_ms = 4;
 
   bool overlay = false;       // Frame-time overlay visible at start.
   int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).

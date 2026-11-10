@@ -1,6 +1,7 @@
 #include "glide2x/frame_trace.h"
 
 #include <windows.h>
+#include <intrin.h>
 #include <psapi.h>
 
 #include <atomic>
@@ -49,6 +50,19 @@ struct Frame {
   int sap_n = 0, swaps = 0, sap_max_swaps = 0;
   int chunk_loads = 0;  // Map chunk activations (0x570270) and their cost.
   int64_t chunk_qpc = 0;
+  // Cell flush 0x5728e0, cell deactivations 0x4cb5f0 (inside it), sound manager updates 0x5351b0.
+  int flush_n = 0, unload_n = 0, snd_n = 0, snd_skipped = 0;
+  int64_t flush_qpc = 0, unload_qpc = 0, snd_qpc = 0;
+  // Object deactivation 0x4cc800, cell terrain release 0x52c1a0, chunk destructor 0x576020.
+  int objd_n = 0;
+  int64_t objd_qpc = 0, terrain_qpc = 0, chunk_free_qpc = 0;
+  // Synchronous resource requests 0x4e4570 (calls, calls with the worker queue empty, time).
+  int res_n = 0, res_idle = 0;
+  int wake_far = 0, wake_defer = 0;
+  // Cell activations requested by object simulation (0x57cf11), and by time since that cell was last
+  // deactivated: under 3 s, under 30 s, never in this session.
+  int act_sim = 0, act_re3 = 0, act_re30 = 0, act_new = 0;  // Far asleep objects woken / deferred (WakeBudget).
+  int64_t res_qpc = 0;
   int64_t sap_qpc = 0, sap_max_qpc = 0;
   int64_t light_qpc = 0, light_max_qpc = 0;
   uint32_t tex_bytes = 0;
@@ -179,8 +193,25 @@ void record_chunk(int x, int y) {
   if (g_requester) record_requester(x, y, cx, cy);
 }
 
+std::unordered_map<uint32_t, int64_t> g_cell_unloaded;  // (x << 16 | y) -> QPC of its last deactivation.
+
+uint32_t cell_key(int x, int y) { return uint32_t(x) << 16 | (uint32_t(y) & 0xffff); }
+
+void record_reactivation(int x, int y) {
+  if (g_requester) ++g_frame.act_sim;
+  const auto it = g_cell_unloaded.find(cell_key(x, y));
+  if (it == g_cell_unloaded.end()) {
+    ++g_frame.act_new;
+    return;
+  }
+  const double age = ms(now() - it->second);
+  if (age < 3000) ++g_frame.act_re3;
+  else if (age < 30000) ++g_frame.act_re30;
+}
+
 uint64_t __fastcall hk_chunk(void* c, void* d, int x, int y) {
   record_chunk(x, y);
+  record_reactivation(x, y);
   const int64_t t0 = now();
   const uint64_t r = orig_chunk(c, d, x, y);
   ++g_frame.chunk_loads;
@@ -188,7 +219,193 @@ uint64_t __fastcall hk_chunk(void* c, void* d, int x, int y) {
   return r;
 }
 
+// 0x5728e0 fastcall(map): walks the map's dirty cells and deactivates the flagged ones (0x4cb5f0
+// thiscall(map, x, y) ret 8), which runs the whole sound manager update 0x5351b0 thiscall(sound) once
+// per cell when [0xad1324] != 0. Call sites are counted to tell the per-frame update from those.
+using FlushFn = uint64_t(__fastcall*)(void*, void*);
+FlushFn orig_flush, orig_snd;
+ChunkFn orig_unload;
+std::unordered_map<uint32_t, int> g_snd_callers, g_flush_callers;
+
+// Visible cell sets (0x572d60): map +0x18 = index of the set just built, +0x1c = the previous one
+// that 0x5728e0 flushes; set i = list at map+0x20+i*0xc (+4 head, node +4 next, node +0xc/+0x10 cell
+// x/y); viewpoint [map+0x60] +0xe0/+0xe4.
+int g_unload_dist[8];  // Deactivated cells by Chebyshev distance from the viewpoint: 0-2,3-4,5-6,7-9,10-12,13-15,16-19,20+.
+int g_set_max = 0;
+size_t g_private_max = 0;  // Peak process private bytes (32-bit address space budget).
+uint64_t g_set_sum = 0, g_set_calls = 0;
+
+int list_len(const uint8_t* map, int idx) {
+  int n = 0;
+  for (auto* node = *reinterpret_cast<uint8_t* const*>(map + 0x20 + idx * 0xc + 4); node && n < 100000;
+       node = *reinterpret_cast<uint8_t* const*>(node + 4))
+    ++n;
+  return n;
+}
+
+void record_flush(const uint8_t* map) {
+  const int cur = *reinterpret_cast<const int*>(map + 0x18), old = *reinterpret_cast<const int*>(map + 0x1c);
+  const auto* vp = *reinterpret_cast<const uint8_t* const*>(map + 0x60);
+  if (!vp || cur < 0 || cur > 1 || old < 0 || old > 1) return;
+  const int n = list_len(map, cur);
+  g_set_max = std::max(g_set_max, n);
+  g_set_sum += n;
+  ++g_set_calls;
+  const int vx = int(*reinterpret_cast<const float*>(vp + 0xe0)) >> 10;
+  const int vy = int(*reinterpret_cast<const float*>(vp + 0xe4)) >> 10;
+  static const int kEdges[] = {3, 5, 7, 10, 13, 16, 20};
+  for (auto* node = *reinterpret_cast<uint8_t* const*>(map + 0x20 + old * 0xc + 4); node;
+       node = *reinterpret_cast<uint8_t* const*>(node + 4)) {
+    const uint8_t* cell = *reinterpret_cast<uint8_t* const*>(map + 0x44) +
+                          (*reinterpret_cast<const int*>(node + 0x10) * *reinterpret_cast<const int*>(map + 0x4c) +
+                           *reinterpret_cast<const int*>(node + 0xc)) * 0x28;
+    if (!(*reinterpret_cast<const uint32_t*>(cell + 0x1c) & 2)) continue;
+    const int dist = std::max(std::abs(*reinterpret_cast<const int*>(node + 0xc) - vx),
+                              std::abs(*reinterpret_cast<const int*>(node + 0x10) - vy));
+    int b = 0;
+    while (b < 7 && dist >= kEdges[b]) ++b;
+    ++g_unload_dist[b];
+  }
+}
+
+uint64_t __fastcall hk_flush(void* c, void* d) {
+  ++g_flush_callers[uint32_t(uintptr_t(_ReturnAddress()))];
+  record_flush(static_cast<const uint8_t*>(c));
+  const int64_t t0 = now();
+  const uint64_t r = orig_flush(c, d);
+  ++g_frame.flush_n;
+  g_frame.flush_qpc += now() - t0;
+  return r;
+}
+
+uint64_t __fastcall hk_unload(void* c, void* d, int x, int y) {
+  const int64_t t0 = now();
+  const uint64_t r = orig_unload(c, d, x, y);
+  g_cell_unloaded[cell_key(x, y)] = now();
+  ++g_frame.unload_n;
+  g_frame.unload_qpc += now() - t0;
+  return r;
+}
+
+uint64_t __fastcall hk_snd(void* c, void* d) {
+  ++g_snd_callers[uint32_t(uintptr_t(_ReturnAddress()))];
+  const int64_t t0 = now();
+  const uint64_t r = orig_snd(c, d);
+  ++g_frame.snd_n;
+  g_frame.snd_qpc += now() - t0;
+  return r;
+}
+
+// 0x4cc800 thiscall(objects, record, keep), ret 8: removes one map object record from the world
+// (record +0x0a = type index into [0xae7c7c], +0x14 flags). Cost per type finds the expensive ones.
+using ObjDeactFn = uint64_t(__fastcall*)(void*, void*, uint8_t*, int);
+ObjDeactFn orig_objd;
+FlushFn orig_terrain, orig_chunk_free;
+struct TypeCost {
+  int n = 0;
+  int64_t qpc = 0, max_qpc = 0;
+  uint32_t flags = 0;
+};
+std::unordered_map<uint32_t, TypeCost> g_objd_types;
+int g_objd_depth = 0, g_chunk_free_depth = 0;
+
+uint64_t __fastcall hk_objd(void* c, void* d, uint8_t* rec, int keep) {
+  if (g_objd_depth++) {
+    const uint64_t r = orig_objd(c, d, rec, keep);
+    --g_objd_depth;
+    return r;
+  }
+  const uint32_t type = rec ? *reinterpret_cast<const uint16_t*>(rec + 0xa) : 0xffff;
+  const uint32_t flags = rec ? *reinterpret_cast<const uint32_t*>(rec + 0x14) : 0;
+  const int64_t t0 = now();
+  const uint64_t r = orig_objd(c, d, rec, keep);
+  const int64_t dt = now() - t0;
+  --g_objd_depth;
+  ++g_frame.objd_n;
+  g_frame.objd_qpc += dt;
+  TypeCost& tc = g_objd_types[type];
+  ++tc.n;
+  tc.qpc += dt;
+  tc.flags |= flags;
+  if (dt > tc.max_qpc) tc.max_qpc = dt;
+  return r;
+}
+
+uint64_t __fastcall hk_terrain(void* c, void* d) {
+  const int64_t t0 = now();
+  const uint64_t r = orig_terrain(c, d);
+  g_frame.terrain_qpc += now() - t0;
+  return r;
+}
+
+uint64_t __fastcall hk_chunk_free(void* c, void* d) {
+  if (g_chunk_free_depth++) {
+    const uint64_t r = orig_chunk_free(c, d);
+    --g_chunk_free_depth;
+    return r;
+  }
+  const int64_t t0 = now();
+  const uint64_t r = orig_chunk_free(c, d);
+  --g_chunk_free_depth;
+  g_frame.chunk_free_qpc += now() - t0;
+  return r;
+}
+
+// 0x4e4570 thiscall(worker [0x98c754], out*, id) ret 8 queues a request on list 0x96d300 for the
+// worker thread (0x4e4160) and waits INFINITE; the worker builds the result with 0x5a5cf0
+// thiscall(0x131c6c8, id) ret 4. Callers go through 0x4116c0 (id 0..7999).
+using ResFn = uint64_t(__fastcall*)(void*, void*, void*, int);
+using ResMakeFn = uint64_t(__fastcall*)(void*, void*, int);
+ResFn orig_res;
+ResMakeFn orig_res_make;
+std::atomic<int> g_res_make_n{0};
+std::atomic<int64_t> g_res_make_qpc{0};
+
+uint64_t __fastcall hk_res(void* c, void* d, void* out, int id) {
+  if (!on_main()) return orig_res(c, d, out, id);
+  ++g_frame.res_n;
+  if (!*reinterpret_cast<void* const*>(0x96d304)) ++g_frame.res_idle;
+  const int64_t t0 = now();
+  const uint64_t r = orig_res(c, d, out, id);
+  g_frame.res_qpc += now() - t0;
+  return r;
+}
+
+uint64_t __fastcall hk_res_make(void* c, void* d, int id) {
+  const int64_t t0 = now();
+  const uint64_t r = orig_res_make(c, d, id);
+  g_res_make_qpc += now() - t0;
+  ++g_res_make_n;
+  return r;
+}
+
+void log_objd_types() {
+  std::vector<std::pair<int64_t, uint32_t>> v;
+  for (const auto& [k, tc] : g_objd_types) v.emplace_back(tc.qpc, k);
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  for (size_t i = 0; i < v.size() && i < 15; ++i) {
+    const TypeCost& tc = g_objd_types[v[i].second];
+    U9R_LOG("frame trace: object deactivation type %4u: %6d calls, %8.2f ms total, max %.3f ms, flags %08x",
+            v[i].second, tc.n, ms(tc.qpc), ms(tc.max_qpc), tc.flags);
+  }
+}
+
+void log_callers(const char* what, const std::unordered_map<uint32_t, int>& m) {
+  std::vector<std::pair<int, uint32_t>> v;
+  for (const auto& [k, n] : m) v.emplace_back(n, k);
+  std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  for (size_t i = 0; i < v.size() && i < 10; ++i) U9R_LOG("frame trace: %s from %08x: %d", what, v[i].second, v[i].first);
+}
+
 void log_chunks() {
+  log_callers("cell flush 0x5728e0", g_flush_callers);
+  log_callers("sound update 0x5351b0", g_snd_callers);
+  U9R_LOG("frame trace: peak private memory %zu MB", g_private_max >> 20);
+  log_objd_types();
+  U9R_LOG("frame trace: visible cell set: mean %.0f, max %d cells; flushed active cells by distance "
+          "0-2 %d, 3-4 %d, 5-6 %d, 7-9 %d, 10-12 %d, 13-15 %d, 16-19 %d, 20+ %d",
+          g_set_calls ? double(g_set_sum) / double(g_set_calls) : 0.0, g_set_max, g_unload_dist[0], g_unload_dist[1],
+          g_unload_dist[2], g_unload_dist[3], g_unload_dist[4], g_unload_dist[5], g_unload_dist[6], g_unload_dist[7]);
   if (g_chunk_chains.empty()) return;
   U9R_LOG("frame trace: chunk activations by camera distance (cells 0..6, 7+): %d %d %d %d %d %d %d %d",
           g_chunk_dist[0], g_chunk_dist[1], g_chunk_dist[2], g_chunk_dist[3], g_chunk_dist[4], g_chunk_dist[5],
@@ -519,12 +736,16 @@ void open_file() {
       "frame,t_ms,interval_ms,update_ms,render_ms,tick_ms,logic_ms,sound_ms,swap_ms,pace_ms,wait_ms,wait_n,"
       "ticks,game_dt,gtc_delta,faults,read_n,read_kb,read_ms,open_n,open_ms,map_n,tris,polys,tex_n,tex_kb,"
       "tex_flush_ms,tex_create_ms,marker,flushed,objects_ms,mesh_ms,camlist_ms,meshes,mesh_tris,mesh_gtris,"
-      "mesh_gpolys,mesh_fast,light_n,light_ret,light_ms,light_max_ms,light_max_verts,light_deferred,sap_n,sap_ms,sap_max_ms,sap_max_swaps,swaps,chunk_loads,chunk_ms\n";
+      "mesh_gpolys,mesh_fast,light_n,light_ret,light_ms,light_max_ms,light_max_verts,light_deferred,sap_n,sap_ms,sap_max_ms,sap_max_swaps,swaps,chunk_loads,chunk_ms,"
+      "flush_n,flush_ms,unload_n,unload_ms,snd_n,snd_ms,snd_skipped,objd_n,objd_ms,terrain_ms,chunk_free_ms,"
+      "res_n,res_idle,res_ms,res_make_n,res_make_ms,wake_far,wake_defer,act_sim,act_re3,act_re30,act_new\n";
 }
 
 DWORD page_faults() {
   PROCESS_MEMORY_COUNTERS pmc{sizeof(pmc)};
-  return K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) ? pmc.PageFaultCount : 0;
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return 0;
+  g_private_max = std::max<size_t>(g_private_max, pmc.PagefileUsage);
+  return pmc.PageFaultCount;
 }
 
 }  // namespace
@@ -560,6 +781,22 @@ void install() {
   static const uint8_t k_sap_swap[] = {0x6a, 0xff, 0x68, 0x6b, 0x14, 0x73, 0x00};
   static const uint8_t k_chunk[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x3c};
   hook::install(0x4ca680, k_chunk, &hk_chunk, &orig_chunk, "cell activation (0x4ca680)");
+  static const uint8_t k_flush[] = {0x53, 0x55, 0x56, 0x57, 0x8b, 0xe9};
+  static const uint8_t k_unload[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x24};
+  static const uint8_t k_snd[] = {0x53, 0x56, 0x57, 0x8b, 0xf9, 0x80, 0x3f, 0x00};
+  hook::install(0x5728e0, k_flush, &hk_flush, &orig_flush, "cell flush (0x5728e0)");
+  hook::install(0x4cb5f0, k_unload, &hk_unload, &orig_unload, "cell deactivation (0x4cb5f0)");
+  hook::install(0x5351b0, k_snd, &hk_snd, &orig_snd, "sound update (0x5351b0)");
+  static const uint8_t k_objd[] = {0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x69, 0xc8, 0x72, 0x00};
+  static const uint8_t k_terrain[] = {0x83, 0xec, 0x0c, 0x53, 0x55, 0x8b, 0xd9};
+  static const uint8_t k_chunk_free[] = {0x6a, 0xff, 0x68, 0x7b, 0x18, 0x73, 0x00};
+  hook::install(0x4cc800, k_objd, &hk_objd, &orig_objd, "object deactivation (0x4cc800)");
+  hook::install(0x52c1a0, k_terrain, &hk_terrain, &orig_terrain, "cell terrain release (0x52c1a0)");
+  hook::install(0x576020, k_chunk_free, &hk_chunk_free, &orig_chunk_free, "chunk destructor (0x576020)");
+  static const uint8_t k_res[] = {0x51, 0x53, 0x55, 0x8b, 0x6c, 0x24, 0x10};
+  static const uint8_t k_res_make[] = {0x6a, 0xff, 0x68, 0x3b, 0x1f, 0x73, 0x00};
+  hook::install(0x4e4570, k_res, &hk_res, &orig_res, "resource request (0x4e4570)");
+  hook::install(0x5a5cf0, k_res_make, &hk_res_make, &orig_res_make, "resource build (0x5a5cf0)");
   static const uint8_t k_vcall[] = {0xff, 0x92, 0x80, 0x01, 0x00, 0x00};  // call [edx+0x180]
   uint8_t thunk_call[6] = {0xe8, 0, 0, 0, 0, 0x90};
   const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&requester_thunk) - (0x57cf11 + 5));
@@ -609,6 +846,9 @@ void add_bubble(int swaps, bool no_contacts) {
   }
 }
 void count_light_deferred() { ++g_frame.light_deferred; }
+void count_sound_pump_skipped() { ++g_frame.snd_skipped; }
+
+void count_wake(bool deferred) { ++(deferred ? g_frame.wake_defer : g_frame.wake_far); }
 
 void count_tri() {
   ++g_frame.tris;
@@ -662,10 +902,11 @@ void swap_end() {
   }
   const DWORD faults = page_faults(), gtc = GetTickCount();
   const Frame& f = g_frame;
-  char line[640];
+  char line[1024];
   std::snprintf(line, sizeof(line),
                 "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%lu,%lu,%d,%lld,%.3f,%d,%.3f,%d,%d,%d,"
-                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f\n",
+                "%d,%u,%.3f,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%.3f,"
+                "%d,%.3f,%d,%.3f,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%d,%d,%.3f,%d,%.3f,%d,%d,%d,%d,%d,%d\n",
                 g_frames, ms(t - g_start), ms(t - g_last_end), ms(f.zone[kUpdate]), ms(f.zone[kRender]),
                 ms(f.zone[kTick]), ms(f.zone[kLogic]), ms(f.zone[kSound]), ms(f.zone[kSwap]),
                 ms(f.zone[kPace]), ms(f.zone[kWait]), f.wait_n, f.tick_calls, f.last_dt,
@@ -676,7 +917,11 @@ void swap_end() {
                 g_flushed ? 1 : 0, ms(f.zone[kObjects]), ms(f.zone[kMesh]), ms(f.zone[kCamList]), f.meshes,
                 f.mesh_tris, f.mesh_gtris, f.mesh_gpolys, f.mesh_fast, f.light_n, f.light_ret, ms(f.light_qpc),
                 ms(f.light_max_qpc), f.light_max_verts, f.light_deferred, f.sap_n, ms(f.sap_qpc),
-                ms(f.sap_max_qpc), f.sap_max_swaps, f.swaps, f.chunk_loads, ms(f.chunk_qpc));
+                ms(f.sap_max_qpc), f.sap_max_swaps, f.swaps, f.chunk_loads, ms(f.chunk_qpc),
+                f.flush_n, ms(f.flush_qpc), f.unload_n, ms(f.unload_qpc), f.snd_n, ms(f.snd_qpc), f.snd_skipped, f.objd_n,
+                ms(f.objd_qpc), ms(f.terrain_qpc), ms(f.chunk_free_qpc), f.res_n, f.res_idle,
+                ms(f.res_qpc), g_res_make_n.exchange(0), ms(g_res_make_qpc.exchange(0)), f.wake_far,
+                f.wake_defer, f.act_sim, f.act_re3, f.act_re30, f.act_new);
   g_buf += line;
   g_flushed = false;
   ++g_frames;
