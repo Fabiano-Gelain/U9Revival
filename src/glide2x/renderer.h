@@ -261,6 +261,13 @@ class Renderer {
     dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;
   }
   void dump_fog_table(const char* what);
+  // [Debug] FrameProbe: while a frame dump runs, every 3D triangle and the game-size image of each frame
+  // go to u9r_probe_N.bin (tools/probe.py finds pixels that change between frames and who covers them).
+  HANDLE probe_file_ = INVALID_HANDLE_VALUE;
+  uint32_t probe_seq_ = 0;
+  std::string probe_buf_;
+  void probe_tri(const float x[3], const float y[3], const float oow[3], int path);
+  void probe_frame_end();
 
   // LFB emulation at game resolution.
   std::vector<uint16_t> lfb_read_;

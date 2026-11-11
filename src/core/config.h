@@ -115,6 +115,7 @@ struct Config {
   int screenshot_key = 0x78;  // VK_F9: full-monitor capture to u9r_shots (parity checks).
   int frame_dump_key = 0x79;  // VK_F10: log every draw batch of the next frame (d3d11 renderer).
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
+  bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
   int mesh_path_key = 0x76;   // VK_F7: toggle MeshFastPath in game (A/B comparisons).
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.

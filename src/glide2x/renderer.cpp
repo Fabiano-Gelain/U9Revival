@@ -851,9 +851,54 @@ void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c)
     }
     return;
   }
+  if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) {
+    const float x[3] = {a.x, b.x, c.x}, y[3] = {a.y, b.y, c.y}, w[3] = {a.oow, b.oow, c.oow};
+    probe_tri(x, y, w, 0);
+  }
   push(a);
   push(b);
   push(c);
+}
+
+#pragma pack(push, 1)
+struct ProbeTri {
+  uint32_t seq, batch;
+  uint8_t path, depth_mode, depth_func, depth_mask, alpha_func, alpha_ref, chroma, pad;
+  uint32_t tex0, blend;
+  float x[3], y[3], oow[3];
+};
+#pragma pack(pop)
+
+void Renderer::probe_tri(const float x[3], const float y[3], const float oow[3], int path) {
+  ProbeTri t{};
+  t.seq = probe_seq_++;
+  t.batch = dump_batch_;
+  t.path = uint8_t(path);
+  t.depth_mode = uint8_t(st_.depth_mode);
+  t.depth_func = uint8_t(st_.depth_func);
+  t.depth_mask = uint8_t(st_.depth_mask);
+  t.alpha_func = uint8_t(st_.alpha_test_func);
+  t.alpha_ref = uint8_t(st_.alpha_ref);
+  t.chroma = uint8_t(st_.chroma);
+  t.tex0 = st_.tmu[0].sourced ? st_.tmu[0].addr : 0xffffffffu;
+  t.blend = uint32_t(st_.blend_rgb_src | st_.blend_rgb_dst << 8);
+  for (int i = 0; i < 3; ++i) t.x[i] = x[i], t.y[i] = y[i], t.oow[i] = oow[i];
+  probe_buf_.append(reinterpret_cast<const char*>(&t), sizeof t);
+}
+
+// Frame record: "PRB1", w, h, origin, frame index, triangle count, image (w*h RGB565), triangles.
+void Renderer::probe_frame_end() {
+  std::vector<uint16_t> img;
+  read_back_full(img);
+  const uint32_t hdr[5] = {uint32_t(game_w_), uint32_t(game_h_), uint32_t(origin_), frame_index_,
+                           uint32_t(probe_buf_.size() / sizeof(ProbeTri))};
+  DWORD n;
+  WriteFile(probe_file_, "PRB1", 4, &n, nullptr);
+  WriteFile(probe_file_, hdr, sizeof hdr, &n, nullptr);
+  WriteFile(probe_file_, img.data(), DWORD(img.size() * 2), &n, nullptr);
+  WriteFile(probe_file_, probe_buf_.data(), DWORD(probe_buf_.size()), &n, nullptr);
+  probe_buf_.clear();
+  probe_seq_ = 0;
 }
 
 // Records which u9.exe code path issued the batch (EBP chain: u9.exe keeps frame pointers).
@@ -899,6 +944,10 @@ bool Renderer::push_fast_tri(const FastVertex& a, const FastVertex& b, const Fas
     dirty_ = true;
   }
   if (dirty_) snapshot();
+  if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) {
+    const float x[3] = {a.x, b.x, c.x}, y[3] = {a.y, b.y, c.y}, w[3] = {a.oow, b.oow, c.oow};
+    probe_tri(x, y, w, 1);
+  }
   const float sx = 2.0f / game_w_, sy = 2.0f / game_h_;
   const bool lower = origin_ == GR_ORIGIN_LOWER_LEFT;
   for (const FastVertex* v : {&a, &b, &c}) {
@@ -1135,6 +1184,7 @@ void Renderer::swap() {
   const int64_t t_paced = qpc_now();
 
   compose();
+  if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) probe_frame_end();
   float black[4] = {0, 0, 0, 1};
   ctx_->OMSetRenderTargets(1, backbuffer_rtv_.GetAddressOf(), nullptr);
   ctx_->ClearRenderTargetView(backbuffer_rtv_.Get(), black);
@@ -1237,6 +1287,10 @@ void Renderer::dump_poll() {
       snap_ = Snapshot{};
       dirty_ = true;
     }
+    if (!dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) {
+      CloseHandle(probe_file_);
+      probe_file_ = INVALID_HANDLE_VALUE;
+    }
     U9R_LOG("frame dump %u (dm: depth mode, dk: depth key en|func<<1|mask<<4, bl: blend src|dst<<8|asrc<<16|adst<<24, "
             "smp: min|mag<<1|clampS<<2|clampT<<3|mip<<4|mipblend<<5)\n%s",
             dump_count_++, dump_.c_str());
@@ -1246,6 +1300,16 @@ void Renderer::dump_poll() {
   if (key && !dump_key_down_) {
     camera::dump_state();
     dump_active_ = true;
+    if (config().frame_probe && probe_file_ == INVALID_HANDLE_VALUE) {
+      wchar_t path[MAX_PATH];
+      GetModuleFileNameW(nullptr, path, MAX_PATH);
+      if (wchar_t* slash = wcsrchr(path, L'\\'))
+        swprintf_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9r_probe_%u.bin", dump_count_);
+      probe_file_ = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+      probe_buf_.clear();
+      probe_seq_ = 0;
+      U9R_LOG("frame probe: writing %ls", path);
+    }
     dump_frames_left_ = unsigned(config().frame_dump_frames);
     dump_batch_ = 0;
     dump_reset_bounds();

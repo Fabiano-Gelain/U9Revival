@@ -85,16 +85,14 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
 - [ ] Study: screen-space reflections on water — identify water surfaces in the draw stream (texture/state signature), check what the depth buffer and reconstructed normals give us, and evaluate SSR quality/cost against the original look
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
-- [ ] Optional texture replacement by hash (dump + load)
-- [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
+- [x] Floor texture flickers just under the tavern main door: texture aliasing of a dark striped riser texture under `WorldFilter=nearest` (point filtering, no mip blend), not z-fighting; `WorldFilter=game` fixes it (user-verified 2026-11-11). FrameProbe capture tool (`[Debug] FrameProbe`, tools/probe.py) added; a ROV tolerance depth test was tried and removed (RE_NOTES M8).
 - [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES; unguarded: 0x4b5f99, actor object whose cell is not loaded, seen twice with `CellStreamUs` completing several cells per frame, which stays off until this is fixed): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
 - [x] Camera shakes vertically: the game's own random camera shake, requested by far creatures (awake because of DrawDistance) with a negative magnitude (10 − dist/300, unclamped) that `rand % n` turns into a strong shake; `[World] FarShakeFix` ignores non-positive magnitudes (camera_shake.cpp, user-verified 2026-11-10).
 
-## M9 — XInput controller
+## M9 — Mouse and keyboard input
 - [ ] Hook input path (DirectInput / window messages)
 - [ ] Mouse look smoothness: the game reads one WM_MOUSEMOVE per frame in 640x480 units (≈4 physical px per step at 2560 wide), so slow turns step; measure, then feed sub-unit raw input (see `VirtualCursor`). Same feel as stock nGlide.
-- [ ] Movement, camera (right stick = mouse look), actions, menus; configurable bindings
-- [ ] Controller glyphs/prompts not required for v1
+- [ ] Strafe while moving: allow forward/back and strafe keys at the same time (diagonal movement); find where the avatar movement code picks a single direction
 
 ## M10 — Advanced rendering
 - [ ] Real shadow maps and per-pixel lighting (may replace the CPU vertex lighting from M6)

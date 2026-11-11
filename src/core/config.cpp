@@ -89,6 +89,7 @@ Config load() {
   GetPrivateProfileStringW(L"Debug", L"MeshFastPathKey", L"0x76", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.mesh_path_key = key;
   c.frame_dump_frames = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpFrames", 1, path), 1, 120);
+  c.frame_probe = GetPrivateProfileIntW(L"Debug", L"FrameProbe", c.frame_probe, path) != 0;
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
   GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);
