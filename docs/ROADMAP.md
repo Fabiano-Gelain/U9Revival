@@ -88,7 +88,7 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [ ] Optional texture replacement by hash (dump + load)
 - [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
 - [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES; unguarded: 0x4b5f99, actor object whose cell is not loaded, seen twice with `CellStreamUs` completing several cells per frame, which stays off until this is fixed): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
-- [ ] Camera shakes vertically (user, 2026-11-09: random but mostly on height changes, bobs up and down for a while then stops, several times per 6-min town session, since the first report; makes the game feel unplayable: do this first in M8). TraceFrames shows constant game_dt while it happens (not a frame stall). Compare with stock nGlide first (original bug or ours?), then log camera/Avatar height per frame to find the source.
+- [x] Camera shakes vertically: the game's own random camera shake, requested by far creatures (awake because of DrawDistance) with a negative magnitude (10 − dist/300, unclamped) that `rand % n` turns into a strong shake; `[World] FarShakeFix` ignores non-positive magnitudes (camera_shake.cpp, user-verified 2026-11-10).
 
 ## M9 — XInput controller
 - [ ] Hook input path (DirectInput / window messages)

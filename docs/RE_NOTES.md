@@ -205,6 +205,16 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 - Benchmark Benchmark=2 (walk): SendInput scan codes do not move the Avatar; input_inject.cpp holds keys in the DirectInput keyboard (GetProcAddress "DirectInputCreateA" → CreateDevice vtable 3 → device GetDeviceState 9 / GetDeviceData 10).
 - Screen capture with ffmpeg ddagrab during the game (NVENC or x264) froze the game once per run for 77-124 s (driver/IO waits in texture upload and file reads): not usable.
 
+## Follow camera and shakes (M8, 2026-11-10)
+
+- Follow camera controller = `[[0x850228]+0xc0]` (ctor 0x433910 from 0x49d35b, camera at +0x10), update 0x434390 fastcall once per frame; +0x44 yaw, +0x4c pitch, +0x20..+0x28 target. Follow mode = camera +0xf0 == 2.
+- Target height (0x435026-0x435090): Avatar position copied to +0x20; z += h ([[ebp-0x28]+0x50]+0xc8, 102.4 in town) when the object entry flag (+0x14 bit 1; 0x4bf680 adds type >= 0x200) is set, h/2 when +0x7c, −120 when clear. Then target += shake vectors (+0x80 spring, +0xb8 (0,0,+0xc0) random) at 0x43509e.
+- Boom: collision ray 0x5688e0(target, end, 8.0, 0x16/0x116) × 0.9 → +0xf4; length +0x54 snaps in, grows ≤ 50/s with extrapolated velocity +0x5c (×0.75/dt); camera +0xec = int length (min 8); < 25 → close-camera blend +0xf8 (0..0.25 s) / +0xfc.
+- Random shake: 0x4342f0 thiscall(rise s, fall s, magnitude) ret 0xc → +0xc4/+0xc8 rise, +0xcc/+0xd0 fall, +0xd4 magnitude (timers clamped to 15 s); per frame +0xc0 = rand % int(magnitude × phase). Callers: 0x50f06d (effect "Camera Shock", data +0x180/+0x184/+0x188), 0x4301cd (0x4300a0, creature vtable 0x7430e0 slot +0x128: mag = 10 − dist(Avatar)/300, fall 0.75, then sound byte +0x684), 0x4a1fba (fall 0.75, mag random 15..25).
+- Spring shake: 0x434250 thiscall(float, int) ret 8 / 0x4342a0 / 0x434330 (flags & 0x20, not 0x10000: 2.5 s) → +0xa0..+0xac timers, +0x98 strength, damped spring +0x80 (velocity +0x8c, max 64, ×0.999 per ms step); callers 0x6466f7, 0x630514.
+- User "camera shakes vertically" (TraceFollow 2026-11-10): Avatar standing still (position and flag constant, boom 360), target z got random integer offsets 0..40 per frame for ~2 s then stopped: the game's own shake (+0xc0/+0x80), not follow smoothing or frame timing.
+- Root cause: 0x4300a0 is thiscall(creature, a, b) ret 8, called from 0x57deb7 (in 0x57de30). Its magnitude 10 − dist/300 is not clamped and the update only tests n != 0 before `rand; cdq; idiv n` (0x434850 rise, 0x43489f fall), so a negative n gives 0..|n|−1, i.e. a strong shake. Logged 2026-11-10: mag −60 (creature at ~21000 units, sound 71, vtable 0x7430e0). Stock only simulates creatures near the Avatar; DrawDistance wakes far ones. Fix: camera_shake.cpp ignores magnitude <= 0 (`[World] FarShakeFix`).
+
 ## Functions
 
 | Address | Name | Note |

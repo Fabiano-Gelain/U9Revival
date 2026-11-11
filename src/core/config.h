@@ -101,6 +101,10 @@ struct Config {
   // objects entering from the screen edges and camera cuts are not faded; visible LOD switches crossfade
   // over the same time (object_fade.cpp). 0 = off (stock pops).
   int fade_in_ms = 300;
+  // [World] FarShakeFix: creatures farther than 3000 units from the Avatar request a camera shake with a
+  // negative magnitude that u9.exe turns into a full-strength one; with DrawDistance they are awake and
+  // shake the camera for seconds (camera_shake.cpp). 1 = ignore those requests.
+  bool far_shake_fix = true;
   // [Performance] ResourceSpinUs: microseconds a synchronous resource request and the resource
   // worker poll their events before blocking (resource_spin.cpp). 0 = stock (two thread wake-ups
   // per request, ~3500 requests on a dialog camera switch).
@@ -122,6 +126,7 @@ struct Config {
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
   int benchmark = 0;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
+  bool trace_follow = false;  // [Debug] TraceFollow: follow camera state per frame to u9r_follow.csv (follow_trace.cpp).
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;

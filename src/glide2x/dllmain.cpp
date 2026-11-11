@@ -18,6 +18,8 @@
 #include "glide2x/object_fade.h"
 #include "glide2x/sound_pump.h"
 #include "glide2x/mesh_path.h"
+#include "glide2x/camera_shake.h"
+#include "glide2x/follow_trace.h"
 #include "glide2x/pop_trace.h"
 #include "glide2x/proxy.h"
 #include "glide2x/resource_spin.h"
@@ -48,10 +50,13 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::activation_budget::install();
       if (u9r::config().benchmark == 2) u9r::input_inject::install();
       u9r::pop_trace::install();
+      u9r::follow_trace::install();
+      u9r::camera_shake::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:
       u9r::pop_trace::shutdown();
+      u9r::follow_trace::shutdown();
       u9r::frame_trace::shutdown();
       u9r::log::shutdown();
       break;
