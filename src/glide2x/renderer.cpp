@@ -527,11 +527,13 @@ void Renderer::snapshot() {
 
   const Config& cfg = config();
   const Config::Filter filter = cur_ui_ ? cfg.ui_filter : cfg.world_filter;
+  if (filter == Config::Filter::Sharp) c.flags[0] |= 256;  // SHARP in the shader
   for (int i = 0; i < kNumTmus; ++i) {
     const TmuState& t = st_.tmu[i];
-    uint32_t min = t.min_filter, mag = t.mag_filter, aniso = 0;
+    uint32_t min = t.min_filter, mag = t.mag_filter, aniso = 0, mip_blend = 0;
     switch (filter) {
       case Config::Filter::Nearest: min = mag = GR_TEXTUREFILTER_POINT_SAMPLED; break;
+      case Config::Filter::Sharp: min = mag = GR_TEXTUREFILTER_BILINEAR, mip_blend = 1; break;
       case Config::Filter::Bilinear: min = mag = GR_TEXTUREFILTER_BILINEAR; break;
       case Config::Filter::Anisotropic: min = mag = GR_TEXTUREFILTER_BILINEAR, aniso = 1; break;
       default: break;
@@ -546,7 +548,7 @@ void Renderer::snapshot() {
                    ((t.mipmap_mode != GR_MIPMAP_DISABLE) << 4) |
                    // NEAREST_DITHER dithers between two mip levels on the Voodoo; a linear mip blend is the
                    // noise-free equivalent (stock nGlide also maps it to D3DTEXF_LINEAR). u9.exe uses it.
-                   ((t.lod_blend != 0 || t.mipmap_mode == GR_MIPMAP_NEAREST_DITHER) << 5);
+                   ((t.lod_blend != 0 || t.mipmap_mode == GR_MIPMAP_NEAREST_DITHER || mip_blend) << 5);
     s.lod_bias[i] = t.lod_bias + (cur_ui_ ? 0.0f : cfg.world_lod_bias);
   }
   // Only plain alpha blending composites exactly as premultiplied alpha; u9.exe uses nothing else

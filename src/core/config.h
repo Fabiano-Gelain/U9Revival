@@ -22,7 +22,10 @@ struct Config {
   bool precise_timestep = true;
 
   // [Graphics]
-  enum class Filter { Game, Nearest, Bilinear, Anisotropic };
+  // Sharp: hard-edged texels like Nearest, but texel edges are blended over one screen pixel and
+  // minification is bilinear with mip blending (shaders.h sharp_uv), so fine stripes do not crawl when
+  // the camera moves; Nearest crawls even up close (tavern stairs, M8).
+  enum class Filter { Game, Nearest, Sharp, Bilinear, Anisotropic };
   int msaa = 4;            // Samples per pixel for the 3D scene: 1, 2, 4 or 8.
   int internal_scale = 1;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
   // Hor+ widescreen: the game's viewport width follows the display aspect at the 4:3 vertical FOV.

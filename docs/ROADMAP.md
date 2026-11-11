@@ -25,7 +25,7 @@ Each `M#` is one milestone = one Claude session. Finish it, update this file and
 - [x] MSAA and SSAA (internal scale), optional SMAA
   - `MSAA` 1/2/4/8 + `InternalScale` 1..4 (box-filtered). Alpha-tested/chroma-keyed draws run the pixel shader per sample, so foliage/grate cutouts are antialiased too. SMAA not implemented (not needed: MSAA + per-sample cutouts + SSAA cover it).
 - [x] Texture filtering per category: 3D world / 2D UI, each nearest | bilinear | anisotropic
-  - `WorldFilter` / `UIFilter` = game | nearest | bilinear | anisotropic, `Anisotropy`, `WorldLodBias`. UI = triangles on the flat 1/w = 0.01017 HUD plane (see RE_NOTES).
+  - `WorldFilter` / `UIFilter` = game | nearest | sharp | bilinear | anisotropic, `Anisotropy`, `WorldLodBias`. UI = triangles on the flat 1/w = 0.01017 HUD plane (see RE_NOTES).
 - [x] UI pass rendered separately without AA
   - UI layer at output resolution (premultiplied alpha), composited over the resolved scene; UI also writes depth into the scene so post-HUD world draws stay occluded like the original.
 - [x] All options in `u9remaster.ini`
@@ -85,7 +85,7 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
 - [ ] Study: screen-space reflections on water — identify water surfaces in the draw stream (texture/state signature), check what the depth buffer and reconstructed normals give us, and evaluate SSR quality/cost against the original look
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
-- [x] Floor texture flickers just under the tavern main door: texture aliasing of a dark striped riser texture under `WorldFilter=nearest` (point filtering, no mip blend), not z-fighting; `WorldFilter=game` fixes it (user-verified 2026-11-11). FrameProbe capture tool (`[Debug] FrameProbe`, tools/probe.py) added; a ROV tolerance depth test was tried and removed (RE_NOTES M8).
+- [x] Floor texture flickers just under the tavern main door: texture aliasing of a dark striped riser texture under `WorldFilter=nearest` (point filtering, no mip blend), not z-fighting; `WorldFilter=game` fixes it, and the new `WorldFilter=sharp` keeps crisp texels without the crawl (user-verified 2026-11-11). FrameProbe capture tool (`[Debug] FrameProbe`, tools/probe.py) added; a ROV tolerance depth test was tried and removed (RE_NOTES M8).
 - [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES; unguarded: 0x4b5f99, actor object whose cell is not loaded, seen twice with `CellStreamUs` completing several cells per frame, which stays off until this is fixed): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
 - [x] Camera shakes vertically: the game's own random camera shake, requested by far creatures (awake because of DrawDistance) with a negative magnitude (10 − dist/300, unclamped) that `rand % n` turns into a strong shake; `[World] FarShakeFix` ignores non-positive magnitudes (camera_shake.cpp, user-verified 2026-11-10).
 

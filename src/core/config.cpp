@@ -42,6 +42,7 @@ Config load() {
   auto filter = [&](const wchar_t* key) {
     GetPrivateProfileStringW(L"Graphics", key, L"game", buf, MAX_PATH, path);
     if (_wcsicmp(buf, L"nearest") == 0) return Config::Filter::Nearest;
+    if (_wcsicmp(buf, L"sharp") == 0) return Config::Filter::Sharp;
     if (_wcsicmp(buf, L"bilinear") == 0) return Config::Filter::Bilinear;
     if (_wcsicmp(buf, L"anisotropic") == 0) return Config::Filter::Anisotropic;
     return Config::Filter::Game;

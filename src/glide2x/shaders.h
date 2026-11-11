@@ -67,7 +67,26 @@ PSIn vs_main(VSIn v) {
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128;
+                  VOODOO_W = 128, SHARP = 256;
+
+// [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
+// blended over one screen pixel (fwidth), so magnified texels do not jump between pixels as the camera
+// moves (point sampling crawls even up close, M8 tavern stairs). Sampled with a bilinear/mip sampler;
+// where a texel is smaller than a pixel this is plain bilinear.
+float2 sharp_uv(Texture2D t, float2 uv) {
+  float w, h;
+  t.GetDimensions(w, h);
+  float2 size = float2(w, h);
+  float2 texel = uv * size;
+  float2 seam = floor(texel + 0.5);
+  // One span for both axes, from the most minified one: at grazing angles (one axis squeezed) the
+  // texture is plain bilinear in both, since a hard-edged magnified axis still crawls there (tavern
+  // door plank, M8). span = 1 (texel = pixel or smaller) leaves texel unchanged.
+  float2 fw = fwidth(texel);
+  float span = clamp(max(fw.x, fw.y), 1e-5, 1.0);
+  texel = seam + clamp((texel - seam) / span, -0.5, 0.5);
+  return texel / size;
+}
 
 // Voodoo W-buffer depth (MAME voodoo: 1/w iterated in .32 fixed point, stored as a 16-bit float,
 // 4-bit leading-zero count + 12-bit mantissa of w). Near-coplanar surfaces (door frames on walls)
@@ -190,8 +209,15 @@ PSOut ps_main(PSIn i) {
     float t = (BAYER4[p.y * 4 + p.x] + 0.5) / 16.0;
     if (i.fade < 1.0 ? t >= i.fade : t < i.fade - 1.0) discard;
   }
-  float4 t1 = tex1.Sample(smp1, i.st.zw * tex_scale.zw);
-  float4 t0 = tex0.Sample(smp0, i.st.xy * tex_scale.xy);
+  float2 uv0 = i.st.xy * tex_scale.xy, uv1 = i.st.zw * tex_scale.zw;
+  float4 t0, t1;
+  if (flags.x & SHARP) {
+    t1 = tex1.SampleGrad(smp1, sharp_uv(tex1, uv1), ddx(uv1), ddy(uv1));
+    t0 = tex0.SampleGrad(smp0, sharp_uv(tex0, uv0), ddx(uv0), ddy(uv0));
+  } else {
+    t1 = tex1.Sample(smp1, uv1);
+    t0 = tex0.Sample(smp0, uv0);
+  }
   float4 tmu1 = tmu(tc1, flags.x & INV_T1_RGB, flags.x & INV_T1_A, t1, 0);
   float4 tex = tmu(tc0, flags.x & INV_T0_RGB, flags.x & INV_T0_A, t0, tmu1);
 
