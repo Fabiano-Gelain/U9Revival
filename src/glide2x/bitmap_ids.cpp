@@ -80,6 +80,28 @@ const Site kSites[] = {
     {0x00496262, "6874bf0600", 1, 0x6bf74, 0x95f74},  // push 0x6bf74
 };
 
+// Terrain cell textures (0x574a81 → 0x543b70 incs, destructor 0x543aa0 decs and frees the bitmap at
+// 0) keep a static per-id byte reference count [0xae5508 + id], i.e. 1024 bytes at 0xae7448 for ids
+// 8000..9023 (cleared by 0x543b50, called from 0x49d9b8). The text dictionary's CRC32 table 0xae7848
+// and its pointers 0xae7c48..0xae7c54 follow it, so ids past 9023 broke every dialog lookup (voices
+// lost). The array moves into g_refs; `adjust` is the id bias each displacement has.
+uint8_t g_refs[8000 + 4096];
+struct RefSite {
+  uint32_t addr;
+  const char* bytes;
+  int offset;
+  uint32_t adjust;  // Value written = &g_refs + adjust.
+};
+const RefSite kRefSites[] = {
+    {0x00543ac8, "8a880855ae00", 2, 0},     // mov cl, byte ptr [eax + 0xae5508]
+    {0x00543ad0, "88880855ae00", 2, 0},     // mov byte ptr [eax + 0xae5508], cl
+    {0x00543b8b, "8a880855ae00", 2, 0},     // mov cl, byte ptr [eax + 0xae5508]
+    {0x00543b98, "88884874ae00", 2, 8000},  // mov byte ptr [eax + 0xae7448], cl (eax = id - 8000)
+    {0x00543b58, "bf4874ae00", 1, 8000},    // mov edi, 0xae7448
+};
+const uint8_t kRefClearOld[] = {0xb9, 0x00, 0x01, 0x00, 0x00};  // 0x543b51 mov ecx, 0x100 (dwords)
+const uint8_t kRefClearNew[] = {0xb9, 0x00, 0x04, 0x00, 0x00};
+
 bool g_active = false;
 
 int parse(const char* hex, uint8_t* out) {
@@ -111,7 +133,23 @@ void install() {
       return;
     }
   }
+  for (const RefSite& s : kRefSites) {
+    const int n = parse(s.bytes, code);
+    if (std::memcmp(reinterpret_cast<const void*>(uintptr_t(s.addr)), code, n) != 0) {
+      U9R_LOG("bitmap ids: unexpected code at %08x, in-memory texture ids stay at 1024", s.addr);
+      return;
+    }
+  }
+  if (std::memcmp(reinterpret_cast<const void*>(uintptr_t(0x543b51)), kRefClearOld, sizeof kRefClearOld) != 0) {
+    U9R_LOG("bitmap ids: unexpected code at 00543b51, in-memory texture ids stay at 1024");
+    return;
+  }
   for (const Site& s : kSites) hook::write(s.addr + s.offset, &s.to, 4);
+  for (const RefSite& s : kRefSites) {
+    const uint32_t v = uint32_t(reinterpret_cast<uintptr_t>(g_refs)) + s.adjust;
+    hook::write(s.addr + s.offset, &v, 4);
+  }
+  hook::write(0x543b51, kRefClearNew, sizeof kRefClearNew);
   g_active = true;
   U9R_LOG("bitmap ids: %d in-memory texture ids (%zu sites patched)", capacity(), sizeof(kSites) / sizeof(kSites[0]));
 }

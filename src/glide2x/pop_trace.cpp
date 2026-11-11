@@ -454,6 +454,156 @@ __declspec(naked) void say_stub() {
   }
 }
 
+// Line build 0x615fc0 fastcall(prefix "<speaker name> : ", text) -> 0xa4-byte line: the speech id
+// (+0xc) and wide translation (+8) come from looking up prefix + text in the dictionary 0xae7848
+// (0x5458a0); a miss leaves id -1, so the line shows its text unvoiced. Speaker names come from
+// 0x61de40: actor +4, or for actors with flag 0x800 the first conversation participant (+0x248)
+// of the same class.
+using LineFn = uint32_t*(__fastcall*)(const char*, const char*);
+LineFn orig_line;
+int g_line_logged = 0;
+
+void copy_printable(char* out, int cap, const char* s) {
+  int i = 0;
+  for (; s && i < cap - 1 && s[i]; ++i) out[i] = s[i] >= 32 && s[i] < 127 ? s[i] : '.';
+  out[i] = 0;
+}
+
+// Translation dictionary: hash table [0xae7c50] with [0xae7c54] buckets of 0xc bytes (+4 chain head);
+// node +4 next, +8 bucket, +0xc ~CRC32 of the key, +0x10 line index. Lookup 0x5458a0 fastcall(key,
+// out) -> al. Loaded by 0x545580 (text.flx/misctext.flx; table from 0x4af030), freed by 0x545810.
+// The table is snapshotted on the first hit and checked every frame for changes.
+using DictLookupFn = bool(__fastcall*)(const char*, int*);
+const auto dict_lookup = reinterpret_cast<DictLookupFn>(0x5458a0);
+std::string g_dict_good_key;
+const uint8_t* g_dict_table = nullptr;
+uint32_t g_dict_count = 0;
+std::vector<uint32_t> g_dict_buckets;  // Snapshot of bucket words (3 per bucket).
+struct DictNode { const uint32_t* p; uint32_t w[5]; };
+std::vector<DictNode> g_dict_nodes;
+int g_dict_change_lines = 0;
+bool g_dict_reported_buckets = false, g_dict_reported_nodes = false;
+
+void dict_snapshot() {
+  g_dict_table = *reinterpret_cast<uint8_t* const*>(uintptr_t(0xae7c50));
+  g_dict_count = *reinterpret_cast<const uint32_t*>(uintptr_t(0xae7c54));
+  g_dict_buckets.assign(reinterpret_cast<const uint32_t*>(g_dict_table),
+                        reinterpret_cast<const uint32_t*>(g_dict_table) + g_dict_count * 3);
+  g_dict_nodes.clear();
+  for (uint32_t b = 0; b < g_dict_count; ++b)
+    for (auto* n = reinterpret_cast<const uint32_t*>(uintptr_t(g_dict_buckets[b * 3 + 1])); n && g_dict_nodes.size() < 200000;
+         n = reinterpret_cast<const uint32_t*>(uintptr_t(n[1])))
+      g_dict_nodes.push_back({n, {n[0], n[1], n[2], n[3], n[4]}});
+  U9R_LOG("pop trace: dict snapshot frame %u: table %p, %u buckets, %zu nodes", glide::renderer().frame_index(),
+          g_dict_table, g_dict_count, g_dict_nodes.size());
+}
+
+void watch_dict() {
+  if (!g_dict_table || g_dict_change_lines >= 60) return;
+  const auto* t = *reinterpret_cast<uint8_t* const*>(uintptr_t(0xae7c50));
+  const uint32_t c = *reinterpret_cast<const uint32_t*>(uintptr_t(0xae7c54));
+  const uint32_t frame = glide::renderer().frame_index();
+  __try {
+    if (t != g_dict_table || c != g_dict_count) {
+      ++g_dict_change_lines;
+      U9R_LOG("pop trace: dict frame %u: table %p -> %p, buckets %u -> %u", frame, g_dict_table, t, g_dict_count, c);
+      g_dict_table = nullptr;
+      return;
+    }
+    const auto* w = reinterpret_cast<const uint32_t*>(t);
+    if (!g_dict_reported_buckets && std::memcmp(w, g_dict_buckets.data(), g_dict_buckets.size() * 4) != 0) {
+      g_dict_reported_buckets = true;
+      int shown = 0, changed = 0;
+      for (size_t i = 0; i < g_dict_buckets.size(); ++i) {
+        if (w[i] == g_dict_buckets[i]) continue;
+        ++changed;
+        if (shown++ < 12) U9R_LOG("pop trace: dict frame %u: bucket word %zu (%p) %08x -> %08x", frame, i, w + i, g_dict_buckets[i], w[i]);
+      }
+      g_dict_change_lines += shown;
+      U9R_LOG("pop trace: dict frame %u: %d bucket words changed", frame, changed);
+    }
+    // Nodes: every 8th frame (pointer chase over the whole table).
+    if (!g_dict_reported_nodes && (frame & 7) == 0) {
+      int shown = 0, changed = 0;
+      for (const auto& n : g_dict_nodes) {
+        if (std::memcmp(n.p, n.w, sizeof n.w) == 0) continue;
+        ++changed;
+        if (shown++ < 12)
+          U9R_LOG("pop trace: dict frame %u: node %p %08x %08x %08x %08x %08x -> %08x %08x %08x %08x %08x", frame, n.p, n.w[0],
+                  n.w[1], n.w[2], n.w[3], n.w[4], n.p[0], n.p[1], n.p[2], n.p[3], n.p[4]);
+      }
+      if (changed) {
+        g_dict_reported_nodes = true;
+        g_dict_change_lines += shown;
+        U9R_LOG("pop trace: dict frame %u: %d of %zu nodes changed", frame, changed, g_dict_nodes.size());
+        // Context for the writer: the 64 bytes before the first changed node and the node itself.
+        for (const auto& n : g_dict_nodes)
+          if (std::memcmp(n.p, n.w, sizeof n.w) != 0) {
+            const auto* b = reinterpret_cast<const uint32_t*>(n.p) - 16;
+            for (int r = 0; r < 24; r += 8)
+              U9R_LOG("pop trace: dict around %p: %08x %08x %08x %08x %08x %08x %08x %08x", b + r, b[r], b[r + 1], b[r + 2],
+                      b[r + 3], b[r + 4], b[r + 5], b[r + 6], b[r + 7]);
+            break;
+          }
+      }
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    ++g_dict_change_lines;
+    U9R_LOG("pop trace: dict frame %u: table unreadable", frame);
+    g_dict_table = nullptr;
+  }
+}
+
+using DictLoadFn = void(__fastcall*)(char);
+DictLoadFn orig_dict_load;
+void __fastcall hk_dict_load(char flag) {
+  U9R_LOG("pop trace: dict load 0x545580(%d) frame %u from %08x", int(flag), glide::renderer().frame_index(),
+          uint32_t(uintptr_t(_ReturnAddress())));
+  orig_dict_load(flag);
+  g_dict_table = nullptr;
+}
+using DictFreeFn = void(__cdecl*)();
+DictFreeFn orig_dict_free;
+void __cdecl hk_dict_free() {
+  U9R_LOG("pop trace: dict free 0x545810 frame %u from %08x", glide::renderer().frame_index(),
+          uint32_t(uintptr_t(_ReturnAddress())));
+  orig_dict_free();
+  g_dict_table = nullptr;
+}
+
+// r, prefix and text are the engine's own valid objects here; the table walk has its own __try.
+void check_line(const uint32_t* r, const char* prefix, const char* text) {
+  if (r && int(r[3]) != -1 && g_dict_good_key.empty()) {
+    g_dict_good_key = std::string(prefix) + text;
+    dict_snapshot();
+  } else if (r && int(r[3]) == -1 && !g_dict_good_key.empty() && g_line_logged < 200) {
+    int idx = -1;
+    const bool hit = dict_lookup(g_dict_good_key.c_str(), &idx);
+    U9R_LOG("pop trace: line miss; table %p buckets %u; earlier key \"%.40s\" -> %d (%d)",
+            *reinterpret_cast<void* const*>(uintptr_t(0xae7c50)), *reinterpret_cast<const uint32_t*>(uintptr_t(0xae7c54)),
+            g_dict_good_key.c_str(), int(hit), idx);
+  }
+}
+
+uint32_t* __fastcall hk_line(const char* prefix, const char* text) {
+  uint32_t* r = orig_line(prefix, text);
+  check_line(r, prefix, text);
+  if (g_line_logged < 200) {
+    ++g_line_logged;
+    char p[48], t[72];
+    __try {
+      copy_printable(p, sizeof p, prefix);
+      copy_printable(t, sizeof t, text);
+      U9R_LOG("pop trace: line build %p frame %u from %08x: id %d translated %u prefix \"%s\" text \"%s\"", r,
+              glide::renderer().frame_index(), uint32_t(uintptr_t(_ReturnAddress())), r ? int(r[3]) : -2,
+              r && r[2] ? 1u : 0u, p, t);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      U9R_LOG("pop trace: line build unreadable");
+    }
+  }
+  return r;
+}
+
 // Voice check 0x530b00 thiscall([0xad130c] speech archive holder, speech id) -> al: the say opcode
 // (0x6178f9..0x61791b) voices a line only when the archive's lookup (holder -> object, vtable +8:
 // out {data, size}) gives a size other than 0/-1. Logged with the raw lookup result.
@@ -698,6 +848,7 @@ void after_objects(void* camera) {
   }
   g_cells_shown.clear();
   watch_speech();
+  watch_dict();
   const DWORD tick = GetTickCount();
   if (g_buf.size() > (1u << 20) || tick - g_last_flush > 2000) {
     g_last_flush = tick;
@@ -736,6 +887,12 @@ void install() {
   hook::install(0x538b10, k_speech, &hk_speech, &orig_speech, "speech start (0x538b10, pop trace)");
   static const uint8_t k_voice[] = {0x83, 0xec, 0x10, 0x8b, 0x54, 0x24, 0x14, 0x8b};
   hook::install(0x530b00, k_voice, &hk_voice_check, &orig_voice_check, "voice check (0x530b00, pop trace)");
+  static const uint8_t k_line[] = {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff};
+  hook::install(0x615fc0, k_line, &hk_line, &orig_line, "line build (0x615fc0, pop trace)");
+  static const uint8_t k_dict_load[] = {0x6a, 0xff, 0x68, 0x50, 0x04, 0x73, 0x00};
+  hook::install(0x545580, k_dict_load, &hk_dict_load, &orig_dict_load, "dictionary load (0x545580, pop trace)");
+  static const uint8_t k_dict_free[] = {0x56, 0x8b, 0x35, 0x48, 0x7c, 0xae, 0x00};
+  hook::install(0x545810, k_dict_free, &hk_dict_free, &orig_dict_free, "dictionary free (0x545810, pop trace)");
   {
     static const uint8_t k_say[] = {0x89, 0x44, 0x24, 0x18, 0x33, 0xc0};
     uint8_t jmp[6] = {0xe9, 0, 0, 0, 0, 0x90};
