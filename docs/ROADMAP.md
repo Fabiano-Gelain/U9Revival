@@ -77,9 +77,9 @@ Objects appear/disappear/switch models abruptly. Mechanisms already identified (
 (d) streaming throttles `MaxMeshesPerFrame=2` / `MaxInstancesPerFrame=5` delay newly needed meshes;
 (e) portal range (700) hides interiors/spaces.
 Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W quantization), LODs from the orbiting camera (`LODsFromAvatar`).
-- [ ] Measure: log per-object visibility/LOD transitions from 0x55fb40 (object, distance, cause a-e, frame) on a fixed route, and capture video; frame-by-frame analysis to attribute every visible pop to a cause
-- [ ] Fix per cause, in order of how many pops it explains: fade instead of pop (reuse the rasterizer distance fade 0x5a0a2b for cull/Middle transitions; dithered or alpha crossfade between LODs), tuned thresholds/streaming limits within the M6 budget
-- [ ] Expose the knobs in `u9remaster.ini` with defaults chosen from the measurements; verify the route again (no visible pops, frame budget held)
+- [x] Measure: log per-object visibility/LOD transitions from 0x55fb40 (object, distance, cause a-e, frame) on a fixed route, and capture video; frame-by-frame analysis to attribute every visible pop to a cause — TracePops (2026-11-09/10): ~81% of mid-screen arrivals are objects of the cell completed that frame or a neighbour (one cell per frame, queue never drains); size/far/portal rare; LOD switches ~20/min on screen; video capture froze the game, screenshots used instead
+- [x] Fix per cause, in order of how many pops it explains: fade instead of pop (reuse the rasterizer distance fade 0x5a0a2b for cull/Middle transitions; dithered or alpha crossfade between LODs), tuned thresholds/streaming limits within the M6 budget — `FadeInMs`: dithered fade-in for objects that start being drawn where the camera already looked (covers cell streaming and size/far/portal), complementary-dither crossfade on visible LOD switches; CellRadius (hybrid, 4096 ids) and CellStreamUs measured and kept off (cost, M8 crash)
+- [x] Expose the knobs in `u9remaster.ini` with defaults chosen from the measurements; verify the route again (no visible pops, frame budget held) — FadeInMs=300 default; user town walk 2026-11-10: no visible pops, interval p99 16.88 ms
 
 ## M8 — Visual polish and bugs
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
@@ -87,7 +87,7 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Optional texture replacement by hash (dump + load)
 - [ ] Floor texture flickers just under the tavern main door (pre-existing: also with MeshFastPath off); screenshot + F10 dump taken 2026-11-08
-- [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
+- [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES; unguarded: 0x4b5f99, actor object whose cell is not loaded, seen twice with `CellStreamUs` completing several cells per frame, which stays off until this is fixed): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
 - [ ] Camera shakes vertically (user, 2026-11-09: random but mostly on height changes, bobs up and down for a while then stops, several times per 6-min town session, since the first report; makes the game feel unplayable: do this first in M8). TraceFrames shows constant game_dt while it happens (not a frame stall). Compare with stock nGlide first (original bug or ours?), then log camera/Avatar height per frame to find the source.
 
 ## M9 — XInput controller

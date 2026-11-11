@@ -96,6 +96,11 @@ struct Config {
   // them (cell_stream.cpp). The radius used shrinks to keep the game's 1024 in-memory texture ids
   // (one per terrain cell) from running out. 0 = stock.
   int cell_radius = 0;
+  // [World] FadeInMs: objects that start being drawn while wholly inside the screen (newly streamed
+  // cells, size/far/portal transitions) fade in with a dither over this many ms instead of popping;
+  // objects entering from the screen edges and camera cuts are not faded; visible LOD switches crossfade
+  // over the same time (object_fade.cpp). 0 = off (stock pops).
+  int fade_in_ms = 300;
   // [Performance] ResourceSpinUs: microseconds a synchronous resource request and the resource
   // worker poll their events before blocking (resource_spin.cpp). 0 = stock (two thread wake-ups
   // per request, ~3500 requests on a dialog camera switch).

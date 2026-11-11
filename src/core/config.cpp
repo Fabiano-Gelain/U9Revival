@@ -66,6 +66,7 @@ Config load() {
   c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
   c.sound_pump_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"SoundPumpMs", c.sound_pump_ms, path)));
   c.cell_radius = std::clamp<int>(GetPrivateProfileIntW(L"World", L"CellRadius", c.cell_radius, path), 0, 64);
+  c.fade_in_ms = std::clamp<int>(GetPrivateProfileIntW(L"World", L"FadeInMs", c.fade_in_ms, path), 0, 5000);
   c.cell_stream_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellStreamUs", c.cell_stream_us, path)));
   c.activation_budget_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ActivationBudgetMs", c.activation_budget_ms, path)));
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));

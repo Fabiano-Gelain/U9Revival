@@ -15,6 +15,7 @@
 #include "glide2x/bitmap_ids.h"
 #include "glide2x/cell_cache.h"
 #include "glide2x/cell_stream.h"
+#include "glide2x/object_fade.h"
 #include "glide2x/sound_pump.h"
 #include "glide2x/mesh_path.h"
 #include "glide2x/pop_trace.h"
@@ -42,6 +43,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::cell_cache::install();
       if (u9r::config().cell_radius > 0) u9r::bitmap_ids::install();
       u9r::cell_stream::install();
+      u9r::object_fade::install();
       u9r::resource_spin::install();
       u9r::activation_budget::install();
       if (u9r::config().benchmark == 2) u9r::input_inject::install();

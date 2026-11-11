@@ -150,6 +150,7 @@ bool Renderer::init_device() {
       {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, color), D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, st), D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, offsetof(Vertex, oow), D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, offsetof(Vertex, fade), D3D11_INPUT_PER_VERTEX_DATA, 0},
   };
   device_->CreateInputLayout(layout, UINT(std::size(layout)), vs->GetBufferPointer(), vs->GetBufferSize(), &layout_);
 
@@ -805,6 +806,7 @@ void Renderer::push(const GrVertex& v) {
   o.st[2] = v.tmuvtx[1].sow * w;
   o.st[3] = v.tmuvtx[1].tow * w;
   o.oow = oow;
+  o.fade = object_fade_;
   verts_.push_back(o);
 }
 
@@ -914,6 +916,7 @@ bool Renderer::push_fast_tri(const FastVertex& a, const FastVertex& b, const Fas
     o.st[0] = o.st[2] = v->sow * w;
     o.st[1] = o.st[3] = v->tow * w;
     o.oow = v->oow;
+    o.fade = object_fade_;
     verts_.push_back(o);
   }
   return true;

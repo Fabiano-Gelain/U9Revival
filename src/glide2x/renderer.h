@@ -75,6 +75,8 @@ class Renderer {
   };
   // True while clip z is free for the far plane: W-buffer depth written from oow (VoodooDepth).
   bool fast_path_ok() const;
+  // Coverage for the triangles of the object being drawn (1 = opaque as the game draws it).
+  void set_object_fade(float f) { object_fade_ = f; }
   // False (nothing queued) when push_tri would classify the triangle as UI plane.
   bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
   // Copies every grDrawTriangle vertex triple into out (nullptr stops); drawing continues.
@@ -99,6 +101,7 @@ class Renderer {
     float color[4];
     float st[4];
     float oow;
+    float fade = 1.0f;  // Object fade-in (object_fade.cpp): dithered coverage below 1.
   };
   struct DrawConstants {
     uint32_t cc[4], ac[4], tc0[4], tc1[4], flags[4];
@@ -241,6 +244,7 @@ class Renderer {
   int64_t next_frame_qpc_ = 0;
   int vertex_stride_ = 0;  // 0 = not detected yet
   uint32_t frame_index_ = 0;
+  float object_fade_ = 1.0f;
   std::vector<GrVertex>* capture_ = nullptr;
 
   // [Debug] FrameDumpKey: every batch of one frame, with screen bounds and 1/w range, to the log.

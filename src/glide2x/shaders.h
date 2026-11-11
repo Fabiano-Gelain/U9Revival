@@ -37,6 +37,7 @@ struct VSIn {
   float4 color : COLOR;
   float4 st : TEXCOORD0;
   float oow : TEXCOORD1;
+  float fade : TEXCOORD2;
 };
 
 // PER_SAMPLE: the variant for alpha-tested/chroma-keyed draws under MSAA. Interpolating at each
@@ -52,6 +53,7 @@ struct PSIn {
   INTERP noperspective float4 color : COLOR;
   INTERP float4 st : TEXCOORD0;
   INTERP noperspective float oow : TEXCOORD1;
+  nointerpolation float fade : TEXCOORD2;
 };
 
 PSIn vs_main(VSIn v) {
@@ -60,6 +62,7 @@ PSIn vs_main(VSIn v) {
   o.color = v.color;
   o.st = v.st;
   o.oow = v.oow;
+  o.fade = v.fade;
   return o;
 }
 
@@ -175,7 +178,18 @@ float4 ps_backdrop(PSIn i) : SV_Target {
   return float4(backdrop_tex.Sample(point_smp, i.pos.xy * backdrop_params.xy).rgb, 1);
 }
 
+// Object fade-in: ordered 4x4 dither of coverage, so opaque objects keep depth writes and need no
+// sorting; at SSAA/MSAA resolve it averages into a smooth fade.
+static const float BAYER4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+
 PSOut ps_main(PSIn i) {
+  // fade < 1: drawn where the threshold is below it; 1 < fade <= 2: the complement of fade - 1 (the
+  // outgoing LOD of a crossfade).
+  if (i.fade != 1.0) {
+    uint2 p = (uint2)i.pos.xy & 3;
+    float t = (BAYER4[p.y * 4 + p.x] + 0.5) / 16.0;
+    if (i.fade < 1.0 ? t >= i.fade : t < i.fade - 1.0) discard;
+  }
   float4 t1 = tex1.Sample(smp1, i.st.zw * tex_scale.zw);
   float4 t0 = tex0.Sample(smp0, i.st.xy * tex_scale.xy);
   float4 tmu1 = tmu(tc1, flags.x & INV_T1_RGB, flags.x & INV_T1_A, t1, 0);
