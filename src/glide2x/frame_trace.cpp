@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <intrin.h>
 #include <psapi.h>
+#include <shlwapi.h>
 
 #include <atomic>
 #include <cstdio>
@@ -685,7 +686,29 @@ void log_file_reads() {
   U9R_LOG("frame trace: texture downloads by size class:%s", out.c_str());
 }
 
+// M7 voice investigation: who reads Speech.flx (u9.exe return addresses), first 20 reads.
+std::atomic<HANDLE> g_speech_file{nullptr};
+std::atomic<int> g_speech_reads{0};
+
+void log_speech_read(DWORD n) {
+  if (g_speech_reads++ >= 20) return;
+  void* frames[32];
+  const USHORT k = RtlCaptureStackBackTrace(1, 32, frames, nullptr);
+  std::string st;
+  char part[16];
+  for (USHORT i = 0, shown = 0; i < k && shown < 12; ++i) {
+    const auto a = reinterpret_cast<uintptr_t>(frames[i]);
+    if (a < 0x401000 || a >= 0x740000) continue;
+    std::snprintf(part, sizeof(part), " %08x", unsigned(a));
+    st += part;
+    ++shown;
+  }
+  U9R_LOG("frame trace: Speech.flx read %lu bytes (frame %u, %s thread %lu), stack%s", static_cast<unsigned long>(n),
+          g_frames, on_main() ? "main" : "other", GetCurrentThreadId(), st.c_str());
+}
+
 BOOL WINAPI hk_read(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+  if (h == g_speech_file.load()) log_speech_read(n);
   int64_t t0 = now();
   BOOL r = next_read(h, buf, n, got, ov);
   const int64_t took = now() - t0;
@@ -706,6 +729,10 @@ HANDLE WINAPI hk_create(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRI
                         HANDLE tmpl) {
   int64_t t0 = now();
   HANDLE r = next_create(name, access, share, sa, disp, flags, tmpl);
+  if (name && r != INVALID_HANDLE_VALUE && StrStrIA(name, "speech.flx")) {
+    g_speech_file = r;
+    U9R_LOG("frame trace: Speech.flx opened (handle %p, frame %u)", r, g_frames);
+  }
   g_open_qpc += now() - t0;
   ++g_open_n;
   return r;

@@ -93,6 +93,14 @@ void on_frame(int meshes_drawn) {
         g_cuts_done = 0;
         enter(config().benchmark == 2 ? kWalk : kCuts);
         g_route_start = now_ms();
+        // M7 voice check: the Avatar's dialog line 500 through the game's speech start 0x538b10
+        // thiscall(sound [0xad1324], object 1 = Avatar, speech id, flags, volume) ret 0x10, as the say
+        // opcode does (user sessions); pop_trace logs its buffer's state, volume and pan.
+        if (void* snd = *reinterpret_cast<void**>(0xad1324)) {
+          const int r = reinterpret_cast<int(__fastcall*)(void*, void*, int, int, int, int)>(0x538b10)(snd, nullptr, 1,
+                                                                                                    500, 0, 100);
+          U9R_LOG("bench: speech line 500 started -> %d", r);
+        }
       }
       break;
     case kWalk:

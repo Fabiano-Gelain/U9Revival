@@ -414,6 +414,132 @@ int __fastcall hk_speech(void* snd, void* edx, int obj, int id, int flags, int v
   return r;
 }
 
+// Say opcode line read (0x6176d7..0x6176df): line = [[process +0xdc] +0xc], speech id = line +0xc
+// (-1 = unvoiced). Patched at 0x6176df (mov [esp+0x18], eax / xor eax, eax) to log each line.
+int g_say_lines = 0;
+const uint32_t g_say_back = 0x6176e5;
+
+void __stdcall log_say(const uint8_t* process) {
+  if (g_say_lines >= 120) return;
+  __try {
+    const uint8_t* ctx = at<uint8_t*>(process, 0xdc);
+    const uint32_t* line = at<uint32_t*>(ctx, 0xc);
+    // The handler runs every frame while a line is up: log each line once.
+    static const uint32_t* last = nullptr;
+    if (line == last) return;
+    last = line;
+    char text[72] = {};
+    if (const char* t = reinterpret_cast<const char*>(uintptr_t(line[0])))
+      for (int i = 0; i < 70 && t[i]; ++i) text[i] = t[i] >= 32 && t[i] < 127 ? t[i] : '.';
+    ++g_say_lines;
+    U9R_LOG("pop trace: say line %p frame %u: id %d speaker %u fields %08x %08x %08x %08x %08x %08x text \"%s\"", line,
+            glide::renderer().frame_index(), int(line[3]), line[4], line[0], line[1], line[2], line[5], line[6],
+            line[7], text);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    U9R_LOG("pop trace: say line unreadable");
+  }
+}
+
+__declspec(naked) void say_stub() {
+  __asm {
+    pushad
+    pushfd
+    push edi
+    call log_say
+    popfd
+    popad
+    mov dword ptr [esp + 0x18], eax
+    xor eax, eax
+    jmp dword ptr [g_say_back]
+  }
+}
+
+// Voice check 0x530b00 thiscall([0xad130c] speech archive holder, speech id) -> al: the say opcode
+// (0x6178f9..0x61791b) voices a line only when the archive's lookup (holder -> object, vtable +8:
+// out {data, size}) gives a size other than 0/-1. Logged with the raw lookup result.
+using VoiceCheckFn = uint32_t(__fastcall*)(void*, void*, int);
+VoiceCheckFn orig_voice_check;
+int g_voice_check_lines = 0;
+
+uint32_t __fastcall hk_voice_check(void* holder, void* edx, int id) {
+  const uint32_t r = orig_voice_check(holder, edx, id);
+  if (g_voice_check_lines++ < 60) {
+    uint32_t out[4] = {};
+    void* obj = *static_cast<void**>(holder);
+    if (obj) reinterpret_cast<uint32_t*(__fastcall*)(void*, void*, uint32_t*, int)>((*reinterpret_cast<void***>(obj))[2])(obj, nullptr, out, id);
+    U9R_LOG("pop trace: voice check id %d -> %u (entry %08x size %d) frame %u", id, r & 0xff, out[0], int(out[1]),
+            glide::renderer().frame_index());
+  }
+  return r;
+}
+
+// Speech stream service 0x533280 fastcall(sound object): waits (timeout 0) on the buffer's position
+// notification events (+0x38, count +0x3c), refills from the line's data (0x532fe0; write position
+// +0x40), and once the data ends (+0x56 = 1, end +0x48, bytes left +0x4c) stops the buffer. Logged for
+// 2D speech objects (on the speech list, +0x51 == 0) whenever those fields change, with call counts.
+using StreamFn = int(__fastcall*)(void*);
+StreamFn orig_stream;
+std::unordered_map<const void*, std::pair<uint64_t, uint32_t>> g_stream_state;  // fields, calls since last log
+int g_stream_lines = 0;
+
+bool on_speech_list(const void* so) {
+  const uint8_t* snd = *reinterpret_cast<uint8_t* const*>(0xad1324);
+  for (auto* node = snd ? at<uint8_t*>(snd, 0x90) : nullptr; node; node = at<uint8_t*>(node, 4))
+    if (at<void*>(node, 0xc) == so) return true;
+  return false;
+}
+
+int __fastcall hk_stream(void* so) {
+  const int r = orig_stream(so);
+  const auto* o = static_cast<const uint8_t*>(so);
+  if (g_stream_lines >= 400 || o[0x51] || !on_speech_list(so)) return r;
+  const uint64_t key = uint64_t(at<uint32_t>(o, 0x40)) << 32 ^ uint64_t(at<uint32_t>(o, 0x4c)) << 8 ^ o[0x56];
+  auto& st = g_stream_state[so];
+  ++st.second;
+  if (st.first == key && st.second < 600) return r;
+  ++g_stream_lines;
+  U9R_LOG("pop trace: speech stream %p frame %u (%u calls): write %x end %x left %d draining %u events %u -> %d", so,
+          glide::renderer().frame_index(), st.second, at<uint32_t>(o, 0x40), at<uint32_t>(o, 0x48), at<int>(o, 0x4c),
+          o[0x56], at<uint32_t>(o, 0x3c), r);
+  st = {key, 0};
+  return r;
+}
+
+// Per frame: each queued speech node's sound object (node +0xc): bytes +0x51..+0x56 (+0x53 loaded,
+// +0x51 3D) and IDirectSoundBuffer::GetStatus (object +0xc, vtable +0x24) when loaded. Logged on change.
+std::unordered_map<const void*, uint64_t> g_speech_state;
+int g_speech_watch_lines = 0;
+
+void watch_speech() {
+  const uint8_t* snd = *reinterpret_cast<uint8_t* const*>(0xad1324);
+  if (!snd || g_speech_watch_lines >= 300) return;
+  for (auto* node = at<uint8_t*>(snd, 0x90); node; node = at<uint8_t*>(node, 4)) {
+    const uint8_t* so = at<uint8_t*>(node, 0xc);
+    if (!so) continue;
+    uint64_t key = 0;
+    for (int i = 0x51; i <= 0x56; ++i) key = key << 8 | so[i];
+    // IDirectSoundBuffer vtable: 6 GetVolume, 7 GetPan, 9 GetStatus.
+    DWORD status = 0xffffffff;
+    LONG volume = 1, pan = 1;
+    if (so[0x53]) {
+      if (void* buf = at<void*>(so, 0xc)) {
+        void** vt = *reinterpret_cast<void***>(buf);
+        reinterpret_cast<HRESULT(__stdcall*)(void*, DWORD*)>(vt[9])(buf, &status);
+        reinterpret_cast<HRESULT(__stdcall*)(void*, LONG*)>(vt[6])(buf, &volume);
+        reinterpret_cast<HRESULT(__stdcall*)(void*, LONG*)>(vt[7])(buf, &pan);
+      }
+    }
+    key = key << 32 ^ status ^ uint64_t(uint32_t(volume)) << 20 ^ uint64_t(uint32_t(pan)) << 40;
+    auto& last = g_speech_state[node];
+    if (last == key) continue;
+    last = key;
+    ++g_speech_watch_lines;
+    U9R_LOG("pop trace: speech node %p frame %u: bytes51-56 %02x %02x %02x %02x %02x %02x status %lx volume %ld pan %ld",
+            node, glide::renderer().frame_index(), so[0x51], so[0x52], so[0x53], so[0x54], so[0x55], so[0x56],
+            static_cast<unsigned long>(status), volume, pan);
+  }
+}
+
 void log_textures() {
   int live = 0;
   if (const uint8_t* bm = *reinterpret_cast<uint8_t* const*>(0x84f7f4))
@@ -571,6 +697,7 @@ void after_objects(void* camera) {
     }
   }
   g_cells_shown.clear();
+  watch_speech();
   const DWORD tick = GetTickCount();
   if (g_buf.size() > (1u << 20) || tick - g_last_flush > 2000) {
     g_last_flush = tick;
@@ -607,6 +734,17 @@ void install() {
   hook::install(0x41de40, k_alloc, &hk_alloc, &orig_alloc, "in-memory texture id (0x41de40, pop trace)");
   static const uint8_t k_speech[] = {0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x0e, 0x00, 0x73, 0x00};
   hook::install(0x538b10, k_speech, &hk_speech, &orig_speech, "speech start (0x538b10, pop trace)");
+  static const uint8_t k_voice[] = {0x83, 0xec, 0x10, 0x8b, 0x54, 0x24, 0x14, 0x8b};
+  hook::install(0x530b00, k_voice, &hk_voice_check, &orig_voice_check, "voice check (0x530b00, pop trace)");
+  {
+    static const uint8_t k_say[] = {0x89, 0x44, 0x24, 0x18, 0x33, 0xc0};
+    uint8_t jmp[6] = {0xe9, 0, 0, 0, 0, 0x90};
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&say_stub) - (0x6176df + 5));
+    std::memcpy(jmp + 1, &rel, 4);
+    hook::patch(0x6176df, k_say, jmp, "say line read (0x6176df, pop trace)");
+  }
+  static const uint8_t k_stream[] = {0x83, 0xec, 0x08, 0x53, 0x55, 0x56, 0x8b, 0xf1};
+  hook::install(0x533280, k_stream, &hk_stream, &orig_stream, "speech stream service (0x533280, pop trace)");
   if (config().trace_frames) return;  // frame_trace owns the 0x55fb40 hook and calls after_objects().
   static const uint8_t k_objects[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x58, 0x53};
   hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40, pop trace)");

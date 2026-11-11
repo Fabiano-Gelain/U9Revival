@@ -75,5 +75,5 @@ add_library(glide2x SHARED
   src/glide2x/pop_trace.cpp
   src/glide2x/glide2x.def
 )
-target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm)
+target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm shlwapi)
 set_target_properties(glide2x PROPERTIES OUTPUT_NAME glide2x)
