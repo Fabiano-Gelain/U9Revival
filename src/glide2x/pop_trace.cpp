@@ -16,6 +16,7 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/bitmap_ids.h"
 #include "glide2x/renderer.h"
 #include "glide2x/texture_slots.h"
 #include "glide2x/textures.h"
@@ -379,17 +380,46 @@ int g_alloc_max = 0;
 int* __fastcall hk_alloc(void* bitmaps, void* edx, int* out) {
   int* r = orig_alloc(bitmaps, edx, out);
   ++g_alloc;
-  if (out[0] >= 9024 || out[0] < 0) ++g_alloc_bad;
+  if (out[0] >= 8000 + bitmap_ids::capacity() || out[0] < 0) ++g_alloc_bad;
   g_alloc_max = std::max(g_alloc_max, out[0]);
+  return r;
+}
+
+// Speech start 0x538b10 thiscall(sound manager, object, speech id, flags, volume) ret 0x10: 2 = sound
+// off, 1 = refused by 0x530b50 before Speech.flx is read, 0 = queued on the speech list (+0x90).
+// Buffer pool: +0x50 array of {buffer, byte in use at +4}, count +0xb0. Lists: object sounds +0x78,
+// free sounds +0x84, speech +0x90 (node +4 next).
+using SpeechFn = int(__fastcall*)(void*, void*, int, int, int, int);
+SpeechFn orig_speech;
+int g_speech_logged = 0;
+
+int sound_list(const uint8_t* snd, uint32_t head) {
+  int n = 0;
+  for (auto* p = at<uint8_t*>(snd, head); p && n < 100000; p = at<uint8_t*>(p, 4)) ++n;
+  return n;
+}
+
+int __fastcall hk_speech(void* snd, void* edx, int obj, int id, int flags, int volume) {
+  const int r = orig_speech(snd, edx, obj, id, flags, volume);
+  if (g_speech_logged++ < 40) {
+    const auto* s = static_cast<const uint8_t*>(snd);
+    const uint32_t n = at<uint32_t>(s, 0xb0);
+    const uint8_t* pool = at<uint8_t*>(s, 0x50);
+    uint32_t busy = 0;
+    for (uint32_t i = 0; pool && i < n; ++i) busy += pool[i * 8 + 4] != 0;
+    U9R_LOG("pop trace: speech start obj %d id %d flags %x vol %d -> %d; buffers %u/%u busy; object sounds %d, free "
+            "sounds %d, speech %d",
+            obj, id, flags, volume, r, busy, n, sound_list(s, 0x78), sound_list(s, 0x84), sound_list(s, 0x90));
+  }
   return r;
 }
 
 void log_textures() {
   int live = 0;
   if (const uint8_t* bm = *reinterpret_cast<uint8_t* const*>(0x84f7f4))
-    for (int i = 0; i < 0x400; ++i) live += at<int>(bm, 0x6af70 + i * 4) != 0;
-  U9R_LOG("pop trace: in-memory texture ids: %llu allocated, %llu out of range, max id %d, %d of 1024 in use at exit",
-          g_alloc, g_alloc_bad, g_alloc_max, live);
+    for (int i = 0; i < bitmap_ids::capacity(); ++i) live += at<int>(bm, bitmap_ids::pointer_table() + i * 4) != 0;
+  U9R_LOG("pop trace: in-memory texture ids: %llu allocated, %llu out of range, max id %d, %d of %d in use at exit",
+          g_alloc, g_alloc_bad, g_alloc_max, live, bitmap_ids::capacity());
   U9R_LOG("pop trace: bitmap 0 (default) binds %llu on %llu frames", g_bind0, g_bind0_frames);
   U9R_LOG("pop trace: texture binds %llu, bitmap-0 fallbacks %llu (%zu ids); downloads %llu, magenta %llu (%zu ids)",
           g_binds, g_bind_fallbacks, g_fallback_ids.size(), g_downloads, g_magenta, g_magenta_ids.size());
@@ -575,6 +605,8 @@ void install() {
   hook::install(0x5abeb0, k_bind, &hk_bind, &orig_bind, "texture bind (0x5abeb0, pop trace)");
   static const uint8_t k_alloc[] = {0x83, 0xec, 0x08, 0x33, 0xd2, 0x89, 0x91, 0x70};
   hook::install(0x41de40, k_alloc, &hk_alloc, &orig_alloc, "in-memory texture id (0x41de40, pop trace)");
+  static const uint8_t k_speech[] = {0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x0e, 0x00, 0x73, 0x00};
+  hook::install(0x538b10, k_speech, &hk_speech, &orig_speech, "speech start (0x538b10, pop trace)");
   if (config().trace_frames) return;  // frame_trace owns the 0x55fb40 hook and calls after_objects().
   static const uint8_t k_objects[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x58, 0x53};
   hook::install(0x55fb40, k_objects, &hk_objects, &orig_objects, "Camera::DrawObjects (0x55fb40, pop trace)");

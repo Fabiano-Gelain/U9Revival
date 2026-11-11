@@ -10,6 +10,7 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/bitmap_ids.h"
 
 namespace u9r::cell_stream {
 namespace {
@@ -127,9 +128,10 @@ void __fastcall hk_update(void* map, void* edx, void* viewpoint, int a, int* b, 
 //   takes the near path (0x5722fc, near flag [ebp-0x2c] already 1).
 // Every cell in the set gets a terrain texture with an in-memory texture id (0x52bfb0 → 0x52b770 →
 // 0x573800 → 0x41de40), and there are only 1024 (8000..9023); past that the game draws its magenta
-// "default" bitmap. The radius used therefore follows the ids in use (table [0x84f7f4] +0x6af70):
-// it shrinks above kIdsHigh and grows back below kIdsLow, up to CellRadius.
-constexpr int kIdsHigh = 880, kIdsLow = 780;
+// "default" bitmap. bitmap_ids.cpp raises that to 4096; the radius used still follows the ids in use
+// (table [0x84f7f4] + bitmap_ids::pointer_table()): it shrinks within kIdsMargin of the capacity and
+// grows back below kIdsMargin + 100, up to CellRadius.
+constexpr int kIdsMargin = 144;
 int g_radius_max = 0;
 int g_radius = 0;
 int g_radius_sq = -1;  // radius^2, -1 = no circle.
@@ -191,9 +193,9 @@ __declspec(naked) void circle_stub() {
 int ids_in_use() {
   const uint8_t* bitmaps = *reinterpret_cast<uint8_t* const*>(0x84f7f4);
   if (!bitmaps) return 0;
-  const auto* table = reinterpret_cast<const int*>(bitmaps + 0x6af70);
+  const auto* table = reinterpret_cast<const int*>(bitmaps + bitmap_ids::pointer_table());
   int n = 0;
-  for (int i = 0; i < 0x400; ++i) n += table[i] != 0;
+  for (int i = 0, cap = bitmap_ids::capacity(); i < cap; ++i) n += table[i] != 0;
   return n;
 }
 
@@ -203,8 +205,9 @@ BuildFn orig_build;
 void __fastcall hk_build(void* map) {
   g_ids = ids_in_use();
   g_ids_max = std::max(g_ids_max, g_ids);
-  if (g_ids > kIdsHigh && g_radius > 0) --g_radius, ++g_shrinks;
-  else if (g_ids < kIdsLow && g_radius < g_radius_max) ++g_radius;
+  const int high = bitmap_ids::capacity() - kIdsMargin, low = high - 100;
+  if (g_ids > high && g_radius > 0) --g_radius, ++g_shrinks;
+  else if (g_ids < low && g_radius < g_radius_max) ++g_radius;
   g_radius_sq = g_radius > 0 ? g_radius * g_radius : -1;
   orig_build(map);
   const DWORD tick = GetTickCount();
@@ -234,13 +237,13 @@ void install_radius() {
   if (!hook::install(0x571ab0, k_build, &hk_build, &orig_build, "visible cell set build (0x571ab0)")) return;
   if (jump_patch(0x5720db, k_extents, sizeof(k_extents), &extents_stub, "cell set extents (0x5720db)") &&
       jump_patch(0x57221d, k_circle, sizeof(k_circle), &circle_stub, "cell set circle (0x57221d)"))
-    U9R_LOG("cell stream: near cells within %d cells all around, plus the camera footprint (texture ids %d-%d)",
-            g_radius_max, kIdsLow, kIdsHigh);
+    U9R_LOG("cell stream: near cells within %d cells all around, plus the camera footprint (%d texture ids)",
+            g_radius_max, bitmap_ids::capacity());
 }
 
 void log_radius() {
-  U9R_LOG("cell stream: circle radius %d of %d (%d shrinks), texture ids in use %d (max %d of 1024)", g_radius,
-          g_radius_max, g_shrinks, g_ids, g_ids_max);
+  U9R_LOG("cell stream: circle radius %d of %d (%d shrinks), texture ids in use %d (max %d of %d)", g_radius,
+          g_radius_max, g_shrinks, g_ids, g_ids_max, bitmap_ids::capacity());
 }
 
 }  // namespace
