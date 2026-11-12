@@ -253,6 +253,115 @@ PSOut ps_main(PSIn i) {
   return o;
 }
 
+// GPU water (gpu_water.cpp): the vertex math of u9.exe's water pass 0x560680 over terrain cell
+// geometry kept on the GPU, then the same screen mapping as Renderer::push_fast_tri. One instance =
+// one triangle pair (k = triangle index >> 1, which picks the animation frame) of one cell.
+cbuffer Water : register(b3) {
+  float4 w_proj;     // camera +8, +0xc, +0xa4, +0xa8
+  float4 w_planes;   // near, far, oow scale, textured (1/0)
+  float4 w_fade;     // rasterizer distance fade: enabled, start, end, range
+  float4 w_light;    // rgb: 0xae8fe4 / 0xae8fe0 / 0xae8fdc
+  float4 w_ambient;  // rgb: lighting 0x8515f0 (0x4d8140)
+  float4 w_tex;      // xy: wave scroll ([[0x850228]+0xcc] +0xe4/+0xe8), zw: s/t scale
+  float4 w_screen;   // 2/w, 2/h, 1 = lower-left origin
+  uint4 w_info;      // x: first cell, y: k count, z: 1 = full bright (mode 0x2b)
+  uint4 w_ks[16];
+};
+struct WVert {
+  float x, y, zt, h, a;  // cell-relative position, terrain z, water height H and amplitude A
+  int kx, ky;            // trunc(trunc(x) / 128): wave table tile
+  float pad;
+};
+struct WTri {
+  uint idx;  // three 8-bit vertex indices
+  float u0, u1, u2, v0, v1, v2;
+  uint pad;
+};
+struct WCell {
+  float4 m0, m1, m2;  // cell-relative world -> camera (camera +0x44 with the cell origin folded in)
+  float2 cam;         // camera +0xc4 relative to the cell origin
+  uint slot, nt;
+  uint flags;         // 1: draw every triangle (resource flag 0x1000)
+  float fade;         // object fade-in coverage of the cell
+  float2 pad;
+};
+StructuredBuffer<WVert> w_verts : register(t4);
+StructuredBuffer<WTri> w_tris : register(t5);
+StructuredBuffer<WCell> w_cells : register(t6);
+StructuredBuffer<float> w_wave : register(t7);
+static const uint kWaterSlotVerts = 81, kWaterSlotTris = 128;
+
+// 0x560962..0x560ab7: every fistp truncates; (k + scroll) * 8 rounds to float like the fstp there.
+float water_z(WVert p) {
+  int ix = int(trunc((float(p.kx) + w_tex.x) * 8.0)) & 63;
+  int iy = int(trunc((float(p.ky) + w_tex.y) * 8.0)) & 63;
+  return p.h + p.a * w_wave[iy * 64 + ix];
+}
+
+float3 to_camera(WCell c, float3 p) {
+  return float3(dot(c.m0.xyz, p) + c.m0.w, dot(c.m1.xyz, p) + c.m1.w, dot(c.m2.xyz, p) + c.m2.w);
+}
+
+PSIn vs_water(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+  PSIn o = (PSIn)0;
+  uint nk = w_info.y;
+  WCell c = w_cells[w_info.x + iid / nk];
+  uint kk = iid % nk;
+  uint t = 2 * w_ks[kk >> 2][kk & 3] + vid / 3;
+  if (t >= c.nt) return o;
+  WTri tr = w_tris[c.slot * kWaterSlotTris + t];
+  uint j = vid % 3;
+  // A triangle is drawn only when some corner's water is not below the terrain (0x560a9d).
+  bool vis = (c.flags & 1) != 0;
+  float d_min = 1e30, d_max = -1e30;
+  WVert own = (WVert)0;
+  float3 own_cam = 0;
+  [unroll] for (uint i = 0; i < 3; ++i) {
+    WVert p = w_verts[c.slot * kWaterSlotVerts + ((tr.idx >> (8 * i)) & 0xff)];
+    float z = water_z(p);
+    vis = vis || z >= p.zt;
+    float3 q = to_camera(c, float3(p.x, p.y, z));
+    d_min = min(d_min, q.y);
+    d_max = max(d_max, q.y);
+    if (i == j) {
+      own = p;
+      own_cam = q;
+    }
+  }
+  float near_d = w_planes.x, far_d = w_planes.y;
+  // Mesh fast path rules (mesh_path.cpp): whole triangle in front of the near plane, rejected only
+  // when entirely beyond the far plane (the rasterizer state has no depth clipping).
+  if (!vis || d_min < near_d || d_min > far_d) return o;
+
+  float3 col = 255.0;
+  if (w_info.z == 0) {
+    float f = (abs(c.cam.x - own.x) + abs(c.cam.y - own.y)) * 0.00125;
+    col = (w_light.rgb / f + w_ambient.rgb) * 0.5;
+    col = min(col, 255.0);
+    if (col.b > col.g) col.b = col.g;
+    col = trunc(col);
+  }
+  float d = own_cam.y;
+  float a = 255.0;
+  if (w_fade.x != 0 && d > w_fade.y) a = d < w_fade.z ? (w_fade.z - d) / w_fade.w * 255.0 : (j == 2 ? 2.0 : 0.0);
+
+  float sx = trunc((w_proj.x * own_cam.x / d + w_proj.z) * 16.0) * 0.0625;
+  float sy = trunc((w_proj.w - w_proj.y * own_cam.z / d) * 16.0) * 0.0625;
+  float oow = w_planes.z / d;
+  float ndc_z = (d - near_d) / (far_d - near_d) * (far_d / d);
+  float w = 1.0 / oow;
+  float y = sy * w_screen.y;
+  o.pos = float4((sx * w_screen.x - 1.0) * w, (w_screen.z != 0 ? y - 1.0 : 1.0 - y) * w, ndc_z * w, w);
+  o.color = float4(col / 255.0, a / 255.0);
+  float u = j == 0 ? tr.u0 : j == 1 ? tr.u1 : tr.u2;
+  float v = j == 0 ? tr.v0 : j == 1 ? tr.v1 : tr.v2;
+  float2 st = w_planes.w != 0 ? float2(w_tex.z * u * oow, w_tex.w * v * oow) * w : 0;
+  o.st = st.xyxy;
+  o.oow = oow;
+  o.fade = c.fade;
+  return o;
+}
+
 )hlsl";
 
 // Present and LFB-write passes: full-screen triangle sampling one texture.

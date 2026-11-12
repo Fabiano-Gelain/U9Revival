@@ -1,0 +1,10 @@
+#pragma once
+
+// [Performance] GpuWater: replaces u9.exe's per-triangle water pass 0x560680 with vs_water over
+// terrain cell geometry kept on the GPU (docs/RE_NOTES.md, GPU world renderer M9). Also owns the
+// 0x560680 hook for [Debug] TraceWorldGpu.
+namespace u9r::gpu_water {
+
+void install();  // From DllMain, after object_fade (chains the DrawObjects vtable slot).
+
+}  // namespace u9r::gpu_water

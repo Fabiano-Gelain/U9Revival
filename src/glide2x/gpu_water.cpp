@@ -1,0 +1,423 @@
+#include "glide2x/gpu_water.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+#include "core/config.h"
+#include "core/hook.h"
+#include "core/log.h"
+#include "glide2x/renderer.h"
+#include "glide2x/world_probe.h"
+
+// Water pass 0x560680 and its data: docs/RE_NOTES.md (GPU world renderer, M9). A cell goes to the GPU
+// only where the engine would draw every one of its triangles straight through the rasterizer (+0x80,
+// like the mesh fast path): opaque state, all of it in front of the near plane, and far enough that
+// the per-triangle alpha is 255. Everything else calls the original.
+namespace u9r::gpu_water {
+namespace {
+
+using glide::Renderer;
+
+template <class T>
+T at(const void* base, uintptr_t off) {
+  T v;
+  std::memcpy(&v, reinterpret_cast<const uint8_t*>(base) + off, sizeof(T));
+  return v;
+}
+
+int64_t now() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+
+constexpr uint32_t kDrawObjectsSlot = 0x74ef3c;
+constexpr uint32_t kGlideRasterizerVtbl = 0x74fd10;
+constexpr uintptr_t kRFade = 0x29, kRFadeEnd = 0x2c, kRFadeStart = 0x30, kRFadeRange = 0x34, kRMode = 0x40,
+                    kRFar = 0x50, kRNear = 0x58, kROowScale = 0x49cc8, kRTexInfo = 0x49cd4, kRFlags = 0x49cdc,
+                    kRStateApplied = 0x49ce4, kRSkipAll = 0x450564;
+constexpr uint32_t kFlagTextured = 0x20, kFlagTranslucent = 0xe;
+constexpr int kSlots = 2048;
+// Per-triangle alpha 0x80 + 0.1 * distance reaches 255 at 1270 units (0x5608e4); margin for the
+// float math and for triangles whose first vertex is not the cell's nearest point.
+constexpr float kOpaqueDistance = 1300.0f;
+
+uint8_t* camera_controller() { return *reinterpret_cast<uint8_t**>(0x850228); }
+// thiscall(this = [[0x850228]+0xcc], x, y): water height (cell record +0x20) and amplitude (+0x120).
+using HeightFn = float(__fastcall*)(void* self, void*, float x, float y);
+const auto kWaterHeight = reinterpret_cast<HeightFn>(0x4e1120);
+const auto kWaterAmplitude = reinterpret_cast<HeightFn>(0x4e1210);
+using SetGroupFn = void(__fastcall*)(void* r, void*, const void* group);
+using ApplyStateFn = void(__fastcall*)(void* r, void*, int);
+using WaterFn = void(__fastcall*)(void* cam, void*, uint8_t* obj);
+using DrawObjectsFn = uint64_t(__fastcall*)(void*, void*);
+
+template <class F>
+F vfunc(void* obj, uintptr_t slot) {
+  return reinterpret_cast<F>(at<void*>(at<void*>(obj, 0), slot));
+}
+
+struct Slot {
+  const uint8_t* geo = nullptr;
+  const uint8_t* verts = nullptr;
+  const uint8_t* tris = nullptr;
+  uint32_t nv = 0, nt = 0;
+  float v0[3]{}, h0 = 0;
+  float ox = 0, oy = 0;
+  float lo[3]{}, hi[3]{};  // World bounds of terrain and water (water at any wave value).
+  uint32_t last = 0;
+};
+
+WaterFn orig_water;
+DrawObjectsFn g_prev_draw_objects;
+bool g_on = false;
+std::vector<Slot> g_slots;
+std::unordered_map<const uint8_t*, int> g_slot_of;
+std::vector<Renderer::WaterCell> g_lit, g_bright;  // Modes 0x31 and 0x2b.
+float g_wave[4096];
+float g_wave_max = 0;
+uint64_t g_wave_hash = 0;
+uint32_t g_call = 0;  // DrawObjects calls, for slot recency.
+// Opaque check of the water state for this DrawObjects call: -1 unknown, 0 translucent, 1 opaque.
+int g_opaque_lit = -1, g_opaque_bright = -1;
+uint64_t g_stat_gpu = 0, g_stat_engine = 0, g_stat_uploads = 0, g_stat_lost = 0;
+uint64_t g_why[8] = {};
+DWORD g_last_log = 0;
+
+void poll_toggle_key() {
+  static DWORD last_tick = 0;
+  static bool was_down = false;
+  const int key = config().gpu_water_key;
+  const DWORD t = GetTickCount();
+  if (!key || t == last_tick) return;
+  last_tick = t;
+  const bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
+  if (down && !was_down) {
+    g_on = !g_on;
+    U9R_LOG("gpu water: %s (hotkey)", g_on ? "on" : "off");
+  }
+  was_down = down;
+}
+
+// The group 0x560680 builds on its stack at [ebp-0x3c] (0x5607be..0x5607e3, frame byte 0x560889).
+void make_group(uint8_t g[0x18], uint16_t tex, uint8_t base_alpha, uint8_t frame) {
+  std::memset(g, 0, 0x18);
+  std::memcpy(g, &tex, 2);
+  const uint16_t one = 1;
+  std::memcpy(g + 0xa, &one, 2);
+  g[0xc] = base_alpha;
+  g[0xd] = 255;
+  g[0x10] = frame;
+}
+
+void set_group(uint8_t* r, uint16_t tex, uint8_t base_alpha, uint8_t frame) {
+  uint8_t g[0x18];
+  make_group(g, tex, base_alpha, frame);
+  vfunc<SetGroupFn>(r, 0x2c)(r, nullptr, g);
+}
+
+// What 0x588290 checks before handing a triangle to +0x80 with alpha 255 (second pass flag is 0 here).
+bool state_opaque(const uint8_t* r) { return (at<uint32_t>(r, kRFlags) & kFlagTranslucent) == 0; }
+
+bool check_opaque(uint8_t* r, bool bright) {
+  if (bright) {
+    set_group(r, 0x2b, 0xff, 0);
+    return state_opaque(r);
+  }
+  for (int f = 0; f < 16; ++f) {
+    set_group(r, 0x31, 0x80, uint8_t(f));
+    if (!state_opaque(r)) return false;
+  }
+  return true;
+}
+
+bool refresh_wave() {
+  const float* wave = reinterpret_cast<const float*>(0x91afe0);
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (int i = 0; i < 4096; ++i) {
+    uint32_t w;
+    std::memcpy(&w, wave + i, 4);
+    h = (h ^ w) * 0x100000001b3ull;
+  }
+  if (h == g_wave_hash) return false;
+  g_wave_hash = h;
+  std::memcpy(g_wave, wave, sizeof(g_wave));
+  g_wave_max = 0;
+  for (float w : g_wave) g_wave_max = std::max(g_wave_max, std::fabs(w));
+  return true;
+}
+
+bool slot_valid(const Slot& s, const uint8_t* geo, void* self) {
+  const uint8_t* verts = at<const uint8_t*>(geo, 0x24);
+  if (s.geo != geo || s.verts != verts || s.tris != at<const uint8_t*>(geo, 0x1c) || s.nv != at<uint32_t>(geo, 0x10) ||
+      s.nt != at<uint32_t>(geo, 8))
+    return false;
+  float v0[3];
+  std::memcpy(v0, verts, 12);
+  if (std::memcmp(v0, s.v0, 12) != 0) return false;
+  return kWaterHeight(self, nullptr, v0[0], v0[1]) == s.h0;  // Cell record replaced or water level changed.
+}
+
+int find_free_slot() {
+  int best = 0;
+  for (int i = 0; i < kSlots; ++i) {
+    if (!g_slots[i].geo) return i;
+    if (g_slots[i].last < g_slots[best].last) best = i;
+  }
+  if (g_slots[best].last == g_call) return -1;  // Every slot is in use by this frame's cells.
+  g_slot_of.erase(g_slots[best].geo);
+  g_slots[best].geo = nullptr;
+  return best;
+}
+
+bool upload(Slot& s, int slot, const uint8_t* geo, void* self) {
+  const uint32_t nv = at<uint32_t>(geo, 0x10), nt = at<uint32_t>(geo, 8);
+  const uint8_t* verts = at<const uint8_t*>(geo, 0x24);
+  const uint8_t* tris = at<const uint8_t*>(geo, 0x1c);
+  Renderer::WaterVertex wv[Renderer::kWaterSlotVerts];
+  Renderer::WaterTri wt[Renderer::kWaterSlotTris];
+  float v0[3];
+  std::memcpy(v0, verts, 12);
+  s.ox = std::floor(v0[0] / 1024.0f) * 1024.0f;
+  s.oy = std::floor(v0[1] / 1024.0f) * 1024.0f;
+  for (int k = 0; k < 3; ++k) s.lo[k] = 1e30f, s.hi[k] = -1e30f;
+  for (uint32_t i = 0; i < nv; ++i) {
+    float p[3];
+    std::memcpy(p, verts + i * 0x18, 12);
+    const float h = kWaterHeight(self, nullptr, p[0], p[1]);
+    const float a = kWaterAmplitude(self, nullptr, p[0], p[1]);
+    // 0x5609b7..0x5609c3: trunc, then signed division by 128 toward zero.
+    wv[i] = {p[0] - s.ox, p[1] - s.oy, p[2], h, a, int32_t(p[0]) / 128, int32_t(p[1]) / 128, 0.0f};
+    if (i == 0) s.h0 = h;
+    const float zw_lo = h - std::fabs(a) * g_wave_max, zw_hi = h + std::fabs(a) * g_wave_max;
+    s.lo[0] = std::min(s.lo[0], p[0]), s.hi[0] = std::max(s.hi[0], p[0]);
+    s.lo[1] = std::min(s.lo[1], p[1]), s.hi[1] = std::max(s.hi[1], p[1]);
+    s.lo[2] = std::min({s.lo[2], p[2], zw_lo}), s.hi[2] = std::max({s.hi[2], p[2], zw_hi});
+  }
+  for (uint32_t t = 0; t < nt; ++t) {
+    const uint8_t* tri = tris + t * 0x60;
+    const uint8_t* face = at<const uint8_t*>(tri, 0x5c);
+    uint32_t idx = 0;
+    for (int k = 0; k < 3; ++k) {
+      const int32_t vi = at<int32_t>(tri, k * 0x1c);
+      if (vi < 0 || uint32_t(vi) >= nv || !face) return false;
+      idx |= uint32_t(vi) << (8 * k);
+      wt[t].u[k] = at<float>(face, 0x14 + k * 0x1c);
+      wt[t].v[k] = at<float>(face, 0x18 + k * 0x1c);
+    }
+    wt[t].idx = idx;
+    wt[t].pad = 0;
+  }
+  glide::renderer().water_upload(slot, wv, int(nv), wt, int(nt));
+  s.geo = geo, s.verts = verts, s.tris = tris, s.nv = nv, s.nt = nt;
+  std::memcpy(s.v0, v0, 12);
+  ++g_stat_uploads;
+  return true;
+}
+
+enum Why { kGpu, kOff, kRasterizer, kMode, kOverride, kNotWater, kNear, kSlot };
+
+Why try_queue(uint8_t* cam, const uint8_t* obj) {
+  if (!g_on) return kOff;
+  uint8_t* r = at<uint8_t*>(cam, 4);
+  Renderer& rd = glide::renderer();
+  if (!r || at<uint32_t>(r, 0) != kGlideRasterizerVtbl || at<int32_t>(r, kRMode) != 0 || at<uint8_t>(r, kRSkipAll) ||
+      !rd.fast_path_ok() || !rd.water_ready(kSlots))
+    return kRasterizer;
+  const uint32_t mode = (at<uint32_t>(obj, 0x170) >> 7) & 3;
+  if (mode == 1) return kMode;  // 0x16: per-face texture and frame, alpha 0xc0.
+  const bool bright = mode == 2;
+  int& opaque = bright ? g_opaque_bright : g_opaque_lit;
+  if (opaque < 0) opaque = check_opaque(r, bright) ? 1 : 0;
+  if (!opaque) return kMode;
+  uint8_t* self = at<uint8_t*>(camera_controller(), 0xcc);
+  if (!self || at<uint32_t>(self, 0xec) != 0) return kOverride;
+  const uint8_t* mesh = at<const uint8_t*>(obj, 0x174);
+  const uint8_t* geo = mesh ? at<const uint8_t*>(mesh, 0xa8) : nullptr;
+  if (!geo) return kNotWater;
+  const uint8_t* const* res_slot = at<const uint8_t* const*>(geo, 0x30);
+  const uint8_t* res = res_slot ? *res_slot : nullptr;
+  if (!res) return kNotWater;  // Not resident: the original loads it (0x4e3870).
+  const uint32_t res_flags = at<uint32_t>(res + at<uint32_t>(geo, 0x34), 0);
+  if ((res_flags & 0x300) != 0x300) return kNotWater;
+  if (at<uint32_t>(geo, 0x10) > uint32_t(Renderer::kWaterSlotVerts) || at<uint32_t>(geo, 8) > uint32_t(Renderer::kWaterSlotTris))
+    return kSlot;
+
+  int slot;
+  auto it = g_slot_of.find(geo);
+  if (it != g_slot_of.end() && slot_valid(g_slots[it->second], geo, self)) {
+    slot = it->second;
+  } else {
+    if (it != g_slot_of.end()) {
+      g_slots[it->second].geo = nullptr;
+      g_slot_of.erase(it);
+    }
+    slot = find_free_slot();
+    if (slot < 0 || !upload(g_slots[slot], slot, geo, self)) return kSlot;
+    g_slot_of[geo] = slot;
+  }
+  Slot& s = g_slots[slot];
+
+  // +0x4c (0x587e80) transforms with its own camera ([r+0x10]) +0x44, as set for this object.
+  const float* m = reinterpret_cast<const float*>(at<uint8_t*>(r, 0x10) + 0x44);
+  const float* cpos = reinterpret_cast<const float*>(cam + 0xc4);
+  if (!bright) {
+    const float dx = std::max({s.lo[0] - cpos[0], 0.0f, cpos[0] - s.hi[0]});
+    const float dy = std::max({s.lo[1] - cpos[1], 0.0f, cpos[1] - s.hi[1]});
+    if (dx * dx + dy * dy < kOpaqueDistance * kOpaqueDistance) return kNear;
+  }
+  // Camera-space depth of the bounds' corners: all of the cell must be in front of the near plane.
+  const float near_d = at<float>(r, kRNear);
+  double dmin = 1e300;
+  for (int c = 0; c < 8; ++c) {
+    const double p[3] = {(c & 1) ? s.hi[0] : s.lo[0], (c & 2) ? s.hi[1] : s.lo[1], (c & 4) ? s.hi[2] : s.lo[2]};
+    dmin = std::min(dmin, double(m[4]) * p[0] + double(m[5]) * p[1] + double(m[6]) * p[2] + m[7]);
+  }
+  if (dmin < double(near_d) + 1.0) return kNear;
+
+  Renderer::WaterCell c{};
+  for (int row = 0; row < 3; ++row) {
+    const float* mr = m + row * 4;
+    c.m[row * 4 + 0] = mr[0], c.m[row * 4 + 1] = mr[1], c.m[row * 4 + 2] = mr[2];
+    c.m[row * 4 + 3] = float(double(mr[3]) + double(mr[0]) * s.ox + double(mr[1]) * s.oy);
+  }
+  c.cam_x = float(double(cpos[0]) - s.ox);
+  c.cam_y = float(double(cpos[1]) - s.oy);
+  c.slot = uint32_t(slot);
+  c.nt = s.nt;
+  c.flags = (res_flags & 0x1000) ? 1 : 0;
+  c.fade = rd.object_fade();
+  s.last = g_call;
+  (bright ? g_bright : g_lit).push_back(c);
+  return kGpu;
+}
+
+void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
+  const int64_t t0 = now();
+  const Why why = try_queue(static_cast<uint8_t*>(cam), obj);
+  ++g_why[why];
+  if (why == kGpu) {
+    ++g_stat_gpu;
+  } else {
+    ++g_stat_engine;
+    orig_water(cam, edx, obj);
+  }
+  if (world_probe::enabled()) world_probe::note_water(obj, now() - t0, why == kGpu);
+}
+
+void draw_queued(uint8_t* cam) {
+  if (g_lit.empty() && g_bright.empty()) return;
+  Renderer& rd = glide::renderer();
+  uint8_t* r = at<uint8_t*>(cam, 4);
+  const uint8_t* pc = at<const uint8_t*>(r, 0x10);  // Projection of +0x4c.
+  uint8_t* ctl = camera_controller();
+  const uint8_t* self = at<const uint8_t*>(ctl, 0xcc);
+
+  std::vector<Renderer::WaterCell> cells(g_lit);
+  cells.insert(cells.end(), g_bright.begin(), g_bright.end());
+  rd.water_cells(cells.data(), int(cells.size()));
+
+  Renderer::WaterConstants c{};
+  c.proj[0] = at<float>(pc, 8), c.proj[1] = at<float>(pc, 0xc), c.proj[2] = at<float>(pc, 0xa4),
+  c.proj[3] = at<float>(pc, 0xa8);
+  c.planes[0] = at<float>(r, kRNear), c.planes[1] = at<float>(r, kRFar), c.planes[2] = at<float>(r, kROowScale);
+  c.fade[0] = at<uint8_t>(r, kRFade) ? 1.0f : 0.0f, c.fade[1] = at<float>(r, kRFadeStart),
+  c.fade[2] = at<float>(r, kRFadeEnd), c.fade[3] = at<float>(r, kRFadeRange);
+  c.light[0] = *reinterpret_cast<const float*>(0xae8fe4), c.light[1] = *reinterpret_cast<const float*>(0xae8fe0),
+  c.light[2] = *reinterpret_cast<const float*>(0xae8fdc);
+  const uint8_t* lighting = reinterpret_cast<const uint8_t*>(0x8515f0);  // 0x4d8140
+  const bool unlit = at<int32_t>(lighting, 0x58) != 0;
+  c.ambient[0] = unlit ? 1.0f : at<float>(lighting, 0x6c), c.ambient[1] = unlit ? 1.0f : at<float>(lighting, 0x70),
+  c.ambient[2] = unlit ? 1.0f : at<float>(lighting, 0x74);
+  c.tex[0] = self ? at<float>(self, 0xe4) : 0.0f, c.tex[1] = self ? at<float>(self, 0xe8) : 0.0f;
+
+  auto draw = [&](uint16_t tex, uint8_t base_alpha, uint8_t frame, uint32_t first, int count, const uint32_t* ks,
+                  int nk, uint32_t bright) {
+    set_group(r, tex, base_alpha, frame);
+    if (!state_opaque(r)) {
+      g_stat_lost += uint64_t(count);
+      return;
+    }
+    if (!at<uint8_t>(r, kRStateApplied)) {  // 0x5a0840 applies the Glide state lazily.
+      vfunc<ApplyStateFn>(r, 0xc0)(r, nullptr, 0);
+      r[kRStateApplied] = 1;
+    }
+    const uint8_t* ti = at<const uint8_t*>(r, kRTexInfo);
+    c.planes[3] = (at<uint32_t>(r, kRFlags) & kFlagTextured) ? 1.0f : 0.0f;
+    c.tex[2] = float(at<uint32_t>(ti, 0x24)), c.tex[3] = float(at<uint32_t>(ti, 0x28));
+    c.info[0] = first, c.info[1] = uint32_t(nk), c.info[2] = bright;
+    std::memcpy(c.ks, ks, size_t(nk) * 4);
+    rd.water_draw(c, count);
+  };
+  if (!g_lit.empty()) {
+    // Frame per triangle pair k = t >> 1: trunc(float(k * 13) + t) & 0xf (0x560834..0x560889).
+    const float t = at<float>(at<const uint8_t*>(ctl, 0xc0), 0x74);
+    uint32_t ks[16][64];
+    int nk[16] = {};
+    for (uint32_t k = 0; k < 64; ++k) {
+      const float sum = float(int32_t(k * 13)) + t;
+      const uint32_t f = uint32_t(int32_t(sum)) & 0xf;
+      ks[f][nk[f]++] = k;
+    }
+    for (int f = 0; f < 16; ++f)
+      if (nk[f]) draw(0x31, 0x80, uint8_t(f), 0, int(g_lit.size()), ks[f], nk[f], 0);
+  }
+  if (!g_bright.empty()) {
+    uint32_t ks[64];
+    for (uint32_t k = 0; k < 64; ++k) ks[k] = k;
+    draw(0x2b, 0xff, 0, uint32_t(g_lit.size()), int(g_bright.size()), ks, 64, 1);
+  }
+  g_lit.clear();
+  g_bright.clear();
+}
+
+void stats_log() {
+  const DWORD t = GetTickCount();
+  if (t - g_last_log < 5000) return;
+  g_last_log = t;
+  U9R_LOG("gpu water: %s; cells GPU %llu engine %llu (off %llu rasterizer %llu mode %llu override %llu not-water %llu "
+          "near %llu slot %llu), uploads %llu, lost %llu",
+          g_on ? "on" : "off", g_stat_gpu, g_stat_engine, g_why[kOff], g_why[kRasterizer], g_why[kMode],
+          g_why[kOverride], g_why[kNotWater], g_why[kNear], g_why[kSlot], g_stat_uploads, g_stat_lost);
+  g_stat_gpu = g_stat_engine = g_stat_uploads = g_stat_lost = 0;
+  std::memset(g_why, 0, sizeof(g_why));
+}
+
+uint64_t __fastcall draw_objects(void* cam, void* edx) {
+  poll_toggle_key();
+  ++g_call;
+  g_opaque_lit = g_opaque_bright = -1;
+  g_lit.clear();
+  g_bright.clear();
+  if (g_on && glide::renderer().water_ready(kSlots) && refresh_wave()) glide::renderer().water_wave(g_wave);
+  const uint64_t r = g_prev_draw_objects(cam, edx);
+  const int64_t t0 = now();
+  draw_queued(static_cast<uint8_t*>(cam));
+  if (world_probe::enabled()) world_probe::note_water_flush(now() - t0);
+  stats_log();
+  return r;
+}
+
+}  // namespace
+
+void install() {
+  const Config& cfg = config();
+  if ((!cfg.gpu_water && !cfg.gpu_water_key && !cfg.trace_world_gpu) || !cfg.use_d3d11) return;
+  g_on = cfg.gpu_water;
+  g_slots.resize(kSlots);
+  static const uint8_t k_water[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x20, 0x02, 0x00, 0x00};
+  if (!hook::install(0x560680, k_water, &hk_water, &orig_water, "water pass (0x560680)")) return;
+  // Chains whatever is in the camera vtable's DrawObjects slot (0x55fb40 or object_fade's wrapper).
+  g_prev_draw_objects = *reinterpret_cast<DrawObjectsFn*>(uintptr_t(kDrawObjectsSlot));
+  const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&draw_objects));
+  hook::write(kDrawObjectsSlot, &wrapper, 4);
+  U9R_LOG("gpu water: %s (toggle key 0x%x)", g_on ? "on" : "off", cfg.gpu_water_key);
+}
+
+}  // namespace u9r::gpu_water

@@ -60,6 +60,7 @@ Config load() {
   c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));
   c.wake_distance = std::max(0, int(GetPrivateProfileIntW(L"World", L"WakeDistance", c.wake_distance, path)));
   c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;  c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
+  c.gpu_water = GetPrivateProfileIntW(L"Performance", L"GpuWater", c.gpu_water, path) != 0;
   c.cell_keep_seconds = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepSeconds", c.cell_keep_seconds, path)));
   c.cell_keep_max = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepMax", c.cell_keep_max, path)));
   c.wake_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"WakeBudget", c.wake_budget, path)));
@@ -96,6 +97,8 @@ Config load() {
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.frame_dump_key = key;
   GetPrivateProfileStringW(L"Debug", L"MeshFastPathKey", L"0x76", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.mesh_path_key = key;
+  GetPrivateProfileStringW(L"Debug", L"GpuWaterKey", L"0x75", buf, MAX_PATH, path);
+  if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.gpu_water_key = key;
   c.frame_dump_frames = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpFrames", 1, path), 1, 120);
   c.frame_probe = GetPrivateProfileIntW(L"Debug", L"FrameProbe", c.frame_probe, path) != 0;
 

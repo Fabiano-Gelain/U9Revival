@@ -25,6 +25,7 @@
 #include "glide2x/resource_spin.h"
 #include "glide2x/texture_slots.h"
 #include "glide2x/world_probe.h"
+#include "glide2x/gpu_water.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   switch (reason) {
@@ -47,6 +48,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       if (u9r::config().cell_radius > 0) u9r::bitmap_ids::install();
       u9r::cell_stream::install();
       u9r::object_fade::install();
+      u9r::gpu_water::install();
       u9r::resource_spin::install();
       u9r::activation_budget::install();
       if (u9r::config().benchmark == 2) u9r::input_inject::install();

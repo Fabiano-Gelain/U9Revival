@@ -48,7 +48,7 @@ struct Interval {
   uint64_t calls = 0, instances = 0, cam_space = 0, tris = 0;
   uint64_t unique = 0, unique_max = 0, fresh = 0, fresh_max = 0, fresh_bytes = 0;
   uint64_t moved = 0, reindexed = 0, uv_changed = 0, regrouped = 0, resized = 0, relit = 0, relit_max = 0, relit_tris = 0;
-  uint64_t water_calls = 0, water_pass = 0, water_tris = 0, water_shared = 0, water_mode[4] = {};
+  uint64_t water_gpu = 0, water_calls = 0, water_pass = 0, water_tris = 0, water_shared = 0, water_mode[4] = {};
   uint64_t wave_changes = 0;
   int64_t water_q = 0, water_max_q = 0, draw_q = 0, draw_max_q = 0, mesh_q = 0, probe_q = 0;
 };
@@ -149,10 +149,10 @@ void end_frame() {
           v.fresh / f, v.fresh_max, v.fresh_bytes / f / 1024.0, v.relit / f, v.relit_max, v.relit_tris / f,
           v.moved, v.reindexed, v.uv_changed, v.regrouped, v.resized, live, live_bytes / 1048576.0);
   U9R_LOG("world probe: per frame ms: object draw 0x560df0 %.2f (max %.2f), of it mesh 0x5624e0 %.2f, probe %.2f; "
-          "water 0x560680 %.2f (max %.2f), calls %.1f, drawn %.1f, tris %.0f, shared with a drawn mesh %.1f, modes "
+          "water 0x560680 %.2f (max %.2f), calls %.1f (GPU %.1f), drawn %.1f, tris %.0f, shared with a drawn mesh %.1f, modes "
           "0x31/0x16/0x2b/0x31 %llu/%llu/%llu/%llu; wave table changed on %llu frames; scroll %.3f,%.3f t %.3f",
           ms(v.draw_q) / f, ms(v.draw_max_q), ms(v.mesh_q) / f, ms(v.probe_q) / f, ms(v.water_q) / f,
-          ms(v.water_max_q), v.water_calls / f, v.water_pass / f, v.water_tris / f, v.water_shared / f,
+          ms(v.water_max_q), v.water_calls / f, v.water_gpu / f, v.water_pass / f, v.water_tris / f, v.water_shared / f,
           v.water_mode[0], v.water_mode[1], v.water_mode[2], v.water_mode[3], v.wave_changes, scroll_x, scroll_y,
           wave_t);
   v = {};
@@ -166,9 +166,7 @@ void tick_frame() {
 }
 
 using DrawFn = void(__fastcall*)(void* cam, void*, uint8_t* mesh);
-using WaterFn = void(__fastcall*)(void* cam, void*, uint8_t* obj);
 DrawFn orig_draw;
-WaterFn orig_water;
 
 void __fastcall hk_draw(void* cam, void* edx, uint8_t* mesh) {
   if (g_draw_depth++ == 0) g_draw_t0 = now();
@@ -180,7 +178,11 @@ void __fastcall hk_draw(void* cam, void* edx, uint8_t* mesh) {
   }
 }
 
-void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
+}  // namespace
+
+bool enabled() { return config().trace_world_gpu; }
+
+void note_water(const uint8_t* obj, int64_t qpc, bool on_gpu) {
   tick_frame();
   Interval& v = g_iv;
   ++v.water_calls;
@@ -210,16 +212,18 @@ void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
               res ? at<uint32_t>(res + at<uint32_t>(geo, 0x34), 0) : 0);
     }
   }
-  const int64_t t0 = now();
-  orig_water(cam, edx, obj);
-  const int64_t dt = now() - t0;
-  v.water_q += dt;
-  g_fr.water_q += dt;
+  v.water_gpu += on_gpu;
+  v.water_q += qpc;
+  g_fr.water_q += qpc;
 }
 
-}  // namespace
+void note_water_flush(int64_t qpc) {
+  g_iv.water_q += qpc;
+  g_fr.water_q += qpc;
+}
 
-bool enabled() { return config().trace_world_gpu; }
+
+
 
 void mesh_begin(const uint8_t* mesh) {
   const int64_t t0 = now();
@@ -271,9 +275,7 @@ void install() {
   QueryPerformanceFrequency(&f);
   g_qpc_ms = 1000.0 / double(f.QuadPart);
   static const uint8_t k_draw[] = {0x56, 0x57, 0x8b, 0x7c, 0x24, 0x0c};
-  static const uint8_t k_water[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x20, 0x02, 0x00, 0x00};
   hook::install(0x560df0, k_draw, &hk_draw, &orig_draw, "object draw (0x560df0, world probe)");
-  hook::install(0x560680, k_water, &hk_water, &orig_water, "water pass (0x560680, world probe)");
   U9R_LOG("world probe: on");
 }
 

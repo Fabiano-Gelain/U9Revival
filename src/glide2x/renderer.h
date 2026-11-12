@@ -79,6 +79,40 @@ class Renderer {
   void set_object_fade(float f) { object_fade_ = f; }
   // False (nothing queued) when push_tri would classify the triangle as UI plane.
   bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
+  float object_fade() const { return object_fade_; }
+
+  // GPU water (gpu_water.cpp, vs_water in shaders.h): terrain cell geometry in fixed-size slots,
+  // drawn with the current Glide state like fast-path triangles. Layouts mirror the HLSL structs.
+  struct WaterVertex {
+    float x, y, zt, h, a;
+    int32_t kx, ky;
+    float pad;
+  };
+  struct WaterTri {
+    uint32_t idx;
+    float u[3], v[3];
+    uint32_t pad;
+  };
+  struct WaterCell {
+    float m[12];
+    float cam_x, cam_y;
+    uint32_t slot, nt, flags;
+    float fade;
+    float pad[2];
+  };
+  struct WaterConstants {
+    float proj[4], planes[4], fade[4], light[4], ambient[4], tex[4], screen[4];
+    uint32_t info[4];
+    uint32_t ks[64];
+  };
+  static constexpr int kWaterSlotVerts = 81, kWaterSlotTris = 128;
+  bool water_ready(int slots);  // Creates the slot buffers on first use.
+  void water_upload(int slot, const WaterVertex* v, int nv, const WaterTri* t, int nt);
+  void water_wave(const float* table4096);
+  void water_cells(const WaterCell* cells, int n);
+  // Draws info[1] triangle pairs (ks) of cells info[0] .. info[0] + count - 1.
+  void water_draw(WaterConstants& c, int count);
+
   // Copies every grDrawTriangle vertex triple into out (nullptr stops); drawing continues.
   void capture_triangles(std::vector<GrVertex>* out) { capture_ = out; }
 
@@ -124,6 +158,8 @@ class Renderer {
   void gpu_collect(std::string& out);
   void snapshot();
   void flush();
+  // Binds snap_'s constants, shaders, samplers and textures; returns its blend and depth states.
+  void bind_snapshot(ID3D11BlendState** blend, ID3D11DepthStencilState** depth);
   void push(const GrVertex& v);
   void push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c);
   // Journal backdrop tile: UI plane, no depth write, no alpha test (frame dumps 2026-11-08: only the
@@ -189,7 +225,11 @@ class Renderer {
   Com<ID3D11Texture2D> lfb_pick_, lfb_pick_staging_;  // Game-size LFB read target and its staging copy.
   Com<ID3D11RenderTargetView> lfb_pick_rtv_;
 
-  Com<ID3D11VertexShader> vs_, vs_present_;
+  Com<ID3D11VertexShader> vs_, vs_present_, vs_water_;
+  Com<ID3D11Buffer> water_verts_, water_tris_, water_cells_, water_wave_, cb_water_;
+  Com<ID3D11ShaderResourceView> water_srv_[4];
+  int water_slots_ = 0, water_cell_cap_ = 0;
+  bool water_failed_ = false;
   Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_;
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;

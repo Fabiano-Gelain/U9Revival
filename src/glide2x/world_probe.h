@@ -12,5 +12,8 @@ bool enabled();
 // mesh_path.cpp, around each 0x5624e0 call.
 void mesh_begin(const uint8_t* mesh);
 void mesh_end();
+// gpu_water.cpp: one water pass call (engine or queued for the GPU) and the GPU water draws.
+void note_water(const uint8_t* obj, int64_t qpc, bool on_gpu);
+void note_water_flush(int64_t qpc);
 
 }  // namespace u9r::world_probe
