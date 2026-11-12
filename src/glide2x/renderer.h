@@ -113,6 +113,40 @@ class Renderer {
   // Draws info[1] triangle pairs (ks) of cells info[0] .. info[0] + count - 1.
   void water_draw(WaterConstants& c, int count);
 
+  // GPU-resident meshes (mesh_path.cpp, vs_res in shaders.h): geometry in a triangle pool, three
+  // corners per triangle; per frame only instances (camera matrix etc.) and index lists change.
+  struct ResCorner {
+    float x, y, z, u, v;
+    float pad[3];
+  };
+  struct ResTri {
+    float n[3], d;
+    uint32_t flags;  // 1: no backface test (material 0x400), 2: never drawn (material 8)
+    float pad[3];
+  };
+  struct ResInstance {
+    float m[12];
+    float eye[3], fade;
+    float near_d, far_d, oow_scale, fade_on;
+    float fade_start, fade_end, fade_range, pad;
+    float proj[4];
+  };
+  // 2M triangles (~280 MB): a town walk at full detail kept ~1M resident (M9).
+  static constexpr uint32_t kResTris = 1u << 21;
+  bool res_ready();
+  void res_upload(uint32_t tri_base, const ResCorner* c, const ResTri* t, uint32_t ntri);
+  void res_colors(uint32_t tri_base, const uint32_t* rgba, uint32_t ntri);  // 3 per triangle
+  uint32_t res_instance(const ResInstance& inst);  // Index for res_push, valid until swap.
+  // Queues triangles tri_base .. +ntri of instance inst with the current Glide state (same rules as
+  // push_fast_tri); s/t scale 0 = untextured.
+  void res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale);
+  // CPU time (QPC ticks) inside the resident path, read and cleared by mesh_path's stats log.
+  struct ResStats {
+    uint64_t flushes = 0, indices = 0;
+    int64_t update_q = 0, map_q = 0, draw_q = 0, upload_q = 0;
+  };
+  ResStats& res_stats() { return res_stats_; }
+
   // Copies every grDrawTriangle vertex triple into out (nullptr stops); drawing continues.
   void capture_triangles(std::vector<GrVertex>* out) { capture_ = out; }
 
@@ -230,6 +264,21 @@ class Renderer {
   Com<ID3D11ShaderResourceView> water_srv_[4];
   int water_slots_ = 0, water_cell_cap_ = 0;
   bool water_failed_ = false;
+  void flush_res();
+  Com<ID3D11VertexShader> vs_res_;
+  Com<ID3D11Buffer> res_corners_, res_tris_, res_colors_, res_inst_, res_ib_, cb_res_;
+  Com<ID3D11ShaderResourceView> res_srv_[4];
+  bool res_ok_ = false, res_failed_ = false, res_map_inst_ = false;
+  bool res_bound_ = false;  // vs_res and its buffers are bound instead of vs_ / layout_ / vb_.
+  float res_cb_[8] = {};    // Last ResFrame contents uploaded.
+  bool res_cb_valid_ = false;
+  std::vector<ResInstance> res_inst_cpu_;
+  size_t res_inst_sent_ = 0;
+  uint32_t res_inst_base_ = 0;
+  float res_st_[2] = {};
+  std::vector<uint32_t> res_idx_;
+  UINT res_ib_offset_ = 0;
+  ResStats res_stats_;
   Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_;
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;

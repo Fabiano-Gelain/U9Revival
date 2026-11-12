@@ -253,6 +253,82 @@ PSOut ps_main(PSIn i) {
   return o;
 }
 
+)hlsl" R"hlsl(
+// GPU-resident meshes (mesh_path.cpp): what draw_mesh's fast path does per triangle (backface test
+// 0x4a6820, near/far rules, 1/16 px snap, distance fade) for geometry kept on the GPU. Index value =
+// (instance - r_inst_base) << 23 | pool triangle << 2 | corner.
+struct RCorner {
+  float x, y, z, u, v;
+  float pad0, pad1, pad2;
+};
+struct RTri {
+  float3 n;
+  float d;
+  uint flags;  // 1: no backface test, 2: never drawn
+  float pad0, pad1, pad2;
+};
+struct RInst {
+  float4 m0, m1, m2;   // object -> camera (camera +0x44)
+  float3 eye;          // camera position in object space (backface test)
+  float fade;          // object fade-in coverage
+  float4 planes;       // near, far, oow scale, distance fade enabled
+  float4 dfade;        // distance fade start, end, range
+  float4 proj;         // camera +8, +0xc, +0xa4, +0xa8
+};
+cbuffer ResFrame : register(b4) {
+  float4 r_screen;  // 2/w, 2/h, 1 = lower-left origin
+  float2 r_st;      // s/t scale of the batch's texture (0 = untextured)
+  uint r_inst_base;
+};
+StructuredBuffer<RCorner> r_corners : register(t8);
+StructuredBuffer<RTri> r_tris : register(t9);
+StructuredBuffer<uint> r_colors : register(t10);
+StructuredBuffer<RInst> r_inst : register(t11);
+
+PSIn vs_res(uint vid : SV_VertexID) {
+  PSIn o = (PSIn)0;
+  uint tri = (vid >> 2) & 0x1fffff;
+  uint j = vid & 3;
+  RTri t = r_tris[tri];
+  RInst ins = r_inst[r_inst_base + (vid >> 23)];
+  if (t.flags & 2) return o;
+  // 0x4a6820 returns 0 for |v| < 0.01, and the triangle is drawn when the result is > 0.
+  if (!(t.flags & 1) && !(dot(t.n, ins.eye) + t.d >= 0.01)) return o;
+  float3 q[3];
+  RCorner own = (RCorner)0;
+  [unroll] for (uint i = 0; i < 3; ++i) {
+    RCorner c = r_corners[tri * 3 + i];
+    float3 p = float3(c.x, c.y, c.z);
+    q[i] = float3(dot(ins.m0.xyz, p) + ins.m0.w, dot(ins.m1.xyz, p) + ins.m1.w, dot(ins.m2.xyz, p) + ins.m2.w);
+    if (i == j) own = c;
+  }
+  float3 cam = j == 0 ? q[0] : j == 1 ? q[1] : q[2];
+  float near_d = ins.planes.x, far_d = ins.planes.y;
+  float d_min = min(q[0].y, min(q[1].y, q[2].y));
+  if (d_min < near_d || d_min > far_d) return o;
+
+  uint rgba = r_colors[tri * 3 + j];
+  float3 col = float3(rgba & 0xff, (rgba >> 8) & 0xff, (rgba >> 16) & 0xff);
+  float d = cam.y;
+  float a = 255.0;
+  if (ins.planes.w != 0 && d > ins.dfade.x) a = d < ins.dfade.y ? (ins.dfade.y - d) / ins.dfade.z * 255.0 : (j == 2 ? 2.0 : 0.0);
+
+  float sx = trunc((ins.proj.x * cam.x / d + ins.proj.z) * 16.0) * 0.0625;
+  float sy = trunc((ins.proj.w - ins.proj.y * cam.z / d) * 16.0) * 0.0625;
+  float oow = ins.planes.z / d;
+  float ndc_z = (d - near_d) / (far_d - near_d) * (far_d / d);
+  float w = 1.0 / oow;
+  float y = sy * r_screen.y;
+  o.pos = float4((sx * r_screen.x - 1.0) * w, (r_screen.z != 0 ? y - 1.0 : 1.0 - y) * w, ndc_z * w, w);
+  o.color = float4(col / 255.0, a / 255.0);
+  float2 st = float2(r_st.x * own.u * oow, r_st.y * own.v * oow) * w;
+  o.st = st.xyxy;
+  o.oow = oow;
+  o.fade = ins.fade;
+  return o;
+}
+
+)hlsl" R"hlsl(
 // GPU water (gpu_water.cpp): the vertex math of u9.exe's water pass 0x560680 over terrain cell
 // geometry kept on the GPU, then the same screen mapping as Renderer::push_fast_tri. One instance =
 // one triangle pair (k = triangle index >> 1, which picks the animation frame) of one cell.

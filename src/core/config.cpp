@@ -61,6 +61,7 @@ Config load() {
   c.wake_distance = std::max(0, int(GetPrivateProfileIntW(L"World", L"WakeDistance", c.wake_distance, path)));
   c.fast_ftol = GetPrivateProfileIntW(L"Performance", L"FastFtol", c.fast_ftol, path) != 0;  c.mesh_fast_path = GetPrivateProfileIntW(L"Performance", L"MeshFastPath", c.mesh_fast_path, path) != 0;
   c.gpu_water = GetPrivateProfileIntW(L"Performance", L"GpuWater", c.gpu_water, path) != 0;
+  c.gpu_meshes = GetPrivateProfileIntW(L"Performance", L"GpuMeshes", c.gpu_meshes, path) != 0;
   c.cell_keep_seconds = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepSeconds", c.cell_keep_seconds, path)));
   c.cell_keep_max = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepMax", c.cell_keep_max, path)));
   c.wake_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"WakeBudget", c.wake_budget, path)));

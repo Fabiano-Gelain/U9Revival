@@ -12,6 +12,7 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
+#include "glide2x/gpu_mesh.h"
 #include "glide2x/renderer.h"
 #include "glide2x/world_probe.h"
 
@@ -66,6 +67,16 @@ int& g_stat_tris = *reinterpret_cast<int*>(0x98c760);
 
 MeshFn orig_mesh;
 bool g_fast_on = false;
+bool g_gpu_meshes = false;
+uint64_t g_gpu_groups = 0, g_gpu_tris = 0, g_gpu_meshes_n = 0, g_cpu_near = 0;
+int64_t g_prepare_q = 0, g_push_q = 0;
+uint64_t g_groups_skipped = 0;
+
+int64_t qpc() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
 
 void poll_toggle_key() {
   static DWORD last_tick = 0;
@@ -152,6 +163,21 @@ void stats_log() {
           "second %llu depthmode %llu near %llu far %llu ui %llu",
           m[kMeshOk], m[kMeshVtbl], m[kMeshMode], m[kMeshSkip], tr[kTriFast], tr[kTriPlanes],
           tr[kTriTranslucent], tr[kTriSecond], tr[kTriDepthMode], tr[kTriNear], tr[kTriFar], tr[kTriUi]);
+  if (g_gpu_meshes) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    const double k = 1000.0 / double(f.QuadPart);
+    Renderer::ResStats& rs = glide::renderer().res_stats();
+    U9R_LOG("mesh path: GPU meshes %llu groups %llu (state calls skipped %llu) tris %llu, CPU near %llu; ms in 5 s: prepare %.1f, push %.1f "
+            "(flushes %llu, indices %llu: update %.1f, map %.1f, draw %.1f), uploads %.1f",
+            g_gpu_meshes_n, g_gpu_groups, g_groups_skipped, g_gpu_tris, g_cpu_near, g_prepare_q * k, g_push_q * k, rs.flushes, rs.indices,
+            rs.update_q * k, rs.map_q * k, rs.draw_q * k, rs.upload_q * k);
+    g_gpu_meshes_n = g_gpu_groups = g_gpu_tris = g_cpu_near = 0;
+    g_prepare_q = g_push_q = 0;
+    g_groups_skipped = 0;
+    rs = {};
+    gpu_mesh::stats_log();
+  }
   if (!config().verify_mesh_path) return;
   U9R_LOG("mesh verify: fast-eligible %llu, compared %llu, mismatched %llu, clipped by engine %llu; max |dxy| %g, "
           "oow rel %g, |drgba| %g, st rel %g",
@@ -193,14 +219,94 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
   const auto outcodes = vfunc<OutcodeFn>(r, 0x54);
   const auto clip = vfunc<ClipFn>(r, 0x5c);
 
+  // GPU-resident path: the whole mesh must pass the fast path's near rule (camera-space depth of every
+  // vertex, already projected by 0x55fb40 / 0x560df0) and stay clear of push_fast_tri's UI-plane test.
+  uint32_t res_base = gpu_mesh::kNone, res_inst = ~0u;
+  if (g_gpu_meshes && !verify && fast_planes && !cam_space && rd.fast_path_ok()) {
+    const uint32_t nv = at<uint32_t>(geo, 0x10);
+    float dmin = 1e30f;
+    for (uint32_t i = 0; i < nv; ++i) dmin = std::min(dmin, at<float>(verts, i * 0x18 + 0x10));
+    const int64_t q0 = qpc();
+    if (nv && dmin >= near_d && dmin >= oow_scale / 0.002f) res_base = gpu_mesh::prepare(geo, rd.frame_index());
+    else ++g_cpu_near;
+    g_prepare_q += qpc() - q0;
+    if (res_base != gpu_mesh::kNone) {
+      Renderer::ResInstance in{};
+      std::memcpy(in.m, cam + 0x44, sizeof(in.m));
+      std::memcpy(in.eye, eye, sizeof(in.eye));
+      in.fade = rd.object_fade();
+      in.near_d = near_d, in.far_d = far_d, in.oow_scale = oow_scale;
+      in.fade_on = at<uint8_t>(r, kRFade) ? 1.0f : 0.0f;
+      in.fade_start = at<float>(r, kRFadeStart), in.fade_end = at<float>(r, kRFadeEnd),
+      in.fade_range = at<float>(r, kRFadeRange);
+      in.proj[0] = at<float>(cam, 8), in.proj[1] = at<float>(cam, 0xc), in.proj[2] = at<float>(cam, 0xa4),
+      in.proj[3] = at<float>(cam, 0xa8);
+      res_inst = rd.res_instance(in);
+      if (res_inst == ~0u) res_base = gpu_mesh::kNone;
+      else ++g_gpu_meshes_n;
+    }
+  }
+
+  // Terrain cells (resource flags 0x300, RE_NOTES M9) are a heightfield: one 2-triangle group per tile,
+  // each with its own texture, and no two tiles cover the same pixel, so drawing the groups sorted by
+  // their state descriptor gives the same image with consecutive equal states merged into one draw.
+  // Other meshes keep their order (coplanar decal groups rely on it).
+  const uint8_t* const group0 = group;
+  uint16_t order[256];
+  bool sorted = false;
+  if (res_base != gpu_mesh::kNone && groups <= 256 && groups > 1) {
+    const uint8_t* const* rslot = at<const uint8_t* const*>(geo, 0x30);
+    const uint8_t* res = rslot ? *rslot : nullptr;
+    if (res && (at<uint32_t>(res + at<uint32_t>(geo, 0x34), 0) & 0x300) == 0x300) {
+      for (uint32_t i = 0; i < groups; ++i) order[i] = uint16_t(i);
+      auto key_less = [&](uint16_t a, uint16_t b) {
+        const uint8_t* ga = group0 + a * 0x18;
+        const uint8_t* gb = group0 + b * 0x18;
+        const int c = std::memcmp(ga, gb, 8);  // texture id, flags
+        if (c) return c < 0;
+        return std::memcmp(ga + 0xc, gb + 0xc, 0xc) < 0;  // alpha, frame, rest (not first/count)
+      };
+      std::stable_sort(order, order + groups, key_less);
+      sorted = true;
+    }
+  }
+
   V13 v[3]{};  // Like the original's stack slots, fields not rewritten keep the previous triangle's values.
+  const uint8_t* prev_group = nullptr;
   for (uint32_t gi = 0; gi < groups; ++gi, group += 0x18) {
-    set_group(r, nullptr, group);
+    if (sorted) group = group0 + order[gi] * 0x18;
+    // Sorted terrain: a group with the same descriptor as the one just set leaves the rasterizer
+    // state as it is, so the engine's state call (texture lookup + Glide state) is skipped.
+    if (sorted && prev_group && std::memcmp(group, prev_group, 8) == 0 &&
+        std::memcmp(group + 0xc, prev_group + 0xc, 0xc) == 0) {
+      ++g_groups_skipped;
+    } else {
+      set_group(r, nullptr, group);
+    }
+    prev_group = group;
     const bool group_alpha = ((at<uint32_t>(group, 4) >> 10) & 1) == 0;
     if (group_alpha) v[0].a = v[1].a = v[2].a = float(at<uint8_t>(group, 0xd));
     const bool has_uv = at<int16_t>(group, 0) != -1;
     const uint32_t count = at<uint16_t>(group, 0xa);
     g_stat_group_tris += count;
+    if (res_base != gpu_mesh::kNone && count) {
+      V13 probe{};  // Second pass flags were checked for the whole geometry (gpu_mesh::prepare).
+      if (fast_reason(r, probe) == kTriFast) {
+        if (!at<uint8_t>(r, kRStateApplied)) {  // 0x5a0840 applies the Glide state lazily.
+          vfunc<ApplyStateFn>(r, 0xc0)(r, nullptr, 0);
+          at<uint8_t>(r, kRStateApplied) = 1;
+        }
+        const uint8_t* ti_info = at<uint8_t*>(r, kRTexInfo);
+        const bool textured = at<uint32_t>(r, kRFlags) & kFlagTextured;
+        const int64_t q0 = qpc();
+        rd.res_push(res_base + at<uint16_t>(group, 8), count, res_inst,
+                    textured ? float(at<uint32_t>(ti_info, 0x24)) : 0.0f, textured ? float(at<uint32_t>(ti_info, 0x28)) : 0.0f);
+        g_push_q += qpc() - q0;
+        ++g_gpu_groups;
+        g_gpu_tris += count;
+        continue;
+      }
+    }
     const uint8_t* tri = tris + uint32_t(at<uint16_t>(group, 8)) * 0x60;
     for (uint32_t ti = 0; ti < count; ++ti, tri += 0x60) {
       const uint8_t* face = at<uint8_t*>(tri, 0x5c);
@@ -338,6 +444,7 @@ void install() {
   const Config& cfg = config();
   if (!cfg.mesh_fast_path && !cfg.verify_mesh_path && !cfg.trace_frames && !cfg.mesh_path_key && !cfg.trace_world_gpu) return;
   g_fast_on = cfg.mesh_fast_path;
+  g_gpu_meshes = cfg.gpu_meshes;
   static const uint8_t k_mesh[] = {0x81, 0xec, 0xf4, 0x00, 0x00, 0x00};
   hook::install(0x5624e0, k_mesh, &hk_mesh, &orig_mesh, "Camera::DrawMeshSoftware (0x5624e0)");
   U9R_LOG("mesh path: fast=%d verify=%d", cfg.mesh_fast_path, cfg.verify_mesh_path);

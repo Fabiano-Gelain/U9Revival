@@ -129,6 +129,8 @@ bool Renderer::init_device() {
   auto psb = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_backdrop", "ps_5_0");
   auto vsw = compile(kShaderSource, sizeof(kShaderSource) - 1, "vs_water", "vs_5_0");
   if (vsw) device_->CreateVertexShader(vsw->GetBufferPointer(), vsw->GetBufferSize(), nullptr, &vs_water_);
+  auto vsr = compile(kShaderSource, sizeof(kShaderSource) - 1, "vs_res", "vs_5_0");
+  if (vsr) device_->CreateVertexShader(vsr->GetBufferPointer(), vsr->GetBufferSize(), nullptr, &vs_res_);
   auto vsp = compile(kPresentSource, sizeof(kPresentSource) - 1, "vs_present", "vs_5_0");
   auto psp = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_present", "ps_5_0");
   auto psl = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb", "ps_5_0");
@@ -471,6 +473,7 @@ void Renderer::bind_pipeline() {
   ctx_->RSSetState(raster_.Get());
   bound_target_ = 0;
   pipeline_bound_ = true;
+  res_bound_ = false;
   constants_valid_ = false;
 }
 
@@ -633,6 +636,7 @@ void Renderer::gpu_collect(std::string& out) {
 }
 
 void Renderer::flush() {
+  if (!res_idx_.empty()) flush_res();
   if (verts_.empty() || !scene_rtv_) {
     verts_.clear();
     return;
@@ -650,6 +654,7 @@ void Renderer::flush() {
     dump_reset_bounds();
     dump_caller_[0] = 0;
   }
+  if (res_bound_) pipeline_bound_ = false;
   bind_pipeline();
   gpu_mark(0);
   ID3D11BlendState* blend = nullptr;
@@ -780,6 +785,7 @@ ID3D11SamplerState* Renderer::sampler_state(uint32_t key, float lod_bias) {
 }
 
 void Renderer::push(const GrVertex& v) {
+  if (!res_idx_.empty()) flush_res();  // Resident triangles queued earlier draw first.
   if (dump_active_) {
     dump_x_[0] = std::min(dump_x_[0], v.x), dump_x_[1] = std::max(dump_x_[1], v.x);
     dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
@@ -953,6 +959,7 @@ bool Renderer::push_fast_tri(const FastVertex& a, const FastVertex& b, const Fas
     dirty_ = true;
   }
   if (dirty_) snapshot();
+  if (!res_idx_.empty()) flush_res();
   if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) {
     const float x[3] = {a.x, b.x, c.x}, y[3] = {a.y, b.y, c.y}, w[3] = {a.oow, b.oow, c.oow};
     probe_tri(x, y, w, 1);
@@ -1063,6 +1070,170 @@ void Renderer::water_draw(WaterConstants& c, int count) {
   ctx_->DrawInstanced(6, UINT(count) * c.info[1], 0, 0);
   ctx_->IASetInputLayout(layout_.Get());
   ctx_->VSSetShader(vs_.Get(), nullptr, 0);
+  res_bound_ = false;
+}
+
+namespace {
+int64_t qpc_now();
+constexpr UINT kResMaxInst = 1u << 15, kResIbIndices = 1u << 22;
+}
+
+bool Renderer::res_ready() {
+  if (res_ok_) return true;
+  if (res_failed_ || !device_ || !vs_res_) return false;
+  res_failed_ = true;
+  // A dynamic SRV buffer mapped with NO_OVERWRITE needs D3D11.1 support; without it, a partial
+  // UpdateSubresource per flush cost ~3.7 us (19k flushes per frame at full detail, M9).
+  D3D11_FEATURE_DATA_D3D11_OPTIONS opt{};
+  res_map_inst_ = SUCCEEDED(device_->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opt, sizeof(opt))) &&
+                  opt.MapNoOverwriteOnDynamicBufferSRV;
+  auto structured = [&](UINT elem, UINT count, bool dynamic, Com<ID3D11Buffer>& buf, Com<ID3D11ShaderResourceView>& srv) {
+    D3D11_BUFFER_DESC d{elem * count, dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE,
+                        dynamic ? UINT(D3D11_CPU_ACCESS_WRITE) : 0u, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, elem};
+    if (FAILED(device_->CreateBuffer(&d, nullptr, &buf))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format = DXGI_FORMAT_UNKNOWN;
+    v.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    v.Buffer.NumElements = count;
+    return SUCCEEDED(device_->CreateShaderResourceView(buf.Get(), &v, &srv));
+  };
+  D3D11_BUFFER_DESC ib{kResIbIndices * 4, D3D11_USAGE_DYNAMIC, D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  D3D11_BUFFER_DESC cb{32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  if (!structured(sizeof(ResCorner), kResTris * 3, false, res_corners_, res_srv_[0]) ||
+      !structured(sizeof(ResTri), kResTris, false, res_tris_, res_srv_[1]) ||
+      !structured(4, kResTris * 3, false, res_colors_, res_srv_[2]) ||
+      !structured(sizeof(ResInstance), kResMaxInst, res_map_inst_, res_inst_, res_srv_[3]) ||
+      FAILED(device_->CreateBuffer(&ib, nullptr, &res_ib_)) || FAILED(device_->CreateBuffer(&cb, nullptr, &cb_res_))) {
+    U9R_LOG("d3d11: GPU mesh buffers failed");
+    return false;
+  }
+  U9R_LOG("d3d11: GPU meshes ready (instances %s)", res_map_inst_ ? "mapped" : "updated");
+  res_inst_cpu_.reserve(kResMaxInst);
+  res_failed_ = false;
+  res_ok_ = true;
+  return true;
+}
+
+void Renderer::res_upload(uint32_t tri_base, const ResCorner* c, const ResTri* t, uint32_t ntri) {
+  if (!res_ok_ || !ntri || tri_base + ntri > kResTris) return;
+  const int64_t q0 = qpc_now();
+  D3D11_BOX bc{UINT(tri_base * 3 * sizeof(ResCorner)), 0, 0, UINT((tri_base + ntri) * 3 * sizeof(ResCorner)), 1, 1};
+  D3D11_BOX bt{UINT(tri_base * sizeof(ResTri)), 0, 0, UINT((tri_base + ntri) * sizeof(ResTri)), 1, 1};
+  ctx_->UpdateSubresource(res_corners_.Get(), 0, &bc, c, 0, 0);
+  ctx_->UpdateSubresource(res_tris_.Get(), 0, &bt, t, 0, 0);
+  res_stats_.upload_q += qpc_now() - q0;
+}
+
+void Renderer::res_colors(uint32_t tri_base, const uint32_t* rgba, uint32_t ntri) {
+  if (!res_ok_ || !ntri || tri_base + ntri > kResTris) return;
+  const int64_t q0 = qpc_now();
+  D3D11_BOX b{UINT(tri_base * 12), 0, 0, UINT((tri_base + ntri) * 12), 1, 1};
+  ctx_->UpdateSubresource(res_colors_.Get(), 0, &b, rgba, 0, 0);
+  res_stats_.upload_q += qpc_now() - q0;
+}
+
+uint32_t Renderer::res_instance(const ResInstance& inst) {
+  if (res_inst_cpu_.size() >= kResMaxInst) return ~0u;
+  res_inst_cpu_.push_back(inst);
+  return uint32_t(res_inst_cpu_.size() - 1);
+}
+
+// Index = (instance - batch base) << 23 | pool triangle << 2 | corner.
+void Renderer::res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale) {
+  if (cur_ui_) {
+    cur_ui_ = false;
+    dirty_ = true;
+  }
+  if (dirty_) snapshot();
+  if (!verts_.empty()) flush();  // Keep the draw order of same-state triangles.
+  if (!res_idx_.empty() && (inst - res_inst_base_ >= 512 || s_scale != res_st_[0] || t_scale != res_st_[1])) flush_res();
+  if (res_idx_.empty()) {
+    res_inst_base_ = inst;
+    res_st_[0] = s_scale, res_st_[1] = t_scale;
+  }
+  const uint32_t hi = (inst - res_inst_base_) << 23;
+  const size_t at = res_idx_.size();
+  res_idx_.resize(at + size_t(ntri) * 3);
+  uint32_t* out = res_idx_.data() + at;
+  for (uint32_t t = 0; t < ntri; ++t) {
+    const uint32_t v = hi | ((tri_base + t) << 2);
+    out[0] = v, out[1] = v | 1, out[2] = v | 2;
+    out += 3;
+  }
+}
+
+void Renderer::flush_res() {
+  if (!scene_rtv_ || !res_ok_ || snap_.ui || snap_.backdrop) {
+    res_idx_.clear();
+    return;
+  }
+  const int64_t q0 = qpc_now();
+  ++res_stats_.flushes;
+  res_stats_.indices += res_idx_.size();
+  if (res_inst_sent_ < res_inst_cpu_.size()) {
+    const size_t n = res_inst_cpu_.size() - res_inst_sent_;
+    if (res_map_inst_) {
+      D3D11_MAPPED_SUBRESOURCE m;
+      const D3D11_MAP mode = res_inst_sent_ == 0 ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+      if (SUCCEEDED(ctx_->Map(res_inst_.Get(), 0, mode, 0, &m))) {
+        std::memcpy(static_cast<ResInstance*>(m.pData) + res_inst_sent_, res_inst_cpu_.data() + res_inst_sent_,
+                    n * sizeof(ResInstance));
+        ctx_->Unmap(res_inst_.Get(), 0);
+      }
+    } else {
+      D3D11_BOX b{UINT(res_inst_sent_ * sizeof(ResInstance)), 0, 0, UINT(res_inst_cpu_.size() * sizeof(ResInstance)), 1, 1};
+      ctx_->UpdateSubresource(res_inst_.Get(), 0, &b, res_inst_cpu_.data() + res_inst_sent_, 0, 0);
+    }
+    res_inst_sent_ = res_inst_cpu_.size();
+  }
+  const int64_t q1 = qpc_now();
+  res_stats_.update_q += q1 - q0;
+  const UINT count = UINT(std::min<size_t>(res_idx_.size(), kResIbIndices));
+  D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
+  if (res_ib_offset_ + count > kResIbIndices) {
+    res_ib_offset_ = 0;
+    mode = D3D11_MAP_WRITE_DISCARD;
+  }
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(res_ib_.Get(), 0, mode, 0, &m))) {
+    res_idx_.clear();
+    return;
+  }
+  std::memcpy(static_cast<uint32_t*>(m.pData) + res_ib_offset_, res_idx_.data(), count * 4);
+  ctx_->Unmap(res_ib_.Get(), 0);
+  float cbv[8] = {2.0f / game_w_, 2.0f / game_h_, origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f, 0.0f,
+                  res_st_[0], res_st_[1], 0.0f, 0.0f};
+  std::memcpy(&cbv[6], &res_inst_base_, 4);
+  if (!res_cb_valid_ || std::memcmp(cbv, res_cb_, sizeof(cbv)) != 0) {
+    if (SUCCEEDED(ctx_->Map(cb_res_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+      std::memcpy(m.pData, cbv, sizeof(cbv));
+      ctx_->Unmap(cb_res_.Get(), 0);
+      std::memcpy(res_cb_, cbv, sizeof(cbv));
+      res_cb_valid_ = true;
+    }
+  }
+  const int64_t q2 = qpc_now();
+  res_stats_.map_q += q2 - q1;
+  bind_pipeline();
+  ID3D11BlendState* blend = nullptr;
+  ID3D11DepthStencilState* depth = nullptr;
+  bind_snapshot(&blend, &depth);
+  if (!res_bound_) {
+    ctx_->IASetInputLayout(nullptr);
+    ctx_->IASetIndexBuffer(res_ib_.Get(), DXGI_FORMAT_R32_UINT, 0);
+    ctx_->VSSetShader(vs_res_.Get(), nullptr, 0);
+    ctx_->VSSetConstantBuffers(4, 1, cb_res_.GetAddressOf());
+    ID3D11ShaderResourceView* srv[4] = {res_srv_[0].Get(), res_srv_[1].Get(), res_srv_[2].Get(), res_srv_[3].Get()};
+    ctx_->VSSetShaderResources(8, 4, srv);
+    res_bound_ = true;
+  }
+  bind_target(1);
+  ctx_->OMSetBlendState(blend, nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(depth, 0);
+  ctx_->DrawIndexed(count, res_ib_offset_, 0);
+  res_ib_offset_ += count;
+  res_idx_.clear();
+  res_stats_.draw_q += qpc_now() - q2;
 }
 
 void Renderer::detect_vertex_stride(int count, const GrVertex* list) {
@@ -1273,6 +1444,8 @@ void Renderer::swap() {
   const bool trace = config().trace_present;
   const int64_t t_enter = qpc_now();
   flush();
+  res_inst_cpu_.clear();
+  res_inst_sent_ = 0;
   gpu_mark(1);
   pace_frame();
   const int64_t t_paced = qpc_now();

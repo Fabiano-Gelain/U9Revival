@@ -88,6 +88,9 @@ struct Config {
   // in a vertex shader over cell geometry kept on the GPU (gpu_water.cpp); near translucent water stays
   // on the engine path.
   bool gpu_water = false;
+  // [Performance] GpuMeshes: fast-path meshes wholly in front of the near plane draw from geometry kept
+  // on the GPU (gpu_mesh.cpp, vs_res) instead of per-triangle CPU work; needs MeshFastPath (F7 toggles both).
+  bool gpu_meshes = false;
   // [Performance] LightingBudget: per-frame cap, in the engine's own relight units (0x4d8d10's return,
   // ~0.5 ms per 1000), for relighting geometry that was already lit; the rest waits for the next
   // frames. 0 = stock behavior (a global light change relights ~1000 meshes in one 20-40 ms frame).
