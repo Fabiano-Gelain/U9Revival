@@ -51,6 +51,7 @@ add_library(glide2x SHARED
   src/glide2x/glide_api.cpp
   src/glide2x/renderer.cpp
   src/glide2x/textures.cpp
+  src/glide2x/world_probe.cpp
   src/glide2x/window_input.cpp
   src/glide2x/input_trace.cpp
   src/glide2x/input_inject.cpp

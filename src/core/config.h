@@ -139,6 +139,7 @@ struct Config {
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).
   int benchmark = 0;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
   bool trace_follow = false;  // [Debug] TraceFollow: follow camera state per frame to u9r_follow.csv (follow_trace.cpp).
+  bool trace_world_gpu = false;  // [Debug] TraceWorldGpu: geometry residency and water/draw cost (world_probe.cpp).
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;

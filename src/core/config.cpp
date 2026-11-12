@@ -73,6 +73,7 @@ Config load() {
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   c.trace_pops = GetPrivateProfileIntW(L"Debug", L"TracePops", c.trace_pops, path) != 0;
+  c.trace_world_gpu = GetPrivateProfileIntW(L"Debug", L"TraceWorldGpu", c.trace_world_gpu, path) != 0;
   c.far_shake_fix = GetPrivateProfileIntW(L"World", L"FarShakeFix", c.far_shake_fix, path) != 0;
   c.trace_follow =GetPrivateProfileIntW(L"Debug", L"TraceFollow", c.trace_follow, path) != 0;
   c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path);

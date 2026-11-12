@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/renderer.h"
+#include "glide2x/world_probe.h"
 
 // Layouts and behavior are in docs/RE_NOTES.md (Mesh pipeline). This mirrors 0x5624e0 step by
 // step; only the final per-triangle call differs for triangles the fast path can take.
@@ -304,6 +305,8 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
     }
     frame_trace::mesh_begin(tris);
   }
+  const bool probe = world_probe::enabled() && at<uint8_t*>(mesh, 0xa8);
+  if (probe) world_probe::mesh_begin(mesh);
   const Config& cfg = config();
   const uint8_t* r = at<uint8_t*>(cam, 0x4);
   MeshReason why = kMeshOk;
@@ -324,6 +327,7 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   } else {
     draw_mesh(cam, mesh, false);
   }
+  if (probe) world_probe::mesh_end();
   stats_log();
   if (trace) frame_trace::mesh_end();
 }
@@ -332,7 +336,7 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
 
 void install() {
   const Config& cfg = config();
-  if (!cfg.mesh_fast_path && !cfg.verify_mesh_path && !cfg.trace_frames && !cfg.mesh_path_key) return;
+  if (!cfg.mesh_fast_path && !cfg.verify_mesh_path && !cfg.trace_frames && !cfg.mesh_path_key && !cfg.trace_world_gpu) return;
   g_fast_on = cfg.mesh_fast_path;
   static const uint8_t k_mesh[] = {0x81, 0xec, 0xf4, 0x00, 0x00, 0x00};
   hook::install(0x5624e0, k_mesh, &hk_mesh, &orig_mesh, "Camera::DrawMeshSoftware (0x5624e0)");

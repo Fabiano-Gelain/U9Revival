@@ -24,6 +24,7 @@
 #include "glide2x/proxy.h"
 #include "glide2x/resource_spin.h"
 #include "glide2x/texture_slots.h"
+#include "glide2x/world_probe.h"
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
   switch (reason) {
@@ -52,6 +53,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::pop_trace::install();
       u9r::follow_trace::install();
       u9r::camera_shake::install();
+      u9r::world_probe::install();
       u9r::frame_trace::install();
       break;
     case DLL_PROCESS_DETACH:
