@@ -1,6 +1,7 @@
 #include "glide2x/bench.h"
 
 #include <windows.h>
+#include <psapi.h>
 
 #include <cstdint>
 
@@ -66,14 +67,76 @@ void enter(int phase) {
   U9R_LOG("bench: phase %d", phase);
 }
 
+// Runs on the user's desktop: another window taking the foreground stops the route (u9.exe pauses
+// input when inactive). Log who took it and bring the game back; SetForegroundWindow from a background
+// process is refused unless the process just received input, hence the synthetic Alt tap.
+void keep_foreground() {
+  static int64_t last = 0;
+  const int64_t t = now_ms();
+  if (t - last < 500) return;
+  last = t;
+  HWND fg = GetForegroundWindow();
+  DWORD pid = 0;
+  if (fg) GetWindowThreadProcessId(fg, &pid);
+  if (pid == GetCurrentProcessId()) return;
+  HWND game = nullptr;
+  EnumWindows(
+      [](HWND w, LPARAM out) -> BOOL {
+        DWORD p = 0;
+        GetWindowThreadProcessId(w, &p);
+        if (p != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
+        *reinterpret_cast<HWND*>(out) = w;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&game));
+  char title[128] = {}, cls[64] = {};
+  if (fg) GetWindowTextA(fg, title, sizeof title), GetClassNameA(fg, cls, sizeof cls);
+  U9R_LOG("bench: foreground lost to pid %lu class '%s' title '%s'; restoring", pid, cls, title);
+  if (!game) return;
+  keybd_event(VK_MENU, 0, 0, 0);
+  keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+  SetForegroundWindow(game);
+}
+
+// Memory against the 2 GB address space of u9.exe (not large-address-aware) and how many map cells
+// hold object records: map [0xad127c], cells 0x28 bytes at +0x44 (width +0x4c, height +0x50), records
+// at cell +0x10 (0x573620).
+void log_memory() {
+  static int64_t last = 0;
+  const int64_t t = now_ms();
+  if (t - last < 2000) return;
+  last = t;
+  MEMORYSTATUSEX ms{sizeof(ms)};
+  GlobalMemoryStatusEx(&ms);
+  PROCESS_MEMORY_COUNTERS_EX pc{};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pc), sizeof(pc));
+  int cells = 0, total = 0;
+  if (auto* map = *reinterpret_cast<uint8_t**>(0xad127c)) {
+    auto* grid = *reinterpret_cast<uint8_t**>(map + 0x44);
+    const int w = *reinterpret_cast<int*>(map + 0x4c), h = *reinterpret_cast<int*>(map + 0x50);
+    if (grid && w > 0 && h > 0 && w * h < (1 << 20)) {
+      total = w * h;
+      for (int i = 0; i < total; ++i) cells += *reinterpret_cast<void**>(grid + i * 0x28 + 0x10) != nullptr;
+    }
+  }
+  U9R_LOG("mem: va_used %llu MB, private %llu MB, cells with records %d of %d",
+          (ms.ullTotalVirtual - ms.ullAvailVirtual) >> 20, uint64_t(pc.PrivateUsage) >> 20, cells, total);
+}
+
 }  // namespace
 
 bool active() { return config().benchmark != 0; }
 int phase() { return active() ? g_phase : 0; }
 
 void on_frame(int meshes_drawn) {
-  if (!active() || g_phase == kDone) return;
+  if (!active()) {
+    if (config().trace_frames) log_memory();  // Manual sessions: same memory/cell log.
+    return;
+  }
+  if (g_phase == kDone) return;
   const int64_t t = now_ms() - g_phase_start;
+  if (g_phase != kLoading) keep_foreground();
+  log_memory();
   if ((g_phase == kCuts || g_phase == kSpin || g_phase == kWalk) && now_ms() - g_route_start >= g_shots * kShotMs) {
     ++g_shots;
     glide::screenshot_capture();

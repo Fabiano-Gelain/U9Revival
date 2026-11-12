@@ -77,9 +77,15 @@ Config load() {
   c.trace_follow =GetPrivateProfileIntW(L"Debug", L"TraceFollow", c.trace_follow, path) != 0;
   c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path);
   if (c.benchmark) c.trace_frames = true;
+  GetPrivateProfileStringW(L"World", L"LodDistanceScale", L"0", buf, MAX_PATH, path);
+  c.lod_distance_scale = std::clamp(float(_wtof(buf)), 0.0f, 1000.0f);
+  GetPrivateProfileStringW(L"World", L"TerrainLodScale", L"1", buf, MAX_PATH, path);
+  c.terrain_lod_scale = std::clamp(float(_wtof(buf)), 0.0f, 1000.0f);
   GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
   c.fog_scale = std::max(float(_wtof(buf)), 0.0f);
   if (c.fog_scale == 0.0f) c.fog_scale = c.draw_distance > 0 ? std::max(c.draw_distance / 5000.0f, 1.0f) : 1.0f;
+  if (c.lod_distance_scale == 0.0f) c.lod_distance_scale = c.fog_scale;
+  if (c.terrain_lod_scale == 0.0f) c.terrain_lod_scale = c.lod_distance_scale;
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
   GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x7A", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.overlay_key = key;  // Accepts 0x7A or 122.

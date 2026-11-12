@@ -48,6 +48,14 @@ struct Config {
   // (full at ~5000 regardless of the far plane); 0 = auto: draw_distance / 5000, the game's
   // own top preset, so the fog keeps closing in at the far plane.
   float fog_scale = 0.0f;
+  // [World] LodDistanceScale: multiplies the distance at which buildings/objects switch to coarser
+  // models (Options.ini LODScale, read with atoi into camera +0x224), tuned for u9.exe's 2000-5000
+  // view. 0 = auto: fog_scale (the draw distance factor); 1 = stock. Cheap: x4 kept mesh time.
+  float lod_distance_scale = 0.0f;
+  // [World] TerrainLodScale: same for terrain cells (0x52bef0: levels at 3072/5120/6144 from the
+  // camera). Expensive: full-detail terrain goes through u9.exe's per-triangle path (x4: +25 ms per
+  // frame at CellRadius 20, user walk M8); 1 = stock, 0 = LodDistanceScale.
+  float terrain_lod_scale = 1.0f;
   // Options.ini LODsFromAvatar override: model LODs follow the Avatar's distance instead of the
   // orbiting camera's, so buildings stop switching models while the Avatar stands still.
   bool lods_from_avatar = true;

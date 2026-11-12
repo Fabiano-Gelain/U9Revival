@@ -82,6 +82,7 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [x] Expose the knobs in `u9remaster.ini` with defaults chosen from the measurements; verify the route again (no visible pops, frame budget held) — FadeInMs=300 default; user town walk 2026-11-10: no visible pops, interval p99 16.88 ms
 
 ## M8 — Visual polish and bugs
+- [x] No visible object loading, first step (user, 2026-11-11): memory is not the limit (CellRadius 20: 1448 cells, 961 MB of 2 GB); `[World] LodDistanceScale` (objects, auto = draw distance factor) and `TerrainLodScale` (default stock) push LOD switches out; CellRadius preload cuts pop-in to rare and distant. Full detail to 20000 costs ~50 ms/frame on u9.exe's CPU vertex path: the rest moves to M9 (GPU world renderer).
 - [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
 - [ ] Study: screen-space reflections on water — identify water surfaces in the draw stream (texture/state signature), check what the depth buffer and reconstructed normals give us, and evaluate SSR quality/cost against the original look
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
@@ -89,16 +90,25 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [ ] Objects and actors out of sync (two null-actor crashes guarded: 0x4f3bb0 at DrawDistance 20000, 0x4f7280 on a dialog skip; see RE_NOTES; unguarded: 0x4b5f99, actor object whose cell is not loaded, seen twice with `CellStreamUs` completing several cells per frame, which stays off until this is fixed): find the root cause (actor pool limit? streaming at long range?) and whether stock settings also hit it
 - [x] Camera shakes vertically: the game's own random camera shake, requested by far creatures (awake because of DrawDistance) with a negative magnitude (10 − dist/300, unclamped) that `rand % n` turns into a strong shake; `[World] FarShakeFix` ignores non-positive magnitudes (camera_shake.cpp, user-verified 2026-11-10).
 
-## M9 — Mouse and keyboard input
+## M9 — GPU world renderer (priority)
+Goal: DrawDistance 20000 with no visible loading and no LOD switches at 60+ fps. u9.exe transforms, lights and clips every vertex on one CPU core each frame; full-detail terrain/objects to 20000 cost ~50 ms/frame (RE_NOTES M8: LodDistanceScale 100, objects 49 ms, 12.8k terrain triangles through the per-triangle Glide path) while the GPU idles, and at that rate the one-cell-per-frame streaming falls behind. The engine stays the source of truth (which objects exist, where, LOD, textures); the renderer keeps their geometry on the GPU and does transform, lighting, fog and LOD in shaders.
+- [ ] RE the terrain draw path (hot spot 0x560680 inside DrawObjects, terrain levels 0x52bef0 / rebuild 0x52b770, height lookups 0x4e1210/0x4e1120) and the object/mesh data the GPU needs (mesh +0xa8 geometry, groups, vertex colors from the CPU lighting 0x4d7360)
+- [ ] GPU-resident meshes: upload each geometry once (keyed by geometry pointer + LOD), draw with per-object transforms instead of per-frame CPU vertex work; keep MeshFastPath as the fallback and VerifyMeshPath-style comparison
+- [ ] GPU terrain: cell terrain in vertex buffers at full detail to the draw distance (no 0x52bef0 switches)
+- [ ] Lighting and fog in shaders matching the engine's vertex lighting and fog table; then the "beautiful fog" for the far distance (user idea, M8)
+- [ ] Streaming that keeps up: more cell completions per frame once the CPU is free (CellStreamUs, needs the out-of-sync actor fix from M8)
+- [ ] Acceptance: town walk at DrawDistance 20000, CellRadius ≥ 20, no visible loading or LOD switches, frame p99 ≤ 16.9 ms
+
+## M10 — Mouse and keyboard input
 - [ ] Hook input path (DirectInput / window messages)
 - [ ] Mouse look smoothness: the game reads one WM_MOUSEMOVE per frame in 640x480 units (≈4 physical px per step at 2560 wide), so slow turns step; measure, then feed sub-unit raw input (see `VirtualCursor`). Same feel as stock nGlide.
 - [ ] Strafe while moving: allow forward/back and strafe keys at the same time (diagonal movement); find where the avatar movement code picks a single direction
 
-## M10 — Advanced rendering
+## M11 — Advanced rendering
 - [ ] Real shadow maps and per-pixel lighting (may replace the CPU vertex lighting from M6)
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 
-## M11 — Physics and interactivity (advanced)
+## M12 — Physics and interactivity (advanced)
 - [ ] Exact sweep-and-prune index for the collision lists (dialog hitches left after M6): a sorted per-axis index kept in sync with u9.exe's headless endpoint lists so walks from the list head (0x56eab0 park/unpark of objects without ground, 0x566360, 0x565800 scans) jump to their place while creating the same contacts in the same order (the two giant objects, extents ~20000, need separate handling); verify contact lists against the stock walk like `VerifyMeshPath`. Estimated 30-50% of the remaining dialog hitch frames (RE_NOTES M6).
 - [ ] Map object system and movement/collision code
 - [ ] Evaluate: live world behind the open journal instead of the frozen capture (journal mode stops world rendering in 0x561f40)

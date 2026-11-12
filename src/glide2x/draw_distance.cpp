@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "core/config.h"
@@ -27,6 +29,11 @@ constexpr uintptr_t kMaxObjCullSize = 0x98f7f4;
 // MaximumPortalRange (int); the spaces ctor 0x53b620 copies it to its float +0x1001c, used by the
 // portal test at 0x53c273 when a portal has no range of its own.
 constexpr uintptr_t kPortalRange = 0x98f924;
+// LODScale: the option's text buffer, parsed with atoi by the camera ctor (0x55e551) into camera +0x224.
+constexpr uintptr_t kLodScaleText = 0x990efc;
+// Terrain LOD level thresholds (floats, only read by 0x52bef0: level 0..3 by camera distance to the
+// cell center); a level change rebuilds the cell's terrain (0x52b770), visible as a switch.
+constexpr uintptr_t kTerrainLodThresholds = 0x74ce58;
 
 namespace {
 
@@ -35,6 +42,23 @@ LoadOptionsFn orig_load_options = nullptr;
 bool g_logged = false;
 bool g_cull_logged = false;
 int g_portal_range = 0;
+
+void apply_lod_scale() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  const float k = config().lod_distance_scale, kt = config().terrain_lod_scale;
+  auto* text = reinterpret_cast<char*>(kLodScaleText);
+  const int stock = std::max(std::atoi(text), 1);
+  const int scaled = std::max(int(stock * k + 0.5f), 1);
+  if (k != 1.0f) std::snprintf(text, 8, "%d", scaled);
+  float t[3];
+  std::memcpy(t, reinterpret_cast<void*>(kTerrainLodThresholds), sizeof t);
+  for (float& v : t) v *= kt;
+  if (kt != 1.0f) hook::write(kTerrainLodThresholds, t, sizeof t);
+  U9R_LOG("draw distance: LodDistanceScale %g: LODScale %d -> %d; TerrainLodScale %g: terrain LOD %g/%g/%g", k, stock,
+          k != 1.0f ? scaled : stock, kt, t[0], t[1], t[2]);
+}
 
 void apply() {
   auto* far_ = reinterpret_cast<int32_t*>(kFar);
@@ -66,6 +90,7 @@ void apply() {
     *reinterpret_cast<float*>(spaces + 0x1001c) = float(portal_new);
   }
   if (config().lods_from_avatar) *reinterpret_cast<int32_t*>(kLodsFromAvatar) = 1;
+  apply_lod_scale();
   if (d <= 0) return;
   *far_ = *dungeon = d;
   *middle = objects;
