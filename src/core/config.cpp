@@ -8,10 +8,32 @@
 namespace u9r {
 namespace {
 
-Config load() {
-  wchar_t path[MAX_PATH];
+void ini_path(wchar_t (&path)[MAX_PATH]) {
   GetModuleFileNameW(nullptr, path, MAX_PATH);
   if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9remaster.ini");
+}
+
+// [Post] tuning values, re-read in game by reload_post_config.
+void load_post(Config& c, const wchar_t* path) {
+  wchar_t buf[MAX_PATH];
+  GetPrivateProfileStringW(L"Post", L"FogHeight", L"3000", buf, MAX_PATH, path);
+  c.fog_height = std::max(float(_wtof(buf)), 0.0f);
+  GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
+  c.fog_edge = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"SsaoRadius", L"100", buf, MAX_PATH, path);
+  c.ssao_radius = std::clamp(float(_wtof(buf)), 1.0f, 1000.0f);
+  GetPrivateProfileStringW(L"Post", L"SsaoIntensity", L"1", buf, MAX_PATH, path);
+  c.ssao_intensity = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"SsaoDistance", L"3000", buf, MAX_PATH, path);
+  c.ssao_distance = std::max(float(_wtof(buf)), 1.0f);
+  c.ssao_half_res = GetPrivateProfileIntW(L"Post", L"SsaoHalfRes", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"SsaoMaxScreen", L"0.5", buf, MAX_PATH, path);
+  c.ssao_max_screen = std::clamp(float(_wtof(buf)), 0.01f, 1.0f);
+}
+
+Config load() {
+  wchar_t path[MAX_PATH];
+  ini_path(path);
 
   Config c;
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
@@ -19,6 +41,7 @@ Config load() {
   c.trace_present = GetPrivateProfileIntW(L"Debug", L"TracePresent", c.trace_present, path) != 0;
   c.trace_camera = GetPrivateProfileIntW(L"Debug", L"TraceCamera", c.trace_camera, path) != 0;
   c.trace_frames = GetPrivateProfileIntW(L"Debug", L"TraceFrames", c.trace_frames, path) != 0;
+  c.trace_post = GetPrivateProfileIntW(L"Debug", L"TracePost", c.trace_post, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
   c.trace_sample_after_ms = std::max(0, int(GetPrivateProfileIntW(L"Debug", L"TraceSampleAfterMs", 20, path)));
@@ -93,12 +116,11 @@ Config load() {
   if (c.lod_distance_scale == 0.0f) c.lod_distance_scale = c.fog_scale;
   if (c.terrain_lod_scale == 0.0f) c.terrain_lod_scale = c.lod_distance_scale;
   c.post_fog = GetPrivateProfileIntW(L"Post", L"Fog", c.post_fog, path) != 0;
-  GetPrivateProfileStringW(L"Post", L"FogHeight", L"3000", buf, MAX_PATH, path);
-  c.fog_height = std::max(float(_wtof(buf)), 0.0f);
-  GetPrivateProfileStringW(L"Post", L"FogHorizon", L"5", buf, MAX_PATH, path);
-  c.fog_horizon = std::clamp(float(_wtof(buf)), 0.0f, 90.0f);
-  GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
-  c.fog_edge = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  c.ssao = GetPrivateProfileIntW(L"Post", L"SSAO", c.ssao, path) != 0;
+  load_post(c, path);
+  c.ssao_debug = GetPrivateProfileIntW(L"Post", L"SsaoDebug", c.ssao_debug, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"SsaoDebugKey", L"0x73", buf, MAX_PATH, path);
+  if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.ssao_debug_key = key;
   GetPrivateProfileStringW(L"Post", L"ToggleKey", L"0x74", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.post_key = key;
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
@@ -124,11 +146,19 @@ Config load() {
   return c;
 }
 
-} // namespace
-
-const Config& config() {
-  static const Config c = load();
+Config& mutable_config() {
+  static Config c = load();
   return c;
+}
+
+}  // namespace
+
+const Config& config() { return mutable_config(); }
+
+void reload_post_config() {
+  wchar_t path[MAX_PATH];
+  ini_path(path);
+  load_post(mutable_config(), path);
 }
 
 } // namespace u9r

@@ -83,8 +83,13 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 
 ## M8 — Visual polish and bugs
 - [x] No visible object loading, first step (user, 2026-11-11): memory is not the limit (CellRadius 20: 1448 cells, 961 MB of 2 GB); `[World] LodDistanceScale` (objects, auto = draw distance factor) and `TerrainLodScale` (default stock) push LOD switches out; CellRadius preload cuts pop-in to rare and distant. Full detail to 20000 costs ~50 ms/frame on u9.exe's CPU vertex path: the rest moves to M9 (GPU world renderer).
-- [ ] Post-processing from depth: SSAO, fog, bloom, tonemapping (each optional)
+- [x] Post-processing infrastructure + SSAO (post.cpp, 2026-11-13): depth buffer readable (Voodoo W decoded), camera view from the first terrain cell; SSAO at full or half resolution (`[Post] SsaoHalfRes`; full: ~4.5 ms at 5120x2880 MSAA 4, half: ~3 ms, user-verified "ótimo" at full), F4 AO-only view, F5 toggle + live INI reload, `[Debug] TracePost` GPU timing
+- [x] Fog: height falloff and far-edge fade per fragment in ps_main (a post-pass fog over the depth buffer washed out translucent sprites such as the Torch light, and a sky horizon band was too strong: dropped)
+- [ ] Bloom and tonemapping (optional)
+- [ ] Quality presets for the post effects (user, 2026-11-13): e.g. SSAO off / half / full resolution and sample count, one INI setting
+- [ ] Hotkeys collide with the HUD item slots (F1-F12 use slots 1-12): hide U9Remaster's hotkeys from the game's keyboard input, or move them off the F-keys
 - [ ] Volumetric fog (user, 2026-11-13): nicer distance fog with depth/height falloff and light scattering, hiding the 8000 edge and the Middle 4000 object fade
+- [ ] God rays (user, 2026-11-13): screen-space light shafts from the sun's screen position over the sky/depth mask; needs the sun direction from u9.exe (shared with the fog's light scattering)
 - [ ] Study: screen-space reflections on water — identify water surfaces in the draw stream (texture/state signature), check what the depth buffer and reconstructed normals give us, and evaluate SSR quality/cost against the original look
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [x] Floor texture flickers just under the tavern main door: texture aliasing of a dark striped riser texture under `WorldFilter=nearest` (point filtering, no mip blend), not z-fighting; `WorldFilter=game` fixes it, and the new `WorldFilter=sharp` keeps crisp texels without the crawl (user-verified 2026-11-11). FrameProbe capture tool (`[Debug] FrameProbe`, tools/probe.py) added; a ROV tolerance depth test was tried and removed (RE_NOTES M8).
@@ -113,6 +118,7 @@ Drawing wakes objects in u9.exe, so 20000 changed gameplay: far objects activate
 - [ ] Strafe while moving: allow forward/back and strafe keys at the same time (diagonal movement); find where the avatar movement code picks a single direction
 
 ## M11 — Advanced rendering
+- [ ] Soft character shadows instead of the blob shadow (user, 2026-11-13): actor meshes (GPU-resident instances) drawn from the sun into a shadow map, applied in the post pass from reconstructed world positions (PCF), the blob batch suppressed by its signature
 - [ ] Real shadow maps and per-pixel lighting (may replace the CPU vertex lighting from M6)
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 

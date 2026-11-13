@@ -170,7 +170,7 @@ bool Renderer::init_device() {
   tex_arrays_on_ = config().texture_arrays;
   if (!make_buffer(kVbBytes, D3D11_BIND_VERTEX_BUFFER, vb_) ||
       !make_buffer(sizeof(DrawConstants), D3D11_BIND_CONSTANT_BUFFER, cb_draw_) ||
-      !make_buffer(17 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
+      !make_buffer(21 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_lfb_pick_)) {
@@ -425,6 +425,8 @@ void Renderer::release_targets() {
   post_.Reset();
   post_rtv_.Reset();
   post_srv_.Reset();
+  ao_[0] = AoTargets{};
+  ao_[1] = AoTargets{};
   readback_.Reset();
   lfb_pick_.Reset();
   lfb_pick_rtv_.Reset();
@@ -610,11 +612,6 @@ void Renderer::snapshot() {
   s.backdrop = is_backdrop() && backdrop_valid_;
   s.ui = cfg.separate_ui && cur_ui_ && st_.depth_mask && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
          st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA;
-
-  if ((st_.fog_mode & GR_FOG_MODE_MASK) == GR_FOG_WITH_TABLE && !s.ui) {
-    post_fog_seen_ = true;
-    post_fog_color_ = st_.fog_color;
-  }
 
   s.blend = uint32_t(st_.blend_rgb_src) | (st_.blend_rgb_dst << 8) | (st_.blend_a_src << 16) | (st_.blend_a_dst << 24);
   if (st_.depth_mode == GR_DEPTHBUFFER_DISABLE) {
@@ -1518,10 +1515,11 @@ void Renderer::fog_table(const uint8_t* table) {
   flush();
   std::memcpy(fog_table_, table, sizeof(fog_table_));
   if (dump_active_) dump_fog_table("fog table set");
-  float f[68] = {};
+  float f[84] = {};
   for (int i = 0; i < 64; ++i) f[i] = table[i] / 255.0f;
   f[64] = config().fog_scale;
-  f[65] = post_active() ? 1.0f : 0.0f;  // Table fog is applied by the post pass instead.
+  f[65] = post_fog_active() ? 1.0f : 0.0f;
+  std::memcpy(f + 68, fog_ext_, sizeof(fog_ext_));
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx_->Map(cb_fog_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     std::memcpy(m.pData, f, sizeof(f));
@@ -1651,6 +1649,7 @@ void Renderer::swap() {
   const int64_t t_paced = qpc_now();
 
   compose();
+  fog_view_update();
   post_frame_end();
   if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) probe_frame_end();
   float black[4] = {0, 0, 0, 1};

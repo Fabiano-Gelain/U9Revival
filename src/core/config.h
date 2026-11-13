@@ -39,15 +39,26 @@ struct Config {
   bool voodoo_depth = true;
   float world_lod_bias = 0.0f;  // Added to the game's LOD bias for 3D textures; negative = sharper.
 
-  // [Post] Fog: the game's table fog moves to a full-screen pass over the depth buffer, which adds
-  // height falloff (density halves every FogHeight world units above the camera, 0 = flat), fogs the
-  // sky near the horizon (FogHorizon degrees) and fades geometry fully into fog from FogEdge x far,
-  // so the far-plane edge and the terrain's alpha fade blend into the haze.
+  // [Post] Fog: the game's table fog (still per fragment in ps_main) gains height falloff (density
+  // halves every FogHeight world units above the camera, 0 = flat) and fades geometry fully into fog
+  // from FogEdge x far, hiding the far-plane edge.
   bool post_fog = true;
   float fog_height = 3000.0f;
-  float fog_horizon = 5.0f;
   float fog_edge = 0.85f;
-  int post_key = 0x74;  // VK_F5: toggle post-processing in game (A/B comparisons).
+  // [Post] SSAO: ambient occlusion from the depth buffer (u9.exe only has per-vertex lighting), over
+  // SsaoRadius world units, faded out toward SsaoDistance; SsaoDebug shows the AO term alone.
+  bool ssao = true;
+  float ssao_radius = 100.0f;
+  float ssao_intensity = 1.0f;
+  float ssao_distance = 3000.0f;
+  bool ssao_debug = false;
+  // [Post] SsaoHalfRes: occlusion computed at half the scene resolution and upsampled by depth (AO is
+  // low-frequency and blurred anyway); SsaoMaxScreen caps the radius on screen (fraction of the height).
+  bool ssao_half_res = true;
+  float ssao_max_screen = 0.5f;
+  bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
+  int post_key = 0x74;
+  int ssao_debug_key = 0x73;  // VK_F4: toggle the SSAO debug view in game.  // VK_F5: toggle post-processing in game (A/B comparisons).
 
   // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
   int draw_distance = 0;
@@ -177,5 +188,6 @@ struct Config {
 
 // Loads u9remaster.ini from the game directory; missing keys keep defaults.
 const Config& config();
+void reload_post_config();  // Re-reads the [Post] tuning values (fog/SSAO numbers) from the INI.
 
 } // namespace u9r

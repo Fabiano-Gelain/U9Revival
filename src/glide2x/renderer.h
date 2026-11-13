@@ -81,15 +81,15 @@ class Renderer {
   bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
   float object_fade() const { return object_fade_; }
 
-  // World->camera view of this frame for post-processing (post.cpp), from the first terrain cell
-  // drawn: its vertices are in world coordinates, so the camera's +0x44 matrix is the view matrix.
+  // Camera of this frame for post-processing (post.cpp): projection from the first mesh drawn, view
+  // matrix from the first terrain cell (world-coordinate vertices, so camera +0x44 is world -> camera).
   struct View {
     float m[12];     // 3x4 row-major world -> camera (x right, y depth, z up)
     float pos[3];    // camera +0xc4
     float proj[4];   // camera +8, +0xc, +0xa4, +0xa8 (sx = p0 * x / y + p2, sy = p3 - p1 * z / y)
     float far_d, oow_scale;
   };
-  void note_view(const View& v);
+  void note_view(const View& v, bool matrix);
   bool view_noted() const { return view_valid_; }
 
   // GPU water (gpu_water.cpp, vs_water in shaders.h): terrain cell geometry in fixed-size slots,
@@ -242,11 +242,14 @@ class Renderer {
   bool post_init();
   void post_targets();
   bool post_active() const;
+  bool post_fog_active() const;  // ps_main leaves table fog to the post pass.
   // Renders the scene through the post passes into post_; false leaves the scene as it is.
   bool post_run();
+  void post_pass(ID3D11RenderTargetView* rtv, ID3D11PixelShader* ps, ID3D11ShaderResourceView* ao);
   void post_poll_key();
   void post_frame_end();
   void post_sync_fog();  // Re-uploads the fog constants after post_active() changed.
+  void fog_view_update();  // Extended fog constants from this frame's camera, for the next frame.
   void bind_target(int target);
   void dump_note(const char* fmt, ...);
   void dump_poll();
@@ -422,13 +425,29 @@ class Renderer {
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
-  Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_;
+  Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_;
+  struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
+    Com<ID3D11Texture2D> lin, raw, ao;
+    Com<ID3D11RenderTargetView> lin_rtv, raw_rtv, ao_rtv;
+    Com<ID3D11ShaderResourceView> lin_srv, raw_srv, ao_srv;
+    UINT w = 0, h = 0;
+  } ao_[2];
+  struct PostTimer {
+    Com<ID3D11Query> disjoint, ts[4];
+    bool pending = false;
+  } post_timers_[4];
+  uint32_t post_timer_next_ = 0;
+  double post_ms_[3]{};
+  uint32_t post_ms_n_ = 0;
+  void post_time(int mark);
+  void post_time_collect();
   Com<ID3D11Buffer> cb_post_;
   View view_{};
-  bool view_valid_ = false;  // note_view ran this frame.
+  bool view_valid_ = false;  // View matrix noted this frame.
+  bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
-  bool post_fog_seen_ = false;  // A world batch used table fog this frame (skipped in ps_main).
-  GrColor_t post_fog_color_ = 0;
+  bool ssao_debug_ = false, ssao_debug_key_down_ = false;
+  float fog_ext_[16]{};  // fog_view, fog_inv2, fog_proj, fog_screen (shaders.h cbuffer Fog)
   void dump_reset_bounds() {
     dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;
     dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;

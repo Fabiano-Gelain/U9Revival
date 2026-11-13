@@ -19,7 +19,13 @@ cbuffer Draw : register(b0) {
 
 cbuffer Fog : register(b1) {
   float4 fog_table[16];  // 64 entries, 0..1
-  float4 fog_params;     // x: distance scale ([World] FogScale), y: 1 = table fog left to the post pass
+  float4 fog_params;     // x: distance scale ([World] FogScale), y: 1 = extended fog (fog_view)
+  // Extended fog (post.cpp fog_view_update, previous frame's camera): x: ln2 / FogHeight (0 = flat),
+  // y: oow scale (far / 65535), z: edge start / far, w: camera valid.
+  float4 fog_view;
+  float4 fog_inv2;    // camera -> world row giving world height per camera-space vector
+  float4 fog_proj;    // camera +8, +0xc, +0xa4, +0xa8
+  float4 fog_screen;  // game px per scene px (x, y), game height when the origin is lower left
 };
 
 Texture2D tex0 : register(t0);
@@ -207,6 +213,25 @@ float fog_from_table(float oow) {
   return lerp(f0, f1, frac(idx));
 }
 
+// The game's table fog with height falloff (density 2^(-dh / FogHeight) relative to the camera,
+// integrated along the ray: the table value at the distance with the same optical depth) and a fade
+// into fog toward the far plane. Per fragment, so translucent sprites and particles fog by their own
+// depth as the game does.
+float fog_extended(float oow, float2 px) {
+  float oow_eff = oow;
+  if (fog_params.y != 0 && fog_view.w != 0 && fog_view.x > 0) {
+    float2 g = px * fog_screen.xy;
+    if (fog_screen.z != 0) g.y = fog_screen.z - g.y;
+    float3 dc = float3((g.x - fog_proj.z) / fog_proj.x, 1.0, (fog_proj.w - g.y) / fog_proj.y);
+    float x = max(fog_view.x * dot(fog_inv2.xyz, dc) * (fog_view.y / max(oow, 1e-9)), -30.0);
+    float gg = abs(x) < 1e-4 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x;
+    oow_eff = oow / max(gg, 1e-6);
+  }
+  float f = fog_from_table(oow_eff);
+  if (fog_params.y != 0 && fog_view.z < 1.0) f = max(f, smoothstep(fog_view.z, 1.0, 1.0 / (65535.0 * max(oow, 1e-9))));
+  return f;
+}
+
 // Journal backdrop: the output-resolution copy of the frame taken when the game captured it,
 // sampled by screen position instead of the game's 640x480 capture texture.
 float4 ps_backdrop(PSIn i) : SV_Target {
@@ -267,7 +292,7 @@ PSOut ps_main(PSIn i) {
 
   uint fog_mode = flags.z & 0xff;
   if (fog_mode == 1) c.rgb = lerp(c.rgb, fog_color.rgb, i.color.a);
-  else if (fog_mode == 2 && fog_params.y == 0) c.rgb = lerp(c.rgb, fog_color.rgb, fog_from_table(i.oow));
+  else if (fog_mode == 2) c.rgb = lerp(c.rgb, fog_color.rgb, fog_extended(i.oow, i.pos.xy));
   PSOut o;
   o.color = c;
   o.depth = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
@@ -466,23 +491,29 @@ PSIn vs_water(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 }
 
 )hlsl" R"hlsl(
-// Post fog (post.cpp): the table fog ps_main would have applied, per depth sample, with height
-// falloff, a horizon band over the sky (depth cleared to 0) and a fade into fog toward the far plane.
+// Post-processing (post.cpp): SSAO from the depth buffer and a composite pass applying it. Camera
+// space: x right, y depth, z up (camera +0x44).
 cbuffer Post : register(b5) {
-  float4 p_inv0, p_inv1, p_inv2;  // rows of camera -> world (3x3; camera x right, y depth, z up)
-  float4 p_proj;    // camera +8, +0xc, +0xa4, +0xa8
-  float4 p_screen;  // game px per target px (x, y), game height when the origin is lower left, view valid
+  float4 p_inv0, p_inv1, p_inv2;  // rows of camera -> world (3x3)
+  float4 p_proj;    // camera +8, +0xc, +0xa4, +0xa8: sx = x * p.x / y + p.z, sy = p.w - z * p.y / y
+  float4 p_screen;  // game px per target px (x, y), game height when the origin is lower left, matrix valid
   float4 p_fog;     // x: ln2 / FogHeight (0 = flat), y: oow scale (far / 65535), z: edge start / far, w: sin(FogHorizon)
   float4 p_color;
-  uint4 p_info;     // x: VoodooDepth
+  uint4 p_info;     // x: VoodooDepth, y: fog, z: SSAO, w: SSAO debug view
+  float4 p_ao;      // x: radius (world units), y: intensity, z: fade start, w: fade end (camera depth)
+  float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
 Texture2DMS<float> p_depth : register(t6);
+float depth_at(int2 p) { return p_depth.Load(p, 0); }
 #else
 Texture2D<float4> p_scene : register(t5);
 Texture2D<float> p_depth : register(t6);
+float depth_at(int2 p) { return p_depth.Load(int3(p, 0)); }
 #endif
+Texture2D<float> p_ao_tex : register(t7);
+Texture2D<float> p_lin : register(t8);  // Camera depth at AO resolution (ps_ssao_depth), 0 = none.
 
 // Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
 float oow_from_depth(float v) {
@@ -495,48 +526,140 @@ float oow_from_depth(float v) {
   return temp / 4294967296.0;
 }
 
-float post_fog_amount(float oow, float3 dc) {
-  bool view = p_screen.w != 0;
-  // World height change per unit of camera depth along this pixel's ray.
-  float k = view ? dot(p_inv2.xyz, dc) : 0.0;
-  if (oow <= 0.0) {
-    if (!view || p_fog.w <= 0.0) return 0.0;
-    float3 wd = float3(dot(p_inv0.xyz, dc), dot(p_inv1.xyz, dc), k);
-    return 1.0 - smoothstep(0.0, p_fog.w, wd.z / length(wd));
-  }
-  float oow_eff = oow;
-  if (p_fog.x > 0.0 && view) {
-    // Density 2^(-dh / FogHeight) relative to the camera's height, integrated along the ray: the
-    // game's fog at the distance with the same optical depth.
-    float x = max(p_fog.x * k * (p_fog.y / oow), -30.0);
-    float g = abs(x) < 1e-4 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x;
-    oow_eff = oow / max(g, 1e-6);
-  }
-  float f = fog_from_table(oow_eff);
-  if (p_fog.z < 1.0) f = max(f, smoothstep(p_fog.z, 1.0, 1.0 / (65535.0 * oow)));
-  return f;
+float2 game_xy(float2 px) {
+  float2 g = px * p_screen.xy;
+  if (p_screen.z != 0) g.y = p_screen.z - g.y;
+  return g;
 }
 
+// Camera-space ray per unit of depth through game pixel g.
+float3 ray_at(float2 g) { return float3((g.x - p_proj.z) / p_proj.x, 1.0, (p_proj.w - g.y) / p_proj.y); }
+
+// Camera depth at a target pixel; 0 for sky, the HUD plane (1/w ~ 0.01, world < 2e-3) or off-screen
+// (out-of-range Load returns 0).
+float view_depth(int2 p) {
+  float oow = oow_from_depth(depth_at(p));
+  return (oow > 0.0 && oow < 2e-3) ? p_fog.y / oow : 0.0;
+}
+
+float3 view_pos(int2 p, float d) { return ray_at(game_xy(float2(p) + 0.5)) * d; }
+
+// Normal-oriented hemisphere SSAO. The Voodoo W depth steps by ~2.4e-4 of the distance, so normals
+// come from 2-pixel differences (the side with the smaller depth jump) and the occlusion bias is a
+// fraction of the depth well above that step.
+// Camera depth at AO resolution: one R32F read per tap instead of the multisampled W depth decode.
+float ps_ssao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  return view_depth(int2(pos.xy) * int(p_ao2.x));
+}
+
+float ao_depth(int2 q) { return p_lin.Load(int3(q, 0)); }  // Out of range reads 0.
+float3 ao_pos(int2 q, float d) { return ray_at(game_xy((float2(q) + 0.5) * p_ao2.x)) * d; }
+
+float ps_ssao(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = ao_depth(p);
+  if (d <= 0.0 || d >= p_ao.w) return 1.0;
+  float3 P = ao_pos(p, d);
+  float dr = ao_depth(p + int2(1, 0)), dl = ao_depth(p - int2(1, 0));
+  float du = ao_depth(p - int2(0, 1)), dd = ao_depth(p + int2(0, 1));
+  bool use_r = dr > 0 && (dl <= 0 || abs(dr - d) < abs(d - dl));
+  bool use_d = dd > 0 && (du <= 0 || abs(dd - d) < abs(d - du));
+  if ((!use_r && dl <= 0) || (!use_d && du <= 0)) return 1.0;
+  float3 tx = use_r ? ao_pos(p + int2(1, 0), dr) - P : P - ao_pos(p - int2(1, 0), dl);
+  float3 ty = use_d ? ao_pos(p + int2(0, 1), dd) - P : P - ao_pos(p - int2(0, 1), du);
+  float3 N = normalize(cross(tx, ty));
+  if (dot(N, P) > 0) N = -N;
+
+  float a = BAYER4[(p.y & 3) * 4 + (p.x & 3)] * (6.2831853 / 16.0);
+  float3 up = abs(N.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
+  float3 T = normalize(cross(up, N));
+  float3 B = cross(N, T);
+  float ca = cos(a), sa = sin(a);
+  float3 T2 = T * ca + B * sa, B2 = B * ca - T * sa;
+
+  // Up close the world radius covers hundreds of pixels and the taps scatter over the whole depth
+  // texture (cache misses); capped in screen space, near surfaces get a proportionally smaller radius.
+  float focal = p_proj.y / (p_screen.y * p_ao2.x);
+  float R = min(p_ao.x, p_ao2.y * d / focal);
+  float bias = max(0.03 * R, 0.002 * d);
+  float2 to_ao = 1.0 / (p_screen.xy * p_ao2.x);
+  float occ = 0.0;
+  const int NS = 16;
+  [unroll] for (int i = 0; i < NS; ++i) {
+    float t = (i + 0.5) / NS;
+    float phi = i * 2.3999632;
+    float cz = sqrt(1.0 - t);  // Cosine-weighted hemisphere.
+    float sr = sqrt(t);
+    float scale = lerp(0.15, 1.0, t * t);
+    float3 S = P + (T2 * (cos(phi) * sr) + B2 * (sin(phi) * sr) + N * cz) * (R * scale);
+    if (S.y <= 1.0) continue;
+    float2 g = float2(p_proj.x * S.x / S.y + p_proj.z, p_proj.w - p_proj.y * S.z / S.y);
+    if (p_screen.z != 0) g.y = p_screen.z - g.y;
+    float dq = ao_depth(int2(g * to_ao));
+    if (dq > 0.0 && dq < S.y - bias) occ += smoothstep(0.0, 1.0, R / abs(d - dq));
+  }
+  float ao = 1.0 - occ / NS;
+  return lerp(1.0, ao, 1.0 - smoothstep(p_ao.z, p_ao.w, d));
+}
+
+// 4x4 depth-aware box over the BAYER4 tile, which removes the rotation pattern exactly.
+float ps_ssao_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = ao_depth(p);
+  if (d <= 0.0) return 1.0;
+  float sum = 0.0, wsum = 0.0;
+  [unroll] for (int y = -1; y <= 2; ++y)
+    [unroll] for (int x = -1; x <= 2; ++x) {
+      int2 q = p + int2(x, y);
+      float dq = ao_depth(q);
+      float w = dq > 0.0 ? saturate(1.0 - abs(dq - d) / (0.02 * d)) : 0.0;
+      sum += p_ao_tex.Load(int3(q, 0)) * w;
+      wsum += w;
+    }
+  return wsum > 0.0 ? sum / wsum : 1.0;
+}
+
+// AO at a target pixel; at half resolution the 4 nearest AO texels, bilinear weights times depth
+// agreement, so occlusion does not bleed across silhouettes.
+float ao_at(int2 p) {
+  float r = 1.0;
+  float d = view_depth(p);
+  if (p_ao2.x <= 1.0) {
+    r = p_ao_tex.Load(int3(p, 0));
+  } else if (d > 0.0) {
+    float2 c = (float2(p) + 0.5) / p_ao2.x - 0.5;
+    int2 q = int2(floor(c));
+    float2 f = c - q;
+    float sum = 0.0, wsum = 0.0;
+    [unroll] for (int k = 0; k < 4; ++k) {
+      int2 o = int2(k & 1, k >> 1);
+      float dq = ao_depth(q + o);
+      float wb = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) + 1e-3;
+      float w = dq > 0.0 ? wb * saturate(1.0 - abs(dq - d) / (0.02 * d)) : 0.0;
+      sum += p_ao_tex.Load(int3(q + o, 0)) * w;
+      wsum += w;
+    }
+    if (wsum > 0.0) r = sum / wsum;
+  }
+  return r;
+}
+
+// Composite: the scene (multisample-resolved) darkened by the occlusion.
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
-  float2 g = pos.xy * p_screen.xy;
-  float sy = p_screen.z != 0 ? p_screen.z - g.y : g.y;
-  float3 dc = float3((g.x - p_proj.z) / p_proj.x, 1.0, (p_proj.w - sy) / p_proj.y);
+  float ao = lerp(1.0, ao_at(p), p_ao.y);
+  if (p_info.w != 0) return float4(ao.xxx, 1);
 #ifdef POST_MS
   uint w, h, n;
   p_scene.GetDimensions(w, h, n);
   float4 acc = 0;
-  for (uint i = 0; i < n; ++i) {
-    float4 c = p_scene.Load(p, i);
-    c.rgb = lerp(c.rgb, p_color.rgb, post_fog_amount(oow_from_depth(p_depth.Load(p, i)), dc));
-    acc += c;
-  }
-  return acc / n;
+  for (uint i = 0; i < n; ++i) acc += p_scene.Load(p, i);
+  float4 c = acc / n;
 #else
   float4 c = p_scene.Load(int3(p, 0));
-  c.rgb = lerp(c.rgb, p_color.rgb, post_fog_amount(oow_from_depth(p_depth.Load(int3(p, 0))), dc));
-  return c;
 #endif
+  c.rgb *= ao;
+  return c;
 }
 )hlsl";
 
