@@ -93,6 +93,23 @@ uint32_t g_call = 0;  // DrawObjects calls, for slot recency.
 int g_opaque_lit = -1, g_opaque_bright = -1;
 uint64_t g_stat_gpu = 0, g_stat_engine = 0, g_stat_uploads = 0, g_stat_lost = 0;
 uint64_t g_why[8] = {};
+// Engine-path water time per reason (QPC ticks) in the 5 s window, and the worst frame's total.
+int64_t g_why_q[8] = {}, g_frame_engine_q = 0, g_max_frame_engine_q = 0;
+// Portal test 0x53c7c0 thiscall(spaces, obj): objects in an interior space (obj +0x1c != -1) that
+// pass it, and all tested, per 5 s; worst frame's interior count.
+using PortalFn = int(__fastcall*)(void* spaces, void*, const uint8_t* obj);
+PortalFn orig_portal;
+uint64_t g_portal_tested = 0, g_portal_interior = 0, g_portal_interior_drawn = 0;
+uint32_t g_frame_interior = 0, g_max_frame_interior = 0;
+int __fastcall hk_portal(void* spaces, void* edx, const uint8_t* obj) {
+  const int r = orig_portal(spaces, edx, obj);
+  ++g_portal_tested;
+  if (at<int32_t>(obj, 0x1c) != -1) {
+    ++g_portal_interior;
+    if (r) ++g_portal_interior_drawn, ++g_frame_interior;
+  }
+  return r;
+}
 DWORD g_last_log = 0;
 
 void poll_toggle_key() {
@@ -334,7 +351,11 @@ void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
     ++g_stat_gpu;
   } else {
     ++g_stat_engine;
+    const int64_t e0 = now();
     orig_water(cam, edx, obj);
+    const int64_t dt = now() - e0;
+    g_why_q[why] += dt;
+    g_frame_engine_q += dt;
   }
   if (world_probe::enabled()) world_probe::note_water(obj, now() - t0, why == kGpu);
 }
@@ -434,8 +455,20 @@ void stats_log() {
           "near %llu slot %llu), uploads %llu, lost %llu",
           g_on ? "on" : "off", g_stat_gpu, g_stat_engine, g_why[kOff], g_why[kRasterizer], g_why[kMode],
           g_why[kOverride], g_why[kNotWater], g_why[kNear], g_why[kSlot], g_stat_uploads, g_stat_lost);
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  const double k = 1000.0 / double(f.QuadPart);
+  U9R_LOG("gpu water: engine-path ms in 5 s by reason: off %.1f rasterizer %.1f mode %.1f override %.1f not-water %.1f "
+          "near %.1f slot %.1f; worst frame %.1f ms. portal test: %llu objects, %llu in interiors, %llu of them drawn "
+          "(worst frame %u)",
+          g_why_q[kOff] * k, g_why_q[kRasterizer] * k, g_why_q[kMode] * k, g_why_q[kOverride] * k, g_why_q[kNotWater] * k,
+          g_why_q[kNear] * k, g_why_q[kSlot] * k, g_max_frame_engine_q * k, g_portal_tested, g_portal_interior,
+          g_portal_interior_drawn, g_max_frame_interior);
   g_stat_gpu = g_stat_engine = g_stat_uploads = g_stat_lost = 0;
   std::memset(g_why, 0, sizeof(g_why));
+  std::memset(g_why_q, 0, sizeof(g_why_q));
+  g_max_frame_engine_q = 0, g_max_frame_interior = 0;
+  g_portal_tested = g_portal_interior = g_portal_interior_drawn = 0;
 }
 
 uint64_t __fastcall draw_objects(void* cam, void* edx) {
@@ -450,6 +483,9 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
   const uint64_t r = g_prev_draw_objects(cam, edx);
   const int64_t t0 = now();
   draw_queued(static_cast<uint8_t*>(cam));
+  g_max_frame_engine_q = std::max(g_max_frame_engine_q, g_frame_engine_q);
+  g_max_frame_interior = std::max(g_max_frame_interior, g_frame_interior);
+  g_frame_engine_q = 0, g_frame_interior = 0;
   if (world_probe::enabled()) world_probe::note_water_flush(now() - t0);
   stats_log();
   return r;
@@ -464,6 +500,8 @@ void install() {
   g_slots.resize(kSlots);
   static const uint8_t k_water[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x20, 0x02, 0x00, 0x00};
   if (!hook::install(0x560680, k_water, &hk_water, &orig_water, "water pass (0x560680)")) return;
+  static const uint8_t k_portal[] = {0x8a, 0x91, 0x0c, 0x00, 0x01, 0x00};
+  hook::install(0x53c7c0, k_portal, &hk_portal, &orig_portal, "portal test (0x53c7c0)");
   // Chains whatever is in the camera vtable's DrawObjects slot (0x55fb40 or object_fade's wrapper).
   g_prev_draw_objects = *reinterpret_cast<DrawObjectsFn*>(uintptr_t(kDrawObjectsSlot));
   const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&draw_objects));

@@ -259,6 +259,8 @@ class Renderer {
   Com<ID3D11Texture2D> backdrop_;
   Com<ID3D11ShaderResourceView> backdrop_srv_;
   bool backdrop_valid_ = false;
+  bool backdrop_drawn_ = false;   // A backdrop batch was drawn this frame.
+  uint32_t backdrop_frame_ = 0;   // frame_index_ of the capture.
 
   // TracePresent GPU timing: disjoint + timestamps at frame start, scene end, present-pass end.
   struct GpuFrame {

@@ -819,6 +819,7 @@ void Renderer::flush_verts() {
   ID3D11BlendState* ui_blend =
       snap_.ui ? blend_state((snap_.blend & 0xffff) | (GR_BLEND_ONE << 16) | (GR_BLEND_ONE_MINUS_SRC_ALPHA << 24)) : nullptr;
   if (snap_.ui) ui_used_ = true;
+  if (snap_.backdrop) backdrop_drawn_ = true;
 
   size_t done = 0;
   while (done < verts_.size()) {
@@ -1607,6 +1608,10 @@ int64_t qpc_now() {
 }  // namespace
 
 void Renderer::swap() {
+  // The journal draws its capture every frame while open; a frame without it ends the backdrop, or
+  // later UI-plane draws of the same signature (the underwater sky overlay) would show the old capture.
+  if (backdrop_valid_ && !backdrop_drawn_ && backdrop_frame_ != frame_index_) backdrop_valid_ = false;
+  backdrop_drawn_ = false;
   ++frame_index_;
   if (!swapchain_) return;
   const bool trace = config().trace_present;
@@ -1773,6 +1778,7 @@ void Renderer::read_back() {
   compose();
   ctx_->CopyResource(backdrop_.Get(), final_.Get());
   backdrop_valid_ = true;
+  backdrop_frame_ = frame_index_;
   D3D11_VIEWPORT vp{0, 0, float(game_w_), float(game_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, lfb_pick_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
