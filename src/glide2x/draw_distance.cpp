@@ -267,6 +267,31 @@ void __fastcall actor_init(void* table, void* edx, uint8_t* actor) {
   orig_actor_init(table, edx, actor);
 }
 
+// 0x61de40 (227 callers) walks up to 16 actor records at this +0x248, maps each to its world object
+// with 0x4f1d90 and compares the object's type ([0xae7c7c] + type * 0x10 + 4) with the wanted one.
+// 0x4f1d90 returns 0 for an actor with no world object (the out-of-sync state of 0x4f3bb0), and
+// 0x61de92 read [0+0xa] (user crash 2026-11-12). A missing object cannot match: go to the next entry.
+uint32_t g_null_owner_skips = 0;
+void note_null_owner() {
+  if (g_null_owner_skips++ < 8) U9R_LOG("actor list walk (0x61de40): actor without world object skipped");
+}
+const void* g_owner_continue = reinterpret_cast<const void*>(0x61de96);
+const void* g_owner_next = reinterpret_cast<const void*>(0x61dea4);
+
+__declspec(naked) void owner_null_stub() {
+  __asm {
+    test eax, eax
+    jz skip
+    mov ebp, dword ptr ds:[0xae7c7c]
+    xor ecx, ecx
+    mov cx, word ptr [eax + 0xa]
+    jmp g_owner_continue
+  skip:
+    call note_null_owner
+    jmp g_owner_next
+  }
+}
+
 }  // namespace
 
 void install() {
@@ -276,6 +301,16 @@ void install() {
   hook::install(0x4f3bb0, k_actor_pos, &actor_pos, &orig_actor_pos, "actor position (0x4f3bb0)");
   static const uint8_t k_actor_init[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x57};
   hook::install(0x4f7280, k_actor_init, &actor_init, &orig_actor_init, "actor init (0x4f7280)");
+  {
+    // mov ebp, [0xae7c7c]; xor ecx, ecx; mov cx, [eax+0xa]
+    static const uint8_t k_owner[] = {0x8b, 0x2d, 0x7c, 0x7c, 0xae, 0x00, 0x33, 0xc9, 0x66, 0x8b, 0x48, 0x0a};
+    uint8_t jmp[sizeof(k_owner)];
+    std::memset(jmp, 0x90, sizeof(jmp));
+    jmp[0] = 0xe9;
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&owner_null_stub) - (0x61de8a + 5));
+    std::memcpy(jmp + 1, &rel, 4);
+    hook::patch(0x61de8a, k_owner, jmp, "actor list walk null object (0x61de8a)");
+  }
   if (config().draw_distance <= 0 && !config().lods_from_avatar && config().object_cull_size <= 0 &&
       config().portal_range <= 0)
     return;
