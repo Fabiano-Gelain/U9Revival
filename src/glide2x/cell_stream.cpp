@@ -11,6 +11,7 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "glide2x/bitmap_ids.h"
+#include "glide2x/cell_cache.h"
 
 namespace u9r::cell_stream {
 namespace {
@@ -90,6 +91,7 @@ int queue_len(uint8_t* map) {
 
 void __fastcall hk_update(void* map, void* edx, void* viewpoint, int a, int* b, int stream) {
   orig_update(map, edx, viewpoint, a, b, stream);
+  cell_cache::after_map_update(static_cast<uint8_t*>(map));
   auto* m = static_cast<uint8_t*>(map);
   if (!stream || !field<void*>(m, 0x60)) return;
   ++g_frames;

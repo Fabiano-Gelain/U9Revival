@@ -64,6 +64,7 @@ Config load() {
   c.gpu_meshes = GetPrivateProfileIntW(L"Performance", L"GpuMeshes", c.gpu_meshes, path) != 0;
   c.texture_arrays = GetPrivateProfileIntW(L"Performance", L"TextureArrays", c.texture_arrays, path) != 0;
   c.cell_keep_seconds = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepSeconds", c.cell_keep_seconds, path)));
+  c.cell_unload_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellUnloadBudget", c.cell_unload_budget, path)));
   c.cell_keep_max = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellKeepMax", c.cell_keep_max, path)));
   c.wake_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"WakeBudget", c.wake_budget, path)));
   c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));

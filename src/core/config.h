@@ -78,6 +78,10 @@ struct Config {
   // camera change. 0 = stock (unload at once). Only with DrawDistance > 0.
   int cell_keep_seconds = 0;
   int cell_keep_max = 1024;
+  // [Performance] CellUnloadBudget: at most this many active map cells are deactivated per frame when
+  // they leave the visible set; the rest stay active a few frames longer and go in later frames
+  // (cell_cache.cpp). 0 = stock (all at once: 140-230 cells, 15-60 ms on a camera cut).
+  int cell_unload_budget = 16;
   // [Performance] Replace the CRT __ftol (0x710e40, two fldcw per call, ~18% of render time at long
   // draw distances) with SSE3 fisttp. Same truncation and result.
   bool fast_ftol = true;
