@@ -40,6 +40,22 @@ struct Entry {
 };
 
 std::unordered_map<const uint8_t*, Entry> g_entries;
+// Direct-mapped front for g_entries (element pointers are stable): the map lookup alone was ~2.7% of
+// frame samples with ~1800 resident meshes drawn per frame (M9).
+struct CacheSlot {
+  const uint8_t* geo;
+  Entry* e;
+};
+CacheSlot g_cache[8192];
+CacheSlot& cache_slot(const uint8_t* geo) { return g_cache[(uintptr_t(geo) >> 4) & 8191]; }
+Entry* find(const uint8_t* geo) {
+  CacheSlot& c = cache_slot(geo);
+  if (c.geo == geo) return c.e;
+  auto it = g_entries.find(geo);
+  if (it == g_entries.end()) return nullptr;
+  c = {geo, &it->second};
+  return c.e;
+}
 Entry* g_last = nullptr;  // Entry of g_last_geo, the geometry last passed to prepare.
 const uint8_t* g_last_geo = nullptr;
 std::map<uint32_t, uint32_t> g_free;  // Pool offset -> size, coalesced.
@@ -83,6 +99,7 @@ bool alloc(uint32_t size, uint32_t& off) {
 void evict(const uint8_t* geo) {
   auto it = g_entries.find(geo);
   if (it == g_entries.end()) return;
+  if (cache_slot(geo).geo == geo) cache_slot(geo) = {};
   release(it->second.base, it->second.nt);
   g_used_tris -= it->second.nt;
   if (g_last == &it->second) g_last = nullptr;
@@ -179,15 +196,15 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
   if (!nt || !nv || !verts || !tris || nt > Renderer::kResTris / 8) return kNone;
   const uint64_t pos_hash = hash_positions(verts, nv);
 
-  auto it = g_entries.find(geo);
-  if (it != g_entries.end()) {
-    const Entry& e = it->second;
+  Entry* found = find(geo);
+  if (found) {
+    const Entry& e = *found;
     if (e.nt != nt || e.nv != nv || e.verts != verts || e.tris != tris || e.pos_hash != pos_hash) {
-      if (e.last == frame) rd.res_sync();  // Its pool range may still be queued in this frame's buckets.
-      evict(geo), it = g_entries.end();
+      if (e.last == frame) rd.res_sync();  // Its pool range may still be queued in the pending batch.
+      evict(geo), found = nullptr;
     }
   }
-  if (it == g_entries.end()) {
+  if (!found) {
     uint32_t off;
     if (!build_shape(geo, nt, nv) || !alloc_evicting(nt, off)) {
       ++g_failed;
@@ -196,12 +213,12 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
     rd.res_upload(off, g_corners.data(), g_tris.data(), nt);
     Entry e;
     e.base = off, e.nt = nt, e.nv = nv, e.verts = verts, e.tris = tris, e.pos_hash = pos_hash;
-    it = g_entries.emplace(geo, e).first;
+    found = &g_entries.emplace(geo, e).first->second;
     g_used_tris += nt;
     ++g_uploads;
     g_upload_tris += nt;
   }
-  Entry& e = it->second;
+  Entry& e = *found;
   g_last = &e, g_last_geo = geo;
   const uint32_t stamp = at<uint32_t>(geo, 4), lflags = at<uint32_t>(geo, 0);
   // Never-lit geometry (bit 1 clear) has no settled colors yet: re-send every frame until it is lit.
