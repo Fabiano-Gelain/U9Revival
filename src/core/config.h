@@ -44,6 +44,9 @@ struct Config {
   // [World] MiddleClippingPlaneDistance override: objects without the "far" flag (0x55fb40) clip here.
   // Their per-object CPU work dominates long views. 0 = draw_distance.
   int object_distance = 0;
+  // [World] DungeonDistance: DungeonClippingPlaneDistance override; -1 = DrawDistance, 0 = keep
+  // Options.ini (the game's sliders leave it at 2000).
+  int dungeon_distance = -1;
   // Stretches the game's fog with distance. The game builds its fog table in fixed world units
   // (full at ~5000 regardless of the far plane); 0 = auto: draw_distance / 5000, the game's
   // own top preset, so the fog keeps closing in at the far plane.

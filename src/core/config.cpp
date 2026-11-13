@@ -55,6 +55,7 @@ Config load() {
   c.world_lod_bias = std::clamp(float(_wtof(buf)), -4.0f, 4.0f);
   c.draw_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"DrawDistance", c.draw_distance, path), 0, 1000000);
   c.object_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"ObjectDistance", 0, path), 0, 1000000);
+  c.dungeon_distance = std::clamp<int>(int(GetPrivateProfileIntW(L"World", L"DungeonDistance", c.dungeon_distance, path)), -1, 1000000);
   c.lods_from_avatar = GetPrivateProfileIntW(L"World", L"LODsFromAvatar", c.lods_from_avatar, path) != 0;
   c.object_cull_size = std::max(0, int(GetPrivateProfileIntW(L"World", L"ObjectCullSize", c.object_cull_size, path)));
   c.portal_range = std::max(0, int(GetPrivateProfileIntW(L"World", L"PortalRange", c.portal_range, path)));

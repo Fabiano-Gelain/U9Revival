@@ -99,7 +99,12 @@ Goal: DrawDistance 20000 with no visible loading and no LOD switches at 60+ fps.
 - [x] Water mode 0x16 on the GPU (per-face texture/frame, ambient color) and an exact index for the collision narrow phase duplicate search (0x56c474); user walk 2026-11-12: p50 16.95 ms (at the 60 Hz pace), p90 27.6, p99 74.8, no visible differences
 - [ ] Lighting and fog in shaders matching the engine's vertex lighting and fog table; then the "beautiful fog" for the far distance (user idea, M8)
 - [ ] Streaming that keeps up: more cell completions per frame once the CPU is free (CellStreamUs, needs the out-of-sync actor fix from M8)
-- [ ] Acceptance: town walk at DrawDistance 20000, CellRadius ≥ 20, no visible loading or LOD switches, frame p99 ≤ 16.9 ms
+- [ ] Acceptance (rescoped 2026-11-13): play at the game's own maximum distance (Far 8000 / Middle 4000 from the options sliders, CellRadius 0, stock dungeon and portal range), stable, frame p99 ≤ 16.9 ms. The 20000 goal is parked: see docs/DRAW_DISTANCE.md and "Long draw distance" below
+
+## Long draw distance (parked, 2026-11-13)
+Drawing wakes objects in u9.exe, so 20000 changed gameplay: far objects activate cells, cuts flush hundreds of cells, actors and objects fall out of sync (crashes, broken saves). Everything known and tried is in docs/DRAW_DISTANCE.md.
+- [ ] Decouple view distance from simulation: draw far scenery from the renderer's own GPU data without the engine waking or activating anything there
+- [ ] Root-cause the actor/object desync (M8 item) before any long-range streaming change
 
 ## M10 — Mouse and keyboard input
 - [ ] Hook input path (DirectInput / window messages)

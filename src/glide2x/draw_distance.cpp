@@ -92,8 +92,11 @@ void apply() {
   if (config().lods_from_avatar) *reinterpret_cast<int32_t*>(kLodsFromAvatar) = 1;
   apply_lod_scale();
   if (d <= 0) return;
-  *far_ = *dungeon = d;
+  *far_ = d;
   *middle = objects;
+  // The game's own sliders never change the dungeon distance; -1 (default) follows DrawDistance.
+  const int dd = config().dungeon_distance;
+  if (dd != 0) *dungeon = dd > 0 ? dd : d;
 }
 
 // 0x4ff450 (thiscall, no args) parses Options.ini into the option table at 0x78b578. It runs after
