@@ -39,6 +39,16 @@ struct Config {
   bool voodoo_depth = true;
   float world_lod_bias = 0.0f;  // Added to the game's LOD bias for 3D textures; negative = sharper.
 
+  // [Post] Fog: the game's table fog moves to a full-screen pass over the depth buffer, which adds
+  // height falloff (density halves every FogHeight world units above the camera, 0 = flat), fogs the
+  // sky near the horizon (FogHorizon degrees) and fades geometry fully into fog from FogEdge x far,
+  // so the far-plane edge and the terrain's alpha fade blend into the haze.
+  bool post_fog = true;
+  float fog_height = 3000.0f;
+  float fog_horizon = 5.0f;
+  float fog_edge = 0.85f;
+  int post_key = 0x74;  // VK_F5: toggle post-processing in game (A/B comparisons).
+
   // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
   int draw_distance = 0;
   // [World] MiddleClippingPlaneDistance override: objects without the "far" flag (0x55fb40) clip here.

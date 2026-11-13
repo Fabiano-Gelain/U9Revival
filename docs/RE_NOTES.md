@@ -283,3 +283,8 @@ One line per confirmed fact. Format: `address | name | note`. Mark guesses with 
 | 0x53b620 | Spaces ctor | Interior spaces/portals (spaces.flx), portal range +0x1001c. |
 | 0x710e40 | __ftol (CRT) | Patched to fisttp (cpu_patches). |
 | 0x61da60 / 0x61dbe0 | cursor save / restore ? | Save GetCursorPos at +0x2a4/+0x2a8, later SetCursorPos back. |
+
+## Post-processing (M8, 2026-11-13)
+
+- World→camera view for post passes: camera +0x44 (3x4 row-major; rows camera x, depth y, up z) transforms object centers in world coordinates in the frustum test 0x5600d0 (0x560138) and terrain cell vertices (world coordinates) in 0x55fb40/the water pass, so captured at the first terrain mesh (geometry resource flags 0x300) of a frame it is the view matrix; camera position +0xc4, world up = z.
+- Scene depth = voodoo_w_depth(oow) (VoodooDepth) cleared to 0 in W mode; the inverse (12-bit mantissa) recovers oow to 1.2e-4 relative; geometry within ~0.02% of the far plane encodes as 0 like the cleared sky. Camera depth d = oow_scale / oow, d / far = 1 / (65535 · oow).

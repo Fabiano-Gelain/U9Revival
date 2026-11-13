@@ -19,7 +19,7 @@ cbuffer Draw : register(b0) {
 
 cbuffer Fog : register(b1) {
   float4 fog_table[16];  // 64 entries, 0..1
-  float4 fog_params;     // x: distance scale ([World] FogScale)
+  float4 fog_params;     // x: distance scale ([World] FogScale), y: 1 = table fog left to the post pass
 };
 
 Texture2D tex0 : register(t0);
@@ -267,7 +267,7 @@ PSOut ps_main(PSIn i) {
 
   uint fog_mode = flags.z & 0xff;
   if (fog_mode == 1) c.rgb = lerp(c.rgb, fog_color.rgb, i.color.a);
-  else if (fog_mode == 2) c.rgb = lerp(c.rgb, fog_color.rgb, fog_from_table(i.oow));
+  else if (fog_mode == 2 && fog_params.y == 0) c.rgb = lerp(c.rgb, fog_color.rgb, fog_from_table(i.oow));
   PSOut o;
   o.color = c;
   o.depth = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
@@ -465,6 +465,79 @@ PSIn vs_water(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   return o;
 }
 
+)hlsl" R"hlsl(
+// Post fog (post.cpp): the table fog ps_main would have applied, per depth sample, with height
+// falloff, a horizon band over the sky (depth cleared to 0) and a fade into fog toward the far plane.
+cbuffer Post : register(b5) {
+  float4 p_inv0, p_inv1, p_inv2;  // rows of camera -> world (3x3; camera x right, y depth, z up)
+  float4 p_proj;    // camera +8, +0xc, +0xa4, +0xa8
+  float4 p_screen;  // game px per target px (x, y), game height when the origin is lower left, view valid
+  float4 p_fog;     // x: ln2 / FogHeight (0 = flat), y: oow scale (far / 65535), z: edge start / far, w: sin(FogHorizon)
+  float4 p_color;
+  uint4 p_info;     // x: VoodooDepth
+};
+#ifdef POST_MS
+Texture2DMS<float4> p_scene : register(t5);
+Texture2DMS<float> p_depth : register(t6);
+#else
+Texture2D<float4> p_scene : register(t5);
+Texture2D<float> p_depth : register(t6);
+#endif
+
+// Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
+float oow_from_depth(float v) {
+  if (v <= 0.0) return 0.0;
+  if (p_info.x == 0) return v;
+  uint wf = (uint)round((1.0 - v) * 65536.0) - 1;
+  if (wf >= 0xffff) return 0.0;
+  uint e = wf >> 12;
+  uint temp = (1u << (31 - e)) | ((~wf & 0xfff) << (19 - e)) | (1u << (18 - e));
+  return temp / 4294967296.0;
+}
+
+float post_fog_amount(float oow, float3 dc) {
+  bool view = p_screen.w != 0;
+  // World height change per unit of camera depth along this pixel's ray.
+  float k = view ? dot(p_inv2.xyz, dc) : 0.0;
+  if (oow <= 0.0) {
+    if (!view || p_fog.w <= 0.0) return 0.0;
+    float3 wd = float3(dot(p_inv0.xyz, dc), dot(p_inv1.xyz, dc), k);
+    return 1.0 - smoothstep(0.0, p_fog.w, wd.z / length(wd));
+  }
+  float oow_eff = oow;
+  if (p_fog.x > 0.0 && view) {
+    // Density 2^(-dh / FogHeight) relative to the camera's height, integrated along the ray: the
+    // game's fog at the distance with the same optical depth.
+    float x = max(p_fog.x * k * (p_fog.y / oow), -30.0);
+    float g = abs(x) < 1e-4 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x;
+    oow_eff = oow / max(g, 1e-6);
+  }
+  float f = fog_from_table(oow_eff);
+  if (p_fog.z < 1.0) f = max(f, smoothstep(p_fog.z, 1.0, 1.0 / (65535.0 * oow)));
+  return f;
+}
+
+float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float2 g = pos.xy * p_screen.xy;
+  float sy = p_screen.z != 0 ? p_screen.z - g.y : g.y;
+  float3 dc = float3((g.x - p_proj.z) / p_proj.x, 1.0, (p_proj.w - sy) / p_proj.y);
+#ifdef POST_MS
+  uint w, h, n;
+  p_scene.GetDimensions(w, h, n);
+  float4 acc = 0;
+  for (uint i = 0; i < n; ++i) {
+    float4 c = p_scene.Load(p, i);
+    c.rgb = lerp(c.rgb, p_color.rgb, post_fog_amount(oow_from_depth(p_depth.Load(p, i)), dc));
+    acc += c;
+  }
+  return acc / n;
+#else
+  float4 c = p_scene.Load(int3(p, 0));
+  c.rgb = lerp(c.rgb, p_color.rgb, post_fog_amount(oow_from_depth(p_depth.Load(int3(p, 0))), dc));
+  return c;
+#endif
+}
 )hlsl";
 
 // Present and LFB-write passes: full-screen triangle sampling one texture.

@@ -82,6 +82,8 @@ Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* src, size_t len, const char
   return code;
 }
 
+}  // namespace
+
 // u9.exe's foreground window is its OFC frame (OFCBlackWindowClass), not the window Glide renders to,
 // so hotkeys check the owning process like screenshot_poll does.
 bool key_down_in_game(int vk) {
@@ -90,8 +92,6 @@ bool key_down_in_game(int vk) {
   GetWindowThreadProcessId(GetForegroundWindow(), &pid);
   return pid == GetCurrentProcessId();
 }
-
-}  // namespace
 
 // Never destroyed: releasing D3D/DXGI objects from DLL_PROCESS_DETACH (under the loader lock)
 // can deadlock and leave u9.exe running after exit. grGlideShutdown releases the GPU resources.
@@ -210,6 +210,7 @@ bool Renderer::init_device() {
   texmem_.init(device_.Get());
   overlay_ready_ = overlay_.init(device_.Get());
   overlay_on_ = config().overlay;
+  if (!post_init()) U9R_LOG("d3d11: post-processing unavailable");
   uint8_t zero_fog[64] = {};
   fog_table(zero_fog);
   return true;
@@ -295,9 +296,10 @@ bool Renderer::create_targets(HWND hwnd) {
   td.ArraySize = 1;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
   td.SampleDesc.Count = msaa_;
-  td.BindFlags = D3D11_BIND_RENDER_TARGET | (msaa_ > 1 ? 0 : D3D11_BIND_SHADER_RESOURCE);
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
   device_->CreateTexture2D(&td, nullptr, &scene_);
   device_->CreateRenderTargetView(scene_.Get(), nullptr, &scene_rtv_);
+  if (msaa_ > 1) device_->CreateShaderResourceView(scene_.Get(), nullptr, &scene_ms_srv_);
   td.SampleDesc.Count = 1;
   if (msaa_ > 1) {
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -308,10 +310,22 @@ bool Renderer::create_targets(HWND hwnd) {
   }
 
   td.SampleDesc.Count = msaa_;
-  td.Format = DXGI_FORMAT_D32_FLOAT;
-  td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  // Typeless so post-processing can read the depth (post.cpp).
+  td.Format = DXGI_FORMAT_R32_TYPELESS;
+  td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
   device_->CreateTexture2D(&td, nullptr, &depth_);
-  device_->CreateDepthStencilView(depth_.Get(), nullptr, &dsv_);
+  {
+    D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+    dv.Format = DXGI_FORMAT_D32_FLOAT;
+    dv.ViewDimension = msaa_ > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
+    device_->CreateDepthStencilView(depth_.Get(), &dv, &dsv_);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = DXGI_FORMAT_R32_FLOAT;
+    sv.ViewDimension = msaa_ > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    device_->CreateShaderResourceView(depth_.Get(), &sv, &depth_srv_);
+  }
+  post_targets();
 
   td.Width = scene_w_;
   td.Height = scene_h_;
@@ -406,6 +420,11 @@ void Renderer::release_targets() {
   final_srv_.Reset();
   depth_.Reset();
   dsv_.Reset();
+  depth_srv_.Reset();
+  scene_ms_srv_.Reset();
+  post_.Reset();
+  post_rtv_.Reset();
+  post_srv_.Reset();
   readback_.Reset();
   lfb_pick_.Reset();
   lfb_pick_rtv_.Reset();
@@ -591,6 +610,11 @@ void Renderer::snapshot() {
   s.backdrop = is_backdrop() && backdrop_valid_;
   s.ui = cfg.separate_ui && cur_ui_ && st_.depth_mask && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
          st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA;
+
+  if ((st_.fog_mode & GR_FOG_MODE_MASK) == GR_FOG_WITH_TABLE && !s.ui) {
+    post_fog_seen_ = true;
+    post_fog_color_ = st_.fog_color;
+  }
 
   s.blend = uint32_t(st_.blend_rgb_src) | (st_.blend_rgb_dst << 8) | (st_.blend_a_src << 16) | (st_.blend_a_dst << 24);
   if (st_.depth_mode == GR_DEPTHBUFFER_DISABLE) {
@@ -1497,6 +1521,7 @@ void Renderer::fog_table(const uint8_t* table) {
   float f[68] = {};
   for (int i = 0; i < 64; ++i) f[i] = table[i] / 255.0f;
   f[64] = config().fog_scale;
+  f[65] = post_active() ? 1.0f : 0.0f;  // Table fog is applied by the post pass instead.
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx_->Map(cb_fog_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     std::memcpy(m.pData, f, sizeof(f));
@@ -1547,7 +1572,8 @@ void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader*
 // final_ = scene (MSAA resolved, SSAA box-filtered to output size) + UI layer on top.
 void Renderer::compose() {
   flush();
-  if (msaa_ > 1) ctx_->ResolveSubresource(scene_resolve_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const bool post = post_run();
+  if (!post && msaa_ > 1) ctx_->ResolveSubresource(scene_resolve_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
   float params[4] = {1.0f / gamma_, float(scale_), 0, 0};
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx_->Map(cb_present_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -1557,7 +1583,8 @@ void Renderer::compose() {
   D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, final_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
-  draw_fullscreen(scene_srv_.Get(), scale_ > 1 ? ps_downsample_.Get() : ps_copy_.Get(), point_clamp_.Get());
+  draw_fullscreen(post ? post_srv_.Get() : scene_srv_.Get(), scale_ > 1 ? ps_downsample_.Get() : ps_copy_.Get(),
+                  point_clamp_.Get());
   if (ui_used_) draw_fullscreen(ui_srv_.Get(), ps_copy_.Get(), point_clamp_.Get(), premultiplied_.Get());
 }
 
@@ -1624,6 +1651,7 @@ void Renderer::swap() {
   const int64_t t_paced = qpc_now();
 
   compose();
+  post_frame_end();
   if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) probe_frame_end();
   float black[4] = {0, 0, 0, 1};
   ctx_->OMSetRenderTargets(1, backbuffer_rtv_.GetAddressOf(), nullptr);
@@ -1649,6 +1677,7 @@ void Renderer::swap() {
     }
     tex_array_key_down_ = down;
   }
+  post_poll_key();
   bool key = key_down_in_game(config().overlay_key);
   if (key && !overlay_key_down_) overlay_on_ = !overlay_on_;
   overlay_key_down_ = key;

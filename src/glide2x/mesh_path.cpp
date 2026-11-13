@@ -220,6 +220,20 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
   const uint8_t* verts = at<uint8_t*>(geo, 0x24);
   const uint32_t groups = at<uint32_t>(geo, 0x18);
   const uint32_t clip_flags = at<uint32_t>(cam, 0x10);
+  if (!cam_space && !rd.view_noted()) {
+    const uint8_t* const* rslot = at<const uint8_t* const*>(geo, 0x30);
+    const uint8_t* res = rslot ? *rslot : nullptr;
+    if (res && (at<uint32_t>(res + at<uint32_t>(geo, 0x34), 0) & 0x300) == 0x300) {
+      Renderer::View v{};
+      std::memcpy(v.m, cam + 0x44, sizeof(v.m));
+      std::memcpy(v.pos, cam + 0xc4, sizeof(v.pos));
+      v.proj[0] = at<float>(cam, 8), v.proj[1] = at<float>(cam, 0xc), v.proj[2] = at<float>(cam, 0xa4),
+      v.proj[3] = at<float>(cam, 0xa8);
+      v.far_d = at<float>(r, kRFar);
+      v.oow_scale = at<float>(r, kROowScale);
+      rd.note_view(v);
+    }
+  }
 
   const float near_d = at<float>(r, kRNear);
   const float far_d = (clip_flags & 0x20) ? at<float>(r, kRFar) : at<float>(r, kRMiddle);
