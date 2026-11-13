@@ -91,6 +91,9 @@ struct Config {
   // [Performance] GpuMeshes: fast-path meshes wholly in front of the near plane draw from geometry kept
   // on the GPU (gpu_mesh.cpp, vs_res) instead of per-triangle CPU work; needs MeshFastPath (F7 toggles both).
   bool gpu_meshes = false;
+  // [Performance] TextureArrays: GPU-resident batches that differ only in their TMU0 texture (same
+  // size) sample it from a texture array slice and stay one draw (F8 toggles).
+  bool texture_arrays = true;
   // [Performance] LightingBudget: per-frame cap, in the engine's own relight units (0x4d8d10's return,
   // ~0.5 ms per 1000), for relighting geometry that was already lit; the rest waits for the next
   // frames. 0 = stock behavior (a global light change relights ~1000 meshes in one 20-40 ms frame).
@@ -136,6 +139,7 @@ struct Config {
   bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
   int mesh_path_key = 0x76;   // VK_F7: toggle MeshFastPath in game (A/B comparisons).
   int gpu_water_key = 0x75;   // VK_F6: toggle GpuWater in game.
+  int texture_array_key = 0x77;  // VK_F8: toggle TextureArrays in game (A/B: the image must not change).
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.
   double mouse_scale = 0.33;  // Virtual cursor pixels (game resolution) per raw mouse count.

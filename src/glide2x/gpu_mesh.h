@@ -10,6 +10,9 @@ constexpr uint32_t kNone = ~0u;
 // Pool triangle index of geo's triangle 0, current for this frame; kNone if it cannot be resident or
 // some triangle needs the engine's second pass (then the caller draws it on the CPU).
 uint32_t prepare(const uint8_t* geo, uint32_t frame);
+// Draw order of a terrain cell's groups (geo just passed to prepare): sorted by state descriptor
+// (texture id, flags, alpha, frame), stable; cached per geometry until a group word changes.
+const uint16_t* terrain_order(const uint8_t* geo, const uint8_t* groups, uint32_t count);
 void stats_log();
 
 }  // namespace u9r::gpu_mesh

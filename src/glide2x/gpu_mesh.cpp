@@ -25,7 +25,6 @@ T at(const void* base, uintptr_t off) {
   return v;
 }
 
-uint64_t mix(uint64_t h, uint32_t w) { return (h ^ w) * 0x100000001b3ull; }
 
 struct Entry {
   uint32_t base = 0, nt = 0, nv = 0;
@@ -35,9 +34,14 @@ struct Entry {
   uint32_t light_stamp = 0, light_flags = 0;
   uint32_t last = 0;
   bool colors_valid = false, second = false;
+  // terrain_order cache: group words it was sorted from, and the order.
+  std::vector<uint8_t> group_words;
+  std::vector<uint16_t> order;
 };
 
 std::unordered_map<const uint8_t*, Entry> g_entries;
+Entry* g_last = nullptr;  // Entry of g_last_geo, the geometry last passed to prepare.
+const uint8_t* g_last_geo = nullptr;
 std::map<uint32_t, uint32_t> g_free;  // Pool offset -> size, coalesced.
 bool g_init = false;
 uint32_t g_frame = 0;
@@ -81,6 +85,7 @@ void evict(const uint8_t* geo) {
   if (it == g_entries.end()) return;
   release(it->second.base, it->second.nt);
   g_used_tris -= it->second.nt;
+  if (g_last == &it->second) g_last = nullptr;
   g_entries.erase(it);
 }
 
@@ -103,11 +108,16 @@ bool alloc_evicting(uint32_t size, uint32_t& off) {
   return alloc(size, off);
 }
 
+// Two independent 32-bit lanes: a 64-bit multiply is a call (_allmul) on x86, ~1% of frame samples.
 uint64_t hash_positions(const uint8_t* verts, uint32_t nv) {
-  uint64_t h = 0xcbf29ce484222325ull;
+  uint32_t a = 2166136261u, b = 0x9e3779b9u;
   const uint32_t* v = reinterpret_cast<const uint32_t*>(verts);
-  for (uint32_t i = 0; i < nv; ++i, v += 6) h = mix(mix(mix(h, v[0]), v[1]), v[2]);
-  return h;
+  for (uint32_t i = 0; i < nv; ++i, v += 6) {
+    a = (((a ^ v[0]) * 16777619u ^ v[1]) * 16777619u ^ v[2]) * 16777619u;
+    b = ((b + v[0]) * 0x85ebca6bu + v[1]) * 0xc2b2ae35u + v[2];
+    b = (b << 13) | (b >> 19);
+  }
+  return (uint64_t(a) << 32) | b;
 }
 
 bool build_shape(const uint8_t* geo, uint32_t nt, uint32_t nv) {
@@ -172,7 +182,10 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
   auto it = g_entries.find(geo);
   if (it != g_entries.end()) {
     const Entry& e = it->second;
-    if (e.nt != nt || e.nv != nv || e.verts != verts || e.tris != tris || e.pos_hash != pos_hash) evict(geo), it = g_entries.end();
+    if (e.nt != nt || e.nv != nv || e.verts != verts || e.tris != tris || e.pos_hash != pos_hash) {
+      if (e.last == frame) rd.res_sync();  // Its pool range may still be queued in this frame's buckets.
+      evict(geo), it = g_entries.end();
+    }
   }
   if (it == g_entries.end()) {
     uint32_t off;
@@ -189,16 +202,37 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
     g_upload_tris += nt;
   }
   Entry& e = it->second;
-  e.last = frame;
+  g_last = &e, g_last_geo = geo;
   const uint32_t stamp = at<uint32_t>(geo, 4), lflags = at<uint32_t>(geo, 0);
   // Never-lit geometry (bit 1 clear) has no settled colors yet: re-send every frame until it is lit.
   if (!e.colors_valid || stamp != e.light_stamp || lflags != e.light_flags || !(lflags & 2)) {
+    if (e.colors_valid && e.last == frame) rd.res_sync();
     e.second = build_colors(tris, nt);
     rd.res_colors(e.base, g_rgba.data(), nt);
     e.light_stamp = stamp, e.light_flags = lflags, e.colors_valid = true;
     ++g_color_uploads;
   }
+  e.last = frame;
   return e.second ? kNone : e.base;
+}
+
+const uint16_t* terrain_order(const uint8_t* geo, const uint8_t* groups, uint32_t count) {
+  if (!g_last || g_last_geo != geo) return nullptr;
+  Entry& e = *g_last;
+  const size_t bytes = size_t(count) * 0x18;
+  if (e.order.size() == count && e.group_words.size() == bytes && std::memcmp(e.group_words.data(), groups, bytes) == 0)
+    return e.order.data();
+  e.group_words.assign(groups, groups + bytes);
+  e.order.resize(count);
+  for (uint32_t i = 0; i < count; ++i) e.order[i] = uint16_t(i);
+  std::stable_sort(e.order.begin(), e.order.end(), [&](uint16_t a, uint16_t b) {
+    const uint8_t* ga = groups + a * 0x18;
+    const uint8_t* gb = groups + b * 0x18;
+    const int c = std::memcmp(ga, gb, 8);  // texture id, flags
+    if (c) return c < 0;
+    return std::memcmp(ga + 0xc, gb + 0xc, 0xc) < 0;  // alpha, frame, rest (not first/count)
+  });
+  return e.order.data();
 }
 
 void stats_log() {

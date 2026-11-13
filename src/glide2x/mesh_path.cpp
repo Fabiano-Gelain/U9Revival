@@ -70,7 +70,10 @@ bool g_fast_on = false;
 bool g_gpu_meshes = false;
 uint64_t g_gpu_groups = 0, g_gpu_tris = 0, g_gpu_meshes_n = 0, g_cpu_near = 0;
 int64_t g_prepare_q = 0, g_push_q = 0;
-uint64_t g_groups_skipped = 0;
+uint64_t g_groups_skipped = 0, g_terrain_meshes = 0, g_terrain_groups = 0;
+// QueryPerformanceCounter per group cost ~10% of all frame samples (2026-11-11 walk, ~25k groups per
+// frame): CPU timing of the resident path only with [Debug] TraceWorldGpu.
+bool g_timing = false;
 
 int64_t qpc() {
   LARGE_INTEGER t;
@@ -168,10 +171,18 @@ void stats_log() {
     QueryPerformanceFrequency(&f);
     const double k = 1000.0 / double(f.QuadPart);
     Renderer::ResStats& rs = glide::renderer().res_stats();
-    U9R_LOG("mesh path: GPU meshes %llu groups %llu (state calls skipped %llu) tris %llu, CPU near %llu; ms in 5 s: prepare %.1f, push %.1f "
-            "(flushes %llu, indices %llu: update %.1f, map %.1f, draw %.1f), uploads %.1f",
-            g_gpu_meshes_n, g_gpu_groups, g_groups_skipped, g_gpu_tris, g_cpu_near, g_prepare_q * k, g_push_q * k, rs.flushes, rs.indices,
-            rs.update_q * k, rs.map_q * k, rs.draw_q * k, rs.upload_q * k);
+    U9R_LOG("mesh path: terrain meshes %llu groups %llu; resident batch ends %llu, only TMU0 texture differs %llu "
+            "(same size) + %llu (other size)",
+            g_terrain_meshes, g_terrain_groups, rs.changes, rs.tex_only, rs.tex_size);
+    U9R_LOG("mesh path: texture array slices filled %llu, evicted %llu (since start)",
+            glide::renderer().tex_array_copies(), glide::renderer().tex_array_evictions());
+    g_terrain_meshes = g_terrain_groups = 0;
+    U9R_LOG("mesh path: GPU meshes %llu groups %llu (state calls skipped %llu) tris %llu, CPU near %llu; draws %llu (tris "
+            "%llu)",
+            g_gpu_meshes_n, g_gpu_groups, g_groups_skipped, g_gpu_tris, g_cpu_near, rs.flushes, rs.tris);
+    if (g_timing)
+      U9R_LOG("mesh path: ms in 5 s: prepare %.1f, push %.1f (update %.1f, map %.1f, draw %.1f), uploads %.1f",
+              g_prepare_q * k, g_push_q * k, rs.update_q * k, rs.map_q * k, rs.draw_q * k, rs.upload_q * k);
     g_gpu_meshes_n = g_gpu_groups = g_gpu_tris = g_cpu_near = 0;
     g_prepare_q = g_push_q = 0;
     g_groups_skipped = 0;
@@ -225,11 +236,14 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
   if (g_gpu_meshes && !verify && fast_planes && !cam_space && rd.fast_path_ok()) {
     const uint32_t nv = at<uint32_t>(geo, 0x10);
     float dmin = 1e30f;
-    for (uint32_t i = 0; i < nv; ++i) dmin = std::min(dmin, at<float>(verts, i * 0x18 + 0x10));
-    const int64_t q0 = qpc();
+    for (uint32_t i = 0; i < nv; ++i) {
+      const float d = at<float>(verts, i * 0x18 + 0x10);
+      dmin = std::min(dmin, d);
+    }
+    const int64_t q0 = g_timing ? qpc() : 0;
     if (nv && dmin >= near_d && dmin >= oow_scale / 0.002f) res_base = gpu_mesh::prepare(geo, rd.frame_index());
     else ++g_cpu_near;
-    g_prepare_q += qpc() - q0;
+    if (g_timing) g_prepare_q += qpc() - q0;
     if (res_base != gpu_mesh::kNone) {
       Renderer::ResInstance in{};
       std::memcpy(in.m, cam + 0x44, sizeof(in.m));
@@ -252,25 +266,17 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
   // their state descriptor gives the same image with consecutive equal states merged into one draw.
   // Other meshes keep their order (coplanar decal groups rely on it).
   const uint8_t* const group0 = group;
-  uint16_t order[256];
-  bool sorted = false;
+  const uint16_t* order = nullptr;
   if (res_base != gpu_mesh::kNone && groups <= 256 && groups > 1) {
     const uint8_t* const* rslot = at<const uint8_t* const*>(geo, 0x30);
     const uint8_t* res = rslot ? *rslot : nullptr;
     if (res && (at<uint32_t>(res + at<uint32_t>(geo, 0x34), 0) & 0x300) == 0x300) {
-      for (uint32_t i = 0; i < groups; ++i) order[i] = uint16_t(i);
-      auto key_less = [&](uint16_t a, uint16_t b) {
-        const uint8_t* ga = group0 + a * 0x18;
-        const uint8_t* gb = group0 + b * 0x18;
-        const int c = std::memcmp(ga, gb, 8);  // texture id, flags
-        if (c) return c < 0;
-        return std::memcmp(ga + 0xc, gb + 0xc, 0xc) < 0;  // alpha, frame, rest (not first/count)
-      };
-      std::stable_sort(order, order + groups, key_less);
-      sorted = true;
+      order = gpu_mesh::terrain_order(geo, group0, groups);
+      ++g_terrain_meshes;
+      g_terrain_groups += groups;
     }
   }
-
+  const bool sorted = order != nullptr;
   V13 v[3]{};  // Like the original's stack slots, fields not rewritten keep the previous triangle's values.
   const uint8_t* prev_group = nullptr;
   for (uint32_t gi = 0; gi < groups; ++gi, group += 0x18) {
@@ -298,10 +304,10 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
         }
         const uint8_t* ti_info = at<uint8_t*>(r, kRTexInfo);
         const bool textured = at<uint32_t>(r, kRFlags) & kFlagTextured;
-        const int64_t q0 = qpc();
+        const int64_t q0 = g_timing ? qpc() : 0;
         rd.res_push(res_base + at<uint16_t>(group, 8), count, res_inst,
                     textured ? float(at<uint32_t>(ti_info, 0x24)) : 0.0f, textured ? float(at<uint32_t>(ti_info, 0x28)) : 0.0f);
-        g_push_q += qpc() - q0;
+        if (g_timing) g_push_q += qpc() - q0;
         ++g_gpu_groups;
         g_gpu_tris += count;
         continue;
@@ -445,9 +451,11 @@ void install() {
   if (!cfg.mesh_fast_path && !cfg.verify_mesh_path && !cfg.trace_frames && !cfg.mesh_path_key && !cfg.trace_world_gpu) return;
   g_fast_on = cfg.mesh_fast_path;
   g_gpu_meshes = cfg.gpu_meshes;
+  g_timing = cfg.trace_world_gpu;
+  glide::renderer().set_res_timing(g_timing);
   static const uint8_t k_mesh[] = {0x81, 0xec, 0xf4, 0x00, 0x00, 0x00};
   hook::install(0x5624e0, k_mesh, &hk_mesh, &orig_mesh, "Camera::DrawMeshSoftware (0x5624e0)");
-  U9R_LOG("mesh path: fast=%d verify=%d", cfg.mesh_fast_path, cfg.verify_mesh_path);
+  U9R_LOG("mesh path: fast=%d verify=%d gpu=%d", cfg.mesh_fast_path, cfg.verify_mesh_path, cfg.gpu_meshes);
 }
 
 }  // namespace u9r::mesh_path

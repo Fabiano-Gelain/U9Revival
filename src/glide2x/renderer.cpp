@@ -130,7 +130,11 @@ bool Renderer::init_device() {
   auto vsw = compile(kShaderSource, sizeof(kShaderSource) - 1, "vs_water", "vs_5_0");
   if (vsw) device_->CreateVertexShader(vsw->GetBufferPointer(), vsw->GetBufferSize(), nullptr, &vs_water_);
   auto vsr = compile(kShaderSource, sizeof(kShaderSource) - 1, "vs_res", "vs_5_0");
-  if (vsr) device_->CreateVertexShader(vsr->GetBufferPointer(), vsr->GetBufferSize(), nullptr, &vs_res_);
+  if (vsr) {
+    const D3D11_INPUT_ELEMENT_DESC le[] = {{"LIST", 0, DXGI_FORMAT_R32G32_UINT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+    if (SUCCEEDED(device_->CreateInputLayout(le, 1, vsr->GetBufferPointer(), vsr->GetBufferSize(), &res_layout_)))
+      device_->CreateVertexShader(vsr->GetBufferPointer(), vsr->GetBufferSize(), nullptr, &vs_res_);
+  }
   auto vsp = compile(kPresentSource, sizeof(kPresentSource) - 1, "vs_present", "vs_5_0");
   auto psp = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_present", "ps_5_0");
   auto psl = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb", "ps_5_0");
@@ -162,6 +166,8 @@ bool Renderer::init_device() {
     D3D11_BUFFER_DESC d{size, D3D11_USAGE_DYNAMIC, bind, D3D11_CPU_ACCESS_WRITE, 0, 0};
     return SUCCEEDED(device_->CreateBuffer(&d, nullptr, &out));
   };
+  fog_set_ = false;
+  tex_arrays_on_ = config().texture_arrays;
   if (!make_buffer(kVbBytes, D3D11_BIND_VERTEX_BUFFER, vb_) ||
       !make_buffer(sizeof(DrawConstants), D3D11_BIND_CONSTANT_BUFFER, cb_draw_) ||
       !make_buffer(17 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
@@ -475,6 +481,27 @@ void Renderer::bind_pipeline() {
   pipeline_bound_ = true;
   res_bound_ = false;
   constants_valid_ = false;
+  om_valid_ = ps_res_valid_ = false;
+}
+
+void Renderer::bind_vs(bool res) {
+  bind_pipeline();
+  if (res == res_bound_) return;
+  if (res) {
+    const UINT stride = 8, offset = 0;
+    ctx_->IASetInputLayout(res_layout_.Get());
+    ctx_->IASetVertexBuffers(0, 1, res_list_buf_.GetAddressOf(), &stride, &offset);
+    ctx_->VSSetShader(vs_res_.Get(), nullptr, 0);
+    ctx_->VSSetConstantBuffers(4, 1, cb_res_.GetAddressOf());
+    ID3D11ShaderResourceView* srv[4] = {res_srv_[0].Get(), res_srv_[1].Get(), res_srv_[2].Get(), res_srv_[3].Get()};
+    ctx_->VSSetShaderResources(8, 4, srv);
+  } else {
+    const UINT stride = sizeof(Vertex), offset = 0;
+    ctx_->IASetInputLayout(layout_.Get());
+    ctx_->IASetVertexBuffers(0, 1, vb_.GetAddressOf(), &stride, &offset);
+    ctx_->VSSetShader(vs_.Get(), nullptr, 0);
+  }
+  res_bound_ = res;
 }
 
 // target: 1 = 3D scene (internal scale, MSAA, depth), 2 = UI layer (output size, no depth).
@@ -574,7 +601,33 @@ void Renderer::snapshot() {
     s.depth = 1 | (uint32_t(func) << 1) | (st_.depth_mask ? 16 : 0);
   }
 
+  bool array = false;
+  uint32_t slice = 0;
+  if (snap_for_res_ && tex_arrays_on_ && s.srv[0] && !s.ui && !s.backdrop) {
+    ID3D11ShaderResourceView* a = nullptr;
+    if (tex_array_lookup(s.srv[0], &a, &slice)) {
+      s.srv[0] = a;
+      s.c.flags[0] |= 512;  // TEX_ARRAY in the shader
+      array = true;
+    }
+  }
+
   if (std::memcmp(&s, &snap_, sizeof(s)) != 0) {
+    if (!res_list_.empty()) {
+      // How many resident batch ends differ only in TMU0's texture (same size: same tex scale), the
+      // case a texture array would merge into one draw.
+      ++res_stats_.changes;
+      constexpr size_t kTexScale = offsetof(Snapshot, c) + offsetof(DrawConstants, tex_scale);
+      constexpr size_t kMisc = offsetof(Snapshot, c) + offsetof(DrawConstants, misc);
+      const auto* a = reinterpret_cast<const uint8_t*>(&s);
+      const auto* b = reinterpret_cast<const uint8_t*>(&snap_);
+      if (std::memcmp(a, b, kMisc) == 0 && std::memcmp(a + kMisc, b + kMisc, offsetof(Snapshot, srv) - kMisc) == 0 &&
+          s.srv[1] == snap_.srv[1])
+        ++res_stats_.tex_only;
+      else if (std::memcmp(a, b, kTexScale) == 0 && std::memcmp(a + kMisc, b + kMisc, offsetof(Snapshot, srv) - kMisc) == 0 &&
+               s.srv[1] == snap_.srv[1])
+        ++res_stats_.tex_size;
+    }
     flush();
     snap_ = s;
     if (dump_active_) {
@@ -585,7 +638,94 @@ void Renderer::snapshot() {
       }
     }
   }
+  snap_array_ = array;
+  cur_slice_ = slice;
   dirty_ = false;
+}
+
+void Renderer::ensure_state(bool res) {
+  if (snap_array_ && !res) dirty_ = true;
+  if (!dirty_) return;
+  snap_for_res_ = res;
+  snapshot();
+  snap_for_res_ = false;
+}
+
+// TMU0 texture srv as a slice of its size class's array; false when it cannot be (multisampled,
+// array creation failed, or every slice of the class is used this frame).
+bool Renderer::tex_array_lookup(ID3D11ShaderResourceView* srv, ID3D11ShaderResourceView** array_srv, uint32_t* slice) {
+  auto it = tex_slots_.find(srv);
+  if (it != tex_slots_.end()) {
+    TexArrayClass& c = tex_classes_[it->second.cls];
+    c.last[it->second.slice] = frame_index_;
+    *array_srv = c.srv.Get();
+    *slice = it->second.slice;
+    return true;
+  }
+  Com<ID3D11Resource> res;
+  srv->GetResource(&res);
+  Com<ID3D11Texture2D> tex;
+  if (!res || FAILED(res.As(&tex))) return false;
+  D3D11_TEXTURE2D_DESC d;
+  tex->GetDesc(&d);
+  if (d.ArraySize != 1 || d.SampleDesc.Count != 1) return false;
+  uint32_t ci = 0;
+  for (; ci < tex_classes_.size(); ++ci) {
+    const D3D11_TEXTURE2D_DESC& k = tex_classes_[ci].desc;
+    if (k.Width == d.Width && k.Height == d.Height && k.MipLevels == d.MipLevels && k.Format == d.Format) break;
+  }
+  if (ci == tex_classes_.size()) {
+    TexArrayClass c;
+    c.desc = d;
+    const bool b16 = d.Format == DXGI_FORMAT_B5G6R5_UNORM || d.Format == DXGI_FORMAT_B5G5R5A1_UNORM ||
+                     d.Format == DXGI_FORMAT_B4G4R4A4_UNORM;
+    const uint64_t bytes = std::max<uint64_t>(1, uint64_t(d.Width) * d.Height * (b16 ? 2 : 4) * 4 / 3);
+    c.cap = uint32_t(std::clamp<uint64_t>((64ull << 20) / bytes, 16, 512));
+    D3D11_TEXTURE2D_DESC ad = d;
+    ad.ArraySize = c.cap;
+    ad.Usage = D3D11_USAGE_DEFAULT;
+    ad.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ad.CPUAccessFlags = 0;
+    ad.MiscFlags = 0;
+    if (FAILED(device_->CreateTexture2D(&ad, nullptr, &c.tex)) ||
+        FAILED(device_->CreateShaderResourceView(c.tex.Get(), nullptr, &c.srv))) {
+      c.tex.Reset(), c.srv.Reset();
+      c.cap = 0;
+      U9R_LOG("d3d11: texture array %ux%u fmt %d mips %u failed", d.Width, d.Height, int(d.Format), d.MipLevels);
+    } else {
+      U9R_LOG("d3d11: texture array %ux%u fmt %d mips %u, %u slices", d.Width, d.Height, int(d.Format), d.MipLevels,
+              c.cap);
+    }
+    c.owner.assign(c.cap, nullptr);
+    c.last.assign(c.cap, 0);
+    tex_classes_.push_back(std::move(c));
+  }
+  TexArrayClass& c = tex_classes_[ci];
+  if (!c.cap) return false;
+  // A free slice, else the least recently used one not drawn this frame (draws already submitted
+  // read the old contents: the copy is ordered after them on the context).
+  uint32_t best = ~0u;
+  for (uint32_t i = 0; i < c.cap; ++i) {
+    if (!c.owner[i]) {
+      best = i;
+      break;
+    }
+    if (c.last[i] != frame_index_ && (best == ~0u || c.last[i] < c.last[best])) best = i;
+  }
+  if (best == ~0u) return false;
+  if (c.owner[best]) {
+    tex_slots_.erase(c.owner[best]);
+    ++tex_array_evictions_;
+  }
+  for (UINT m = 0; m < d.MipLevels; ++m)
+    ctx_->CopySubresourceRegion(c.tex.Get(), D3D11CalcSubresource(m, best, d.MipLevels), 0, 0, 0, tex.Get(), m, nullptr);
+  c.owner[best] = srv;
+  c.last[best] = frame_index_;
+  tex_slots_.emplace(srv, TexArraySlot{srv, ci, best});
+  ++tex_array_copies_;
+  *array_srv = c.srv.Get();
+  *slice = best;
+  return true;
 }
 
 // which: 0 = first draw of the frame (opens the disjoint query), 1 = scene done, 2 = present pass done.
@@ -636,7 +776,11 @@ void Renderer::gpu_collect(std::string& out) {
 }
 
 void Renderer::flush() {
-  if (!res_idx_.empty()) flush_res();
+  flush_res();
+  flush_verts();
+}
+
+void Renderer::flush_verts() {
   if (verts_.empty() || !scene_rtv_) {
     verts_.clear();
     return;
@@ -654,12 +798,11 @@ void Renderer::flush() {
     dump_reset_bounds();
     dump_caller_[0] = 0;
   }
-  if (res_bound_) pipeline_bound_ = false;
-  bind_pipeline();
+  bind_vs(false);
   gpu_mark(0);
   ID3D11BlendState* blend = nullptr;
   ID3D11DepthStencilState* depth = nullptr;
-  bind_snapshot(&blend, &depth);
+  bind_snapshot(snap_, &blend, &depth);
   // UI layer: same color blend, alpha accumulates coverage (one + inv src alpha) so the layer is
   // premultiplied and composites over the scene exactly like blending onto it directly.
   ID3D11BlendState* ui_blend =
@@ -682,19 +825,16 @@ void Renderer::flush() {
     const UINT first = vb_offset_ / sizeof(Vertex);
     if (snap_.ui) {
       bind_target(2);
-      ctx_->OMSetBlendState(ui_blend, nullptr, 0xffffffff);
-      ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
+      set_om(ui_blend, no_depth_.Get());
       ctx_->Draw(chunk, first);
       // The HUD also writes depth (a 1/w = 0.0102 plane), which hides the translucent world geometry
       // and the Avatar's shadow that u9.exe draws after it; keep that by writing it into the scene.
       bind_target(1);
-      ctx_->OMSetBlendState(depth_only_.Get(), nullptr, 0xffffffff);
-      ctx_->OMSetDepthStencilState(depth, 0);
+      set_om(depth_only_.Get(), depth);
       ctx_->Draw(chunk, first);
     } else {
       bind_target(1);
-      ctx_->OMSetBlendState(blend, nullptr, 0xffffffff);
-      ctx_->OMSetDepthStencilState(depth, 0);
+      set_om(blend, depth);
       ctx_->Draw(chunk, first);
     }
     vb_offset_ += chunk_bytes;
@@ -703,32 +843,52 @@ void Renderer::flush() {
   verts_.clear();
 }
 
-void Renderer::bind_snapshot(ID3D11BlendState** blend, ID3D11DepthStencilState** depth) {
-  if (!constants_valid_ || std::memcmp(&uploaded_.c, &snap_.c, sizeof(DrawConstants)) != 0) {
+void Renderer::bind_snapshot(const Snapshot& s, ID3D11BlendState** blend, ID3D11DepthStencilState** depth) {
+  if (!constants_valid_ || std::memcmp(&uploaded_.c, &s.c, sizeof(DrawConstants)) != 0) {
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ctx_->Map(cb_draw_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-      std::memcpy(m.pData, &snap_.c, sizeof(DrawConstants));
+      std::memcpy(m.pData, &s.c, sizeof(DrawConstants));
       ctx_->Unmap(cb_draw_.Get(), 0);
     }
-    uploaded_.c = snap_.c;
+    uploaded_.c = s.c;
     constants_valid_ = true;
   }
-  *blend = blend_state(snap_.blend);
-  *depth = depth_state(snap_.depth);
-  const bool cutout = snap_.c.flags[1] != GR_CMP_ALWAYS || (snap_.c.flags[0] & 64);
-  ID3D11PixelShader* ps = snap_.backdrop ? ps_backdrop_.Get() : msaa_ > 1 && cutout ? ps_sample_.Get() : ps_.Get();
+  *blend = blend_state(s.blend);
+  *depth = depth_state(s.depth);
+  const bool cutout = s.c.flags[1] != GR_CMP_ALWAYS || (s.c.flags[0] & 64);
+  ID3D11PixelShader* ps = s.backdrop ? ps_backdrop_.Get() : msaa_ > 1 && cutout ? ps_sample_.Get() : ps_.Get();
   if (ps != bound_ps_) {
     ctx_->PSSetShader(ps, nullptr, 0);
     bound_ps_ = ps;
   }
   ID3D11SamplerState* samplers[kNumTmus];
-  for (int i = 0; i < kNumTmus; ++i) samplers[i] = sampler_state(snap_.sampler[i], snap_.lod_bias[i]);
-  ctx_->PSSetSamplers(0, kNumTmus, samplers);
-  ctx_->PSSetShaderResources(0, kNumTmus, snap_.srv);
-  if (snap_.backdrop) {
+  for (int i = 0; i < kNumTmus; ++i) samplers[i] = sampler_state(s.sampler[i], s.lod_bias[i]);
+  if (!ps_res_valid_ || std::memcmp(samplers, bound_samplers_, sizeof(samplers)) != 0) {
+    ctx_->PSSetSamplers(0, kNumTmus, samplers);
+    std::memcpy(bound_samplers_, samplers, sizeof(samplers));
+  }
+  const bool array = (s.c.flags[0] & 512) != 0;
+  ID3D11ShaderResourceView* srv[kNumTmus] = {array ? nullptr : s.srv[0], s.srv[1]};
+  if (!ps_res_valid_ || std::memcmp(srv, bound_srv_, sizeof(bound_srv_)) != 0) {
+    ctx_->PSSetShaderResources(0, kNumTmus, srv);
+    std::memcpy(bound_srv_, srv, sizeof(bound_srv_));
+  }
+  if (array && (!ps_res_valid_ || bound_srv3_ != s.srv[0])) {
+    ctx_->PSSetShaderResources(3, 1, &s.srv[0]);
+    bound_srv3_ = s.srv[0];
+  }
+  ps_res_valid_ = true;
+  if (s.backdrop) {
     ctx_->PSSetShaderResources(2, 1, backdrop_srv_.GetAddressOf());
     ctx_->PSSetConstantBuffers(2, 1, cb_backdrop_.GetAddressOf());
   }
+}
+
+void Renderer::set_om(ID3D11BlendState* blend, ID3D11DepthStencilState* depth) {
+  if (!om_valid_ || blend != bound_blend_) ctx_->OMSetBlendState(blend, nullptr, 0xffffffff);
+  if (!om_valid_ || depth != bound_depth_) ctx_->OMSetDepthStencilState(depth, 0);
+  bound_blend_ = blend, bound_depth_ = depth;
+  om_valid_ = true;
 }
 
 ID3D11BlendState* Renderer::blend_state(uint32_t key) {
@@ -785,7 +945,7 @@ ID3D11SamplerState* Renderer::sampler_state(uint32_t key, float lod_bias) {
 }
 
 void Renderer::push(const GrVertex& v) {
-  if (!res_idx_.empty()) flush_res();  // Resident triangles queued earlier draw first.
+  if (!res_list_.empty()) flush_res();  // Resident triangles queued earlier draw first.
   if (dump_active_) {
     dump_x_[0] = std::min(dump_x_[0], v.x), dump_x_[1] = std::max(dump_x_[1], v.x);
     dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
@@ -843,7 +1003,7 @@ void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c)
     cur_ui_ = ui;
     dirty_ = true;
   }
-  if (dirty_) snapshot();
+  ensure_state(false);
   // The journal backdrop is a capture of the whole (wide) screen, which u9.exe squashes to 640x480
   // (0x563860) and stretches back by sx: keep its full width. Its tiles stop at 639/479 design
   // pixels; reaching the screen edge closes the 1 px gap now that it is drawn from backdrop_.
@@ -958,8 +1118,8 @@ bool Renderer::push_fast_tri(const FastVertex& a, const FastVertex& b, const Fas
     cur_ui_ = false;
     dirty_ = true;
   }
-  if (dirty_) snapshot();
-  if (!res_idx_.empty()) flush_res();
+  ensure_state(false);
+  if (!res_list_.empty()) flush_res();
   if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) {
     const float x[3] = {a.x, b.x, c.x}, y[3] = {a.y, b.y, c.y}, w[3] = {a.oow, b.oow, c.oow};
     probe_tri(x, y, w, 1);
@@ -1045,13 +1205,13 @@ void Renderer::water_draw(WaterConstants& c, int count) {
     cur_ui_ = false;
     dirty_ = true;
   }
-  if (dirty_) snapshot();
+  ensure_state(false);
   flush();  // Earlier triangles keep their place in the draw order.
   if (snap_.ui || snap_.backdrop) return;
   bind_pipeline();
   ID3D11BlendState* blend = nullptr;
   ID3D11DepthStencilState* depth = nullptr;
-  bind_snapshot(&blend, &depth);
+  bind_snapshot(snap_, &blend, &depth);
   c.screen[0] = 2.0f / game_w_;
   c.screen[1] = 2.0f / game_h_;
   c.screen[2] = origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f;
@@ -1065,22 +1225,21 @@ void Renderer::water_draw(WaterConstants& c, int count) {
   ID3D11ShaderResourceView* srv[4] = {water_srv_[0].Get(), water_srv_[1].Get(), water_srv_[2].Get(), water_srv_[3].Get()};
   ctx_->VSSetShaderResources(4, 4, srv);
   bind_target(1);
-  ctx_->OMSetBlendState(blend, nullptr, 0xffffffff);
-  ctx_->OMSetDepthStencilState(depth, 0);
+  set_om(blend, depth);
   ctx_->DrawInstanced(6, UINT(count) * c.info[1], 0, 0);
-  ctx_->IASetInputLayout(layout_.Get());
-  ctx_->VSSetShader(vs_.Get(), nullptr, 0);
-  res_bound_ = false;
+  pipeline_bound_ = false;  // Input layout and vertex shader changed: rebind on the next draw.
 }
 
 namespace {
 int64_t qpc_now();
-constexpr UINT kResMaxInst = 1u << 15, kResIbIndices = 1u << 22;
-}
+// Instances per frame; list ring in corners (8 bytes each: pool triangle << 2 | corner, instance).
+constexpr UINT kResMaxInst = 1u << 15, kResListVerts = 3u << 20;
+
+}  // namespace
 
 bool Renderer::res_ready() {
   if (res_ok_) return true;
-  if (res_failed_ || !device_ || !vs_res_) return false;
+  if (res_failed_ || !device_ || !vs_res_ || !res_layout_) return false;
   res_failed_ = true;
   // A dynamic SRV buffer mapped with NO_OVERWRITE needs D3D11.1 support; without it, a partial
   // UpdateSubresource per flush cost ~3.7 us (19k flushes per frame at full detail, M9).
@@ -1097,18 +1256,19 @@ bool Renderer::res_ready() {
     v.Buffer.NumElements = count;
     return SUCCEEDED(device_->CreateShaderResourceView(buf.Get(), &v, &srv));
   };
-  D3D11_BUFFER_DESC ib{kResIbIndices * 4, D3D11_USAGE_DYNAMIC, D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  D3D11_BUFFER_DESC list{kResListVerts * 8, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
   D3D11_BUFFER_DESC cb{32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
   if (!structured(sizeof(ResCorner), kResTris * 3, false, res_corners_, res_srv_[0]) ||
       !structured(sizeof(ResTri), kResTris, false, res_tris_, res_srv_[1]) ||
       !structured(4, kResTris * 3, false, res_colors_, res_srv_[2]) ||
       !structured(sizeof(ResInstance), kResMaxInst, res_map_inst_, res_inst_, res_srv_[3]) ||
-      FAILED(device_->CreateBuffer(&ib, nullptr, &res_ib_)) || FAILED(device_->CreateBuffer(&cb, nullptr, &cb_res_))) {
+      FAILED(device_->CreateBuffer(&list, nullptr, &res_list_buf_)) || FAILED(device_->CreateBuffer(&cb, nullptr, &cb_res_))) {
     U9R_LOG("d3d11: GPU mesh buffers failed");
     return false;
   }
   U9R_LOG("d3d11: GPU meshes ready (instances %s)", res_map_inst_ ? "mapped" : "updated");
   res_inst_cpu_.reserve(kResMaxInst);
+  res_list_.reserve(1u << 16);
   res_failed_ = false;
   res_ok_ = true;
   return true;
@@ -1116,20 +1276,20 @@ bool Renderer::res_ready() {
 
 void Renderer::res_upload(uint32_t tri_base, const ResCorner* c, const ResTri* t, uint32_t ntri) {
   if (!res_ok_ || !ntri || tri_base + ntri > kResTris) return;
-  const int64_t q0 = qpc_now();
+  const int64_t q0 = res_timing_ ? qpc_now() : 0;
   D3D11_BOX bc{UINT(tri_base * 3 * sizeof(ResCorner)), 0, 0, UINT((tri_base + ntri) * 3 * sizeof(ResCorner)), 1, 1};
   D3D11_BOX bt{UINT(tri_base * sizeof(ResTri)), 0, 0, UINT((tri_base + ntri) * sizeof(ResTri)), 1, 1};
   ctx_->UpdateSubresource(res_corners_.Get(), 0, &bc, c, 0, 0);
   ctx_->UpdateSubresource(res_tris_.Get(), 0, &bt, t, 0, 0);
-  res_stats_.upload_q += qpc_now() - q0;
+  if (res_timing_) res_stats_.upload_q += qpc_now() - q0;
 }
 
 void Renderer::res_colors(uint32_t tri_base, const uint32_t* rgba, uint32_t ntri) {
   if (!res_ok_ || !ntri || tri_base + ntri > kResTris) return;
-  const int64_t q0 = qpc_now();
+  const int64_t q0 = res_timing_ ? qpc_now() : 0;
   D3D11_BOX b{UINT(tri_base * 12), 0, 0, UINT((tri_base + ntri) * 12), 1, 1};
   ctx_->UpdateSubresource(res_colors_.Get(), 0, &b, rgba, 0, 0);
-  res_stats_.upload_q += qpc_now() - q0;
+  if (res_timing_) res_stats_.upload_q += qpc_now() - q0;
 }
 
 uint32_t Renderer::res_instance(const ResInstance& inst) {
@@ -1138,72 +1298,52 @@ uint32_t Renderer::res_instance(const ResInstance& inst) {
   return uint32_t(res_inst_cpu_.size() - 1);
 }
 
-// Index = (instance - batch base) << 23 | pool triangle << 2 | corner.
 void Renderer::res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale) {
   if (cur_ui_) {
     cur_ui_ = false;
     dirty_ = true;
   }
-  if (dirty_) snapshot();
+  ensure_state(true);
   if (!verts_.empty()) flush();  // Keep the draw order of same-state triangles.
-  if (!res_idx_.empty() && (inst - res_inst_base_ >= 512 || s_scale != res_st_[0] || t_scale != res_st_[1])) flush_res();
-  if (res_idx_.empty()) {
-    res_inst_base_ = inst;
-    res_st_[0] = s_scale, res_st_[1] = t_scale;
-  }
-  const uint32_t hi = (inst - res_inst_base_) << 23;
-  const size_t at = res_idx_.size();
-  res_idx_.resize(at + size_t(ntri) * 3);
-  uint32_t* out = res_idx_.data() + at;
-  for (uint32_t t = 0; t < ntri; ++t) {
-    const uint32_t v = hi | ((tri_base + t) << 2);
-    out[0] = v, out[1] = v | 1, out[2] = v | 2;
-    out += 3;
+  if (!res_list_.empty() && (s_scale != res_st_[0] || t_scale != res_st_[1])) flush_res();
+  if (res_list_.empty()) res_st_[0] = s_scale, res_st_[1] = t_scale;
+  const size_t at = res_list_.size();
+  res_list_.resize(at + size_t(ntri) * 6);
+  uint32_t* p = res_list_.data() + at;
+  const uint32_t hi = (snap_array_ ? cur_slice_ << 16 : 0u) | inst;
+  for (uint32_t t = 0; t < ntri; ++t, p += 6) {
+    const uint32_t v = (tri_base + t) << 2;
+    p[0] = v, p[1] = hi, p[2] = v | 1, p[3] = hi, p[4] = v | 2, p[5] = hi;
   }
 }
 
-void Renderer::flush_res() {
-  if (!scene_rtv_ || !res_ok_ || snap_.ui || snap_.backdrop) {
-    res_idx_.clear();
-    return;
-  }
-  const int64_t q0 = qpc_now();
-  ++res_stats_.flushes;
-  res_stats_.indices += res_idx_.size();
-  if (res_inst_sent_ < res_inst_cpu_.size()) {
-    const size_t n = res_inst_cpu_.size() - res_inst_sent_;
-    if (res_map_inst_) {
-      D3D11_MAPPED_SUBRESOURCE m;
-      const D3D11_MAP mode = res_inst_sent_ == 0 ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
-      if (SUCCEEDED(ctx_->Map(res_inst_.Get(), 0, mode, 0, &m))) {
-        std::memcpy(static_cast<ResInstance*>(m.pData) + res_inst_sent_, res_inst_cpu_.data() + res_inst_sent_,
-                    n * sizeof(ResInstance));
-        ctx_->Unmap(res_inst_.Get(), 0);
-      }
-    } else {
-      D3D11_BOX b{UINT(res_inst_sent_ * sizeof(ResInstance)), 0, 0, UINT(res_inst_cpu_.size() * sizeof(ResInstance)), 1, 1};
-      ctx_->UpdateSubresource(res_inst_.Get(), 0, &b, res_inst_cpu_.data() + res_inst_sent_, 0, 0);
+void Renderer::upload_instances() {
+  if (res_inst_sent_ >= res_inst_cpu_.size()) return;
+  const size_t n = res_inst_cpu_.size() - res_inst_sent_;
+  if (res_map_inst_) {
+    D3D11_MAPPED_SUBRESOURCE m;
+    const D3D11_MAP mode = res_inst_sent_ == 0 ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (SUCCEEDED(ctx_->Map(res_inst_.Get(), 0, mode, 0, &m))) {
+      std::memcpy(static_cast<ResInstance*>(m.pData) + res_inst_sent_, res_inst_cpu_.data() + res_inst_sent_,
+                  n * sizeof(ResInstance));
+      ctx_->Unmap(res_inst_.Get(), 0);
     }
-    res_inst_sent_ = res_inst_cpu_.size();
+  } else {
+    D3D11_BOX b{UINT(res_inst_sent_ * sizeof(ResInstance)), 0, 0, UINT(res_inst_cpu_.size() * sizeof(ResInstance)), 1, 1};
+    ctx_->UpdateSubresource(res_inst_.Get(), 0, &b, res_inst_cpu_.data() + res_inst_sent_, 0, 0);
   }
-  const int64_t q1 = qpc_now();
-  res_stats_.update_q += q1 - q0;
-  const UINT count = UINT(std::min<size_t>(res_idx_.size(), kResIbIndices));
-  D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
-  if (res_ib_offset_ + count > kResIbIndices) {
-    res_ib_offset_ = 0;
-    mode = D3D11_MAP_WRITE_DISCARD;
-  }
+  res_inst_sent_ = res_inst_cpu_.size();
+}
+
+void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_t* list, size_t nverts) {
+  const bool timing = res_timing_;
+  const int64_t q0 = timing ? qpc_now() : 0;
+  upload_instances();
+  const int64_t q1 = timing ? qpc_now() : 0;
+  if (timing) res_stats_.update_q += q1 - q0;
+  const float cbv[8] = {2.0f / game_w_, 2.0f / game_h_, origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f, 0.0f,
+                       st[0], st[1], 0.0f, 0.0f};
   D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(ctx_->Map(res_ib_.Get(), 0, mode, 0, &m))) {
-    res_idx_.clear();
-    return;
-  }
-  std::memcpy(static_cast<uint32_t*>(m.pData) + res_ib_offset_, res_idx_.data(), count * 4);
-  ctx_->Unmap(res_ib_.Get(), 0);
-  float cbv[8] = {2.0f / game_w_, 2.0f / game_h_, origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f, 0.0f,
-                  res_st_[0], res_st_[1], 0.0f, 0.0f};
-  std::memcpy(&cbv[6], &res_inst_base_, 4);
   if (!res_cb_valid_ || std::memcmp(cbv, res_cb_, sizeof(cbv)) != 0) {
     if (SUCCEEDED(ctx_->Map(cb_res_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       std::memcpy(m.pData, cbv, sizeof(cbv));
@@ -1212,29 +1352,43 @@ void Renderer::flush_res() {
       res_cb_valid_ = true;
     }
   }
-  const int64_t q2 = qpc_now();
-  res_stats_.map_q += q2 - q1;
-  bind_pipeline();
+  bind_vs(true);
   ID3D11BlendState* blend = nullptr;
   ID3D11DepthStencilState* depth = nullptr;
-  bind_snapshot(&blend, &depth);
-  if (!res_bound_) {
-    ctx_->IASetInputLayout(nullptr);
-    ctx_->IASetIndexBuffer(res_ib_.Get(), DXGI_FORMAT_R32_UINT, 0);
-    ctx_->VSSetShader(vs_res_.Get(), nullptr, 0);
-    ctx_->VSSetConstantBuffers(4, 1, cb_res_.GetAddressOf());
-    ID3D11ShaderResourceView* srv[4] = {res_srv_[0].Get(), res_srv_[1].Get(), res_srv_[2].Get(), res_srv_[3].Get()};
-    ctx_->VSSetShaderResources(8, 4, srv);
-    res_bound_ = true;
-  }
+  bind_snapshot(s, &blend, &depth);
   bind_target(1);
-  ctx_->OMSetBlendState(blend, nullptr, 0xffffffff);
-  ctx_->OMSetDepthStencilState(depth, 0);
-  ctx_->DrawIndexed(count, res_ib_offset_, 0);
-  res_ib_offset_ += count;
-  res_idx_.clear();
-  res_stats_.draw_q += qpc_now() - q2;
+  set_om(blend, depth);
+  const int64_t q2 = timing ? qpc_now() : 0;
+  while (nverts) {
+    const UINT n = UINT(std::min<size_t>(nverts, kResListVerts));
+    D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (res_list_offset_ + n > kResListVerts) {
+      res_list_offset_ = 0;
+      mode = D3D11_MAP_WRITE_DISCARD;
+    }
+    if (FAILED(ctx_->Map(res_list_buf_.Get(), 0, mode, 0, &m))) break;
+    std::memcpy(static_cast<uint32_t*>(m.pData) + size_t(res_list_offset_) * 2, list, size_t(n) * 8);
+    ctx_->Unmap(res_list_buf_.Get(), 0);
+    ctx_->Draw(n, res_list_offset_);
+    ++res_stats_.flushes;
+    res_stats_.tris += n / 3;
+    res_list_offset_ += n;
+    list += size_t(n) * 2;
+    nverts -= n;
+  }
+  if (timing) {
+    res_stats_.map_q += q2 - q1;
+    res_stats_.draw_q += qpc_now() - q2;
+  }
 }
+
+void Renderer::flush_res() {
+  if (res_list_.empty()) return;
+  if (scene_rtv_ && res_ok_ && !snap_.ui && !snap_.backdrop)
+    draw_res_list(snap_, res_st_, res_list_.data(), res_list_.size() / 2);
+  res_list_.clear();
+}
+
 
 void Renderer::detect_vertex_stride(int count, const GrVertex* list) {
   int n = std::min(count, 4);
@@ -1322,6 +1476,9 @@ void Renderer::tex_download_table(int tmu, int type, const void* data, int start
 
 void Renderer::fog_table(const uint8_t* table) {
   if (!cb_fog_ || !table) return;
+  // An unchanged table must not end the pending batch.
+  if (fog_set_ && std::memcmp(fog_table_, table, sizeof(fog_table_)) == 0) return;
+  fog_set_ = true;
   flush();
   std::memcpy(fog_table_, table, sizeof(fog_table_));
   if (dump_active_) dump_fog_table("fog table set");
@@ -1467,6 +1624,15 @@ void Renderer::swap() {
   }
   last_present_qpc_ = t_present;
   // Polled here because the game owns the window procedure; edge-triggered.
+  if (const int k = config().texture_array_key) {
+    const bool down = key_down_in_game(k);
+    if (down && !tex_array_key_down_) {
+      tex_arrays_on_ = !tex_arrays_on_;
+      dirty_ = true;
+      U9R_LOG("d3d11: texture arrays %s (hotkey)", tex_arrays_on_ ? "on" : "off");
+    }
+    tex_array_key_down_ = down;
+  }
   bool key = key_down_in_game(config().overlay_key);
   if (key && !overlay_key_down_) overlay_on_ = !overlay_on_;
   overlay_key_down_ = key;
@@ -1478,6 +1644,7 @@ void Renderer::swap() {
     swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb));
     bb->GetDesc(&bd);
     overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on_, stamp);
+    pipeline_bound_ = false;  // The overlay sets its own blend state, so cached bindings are stale.
   }
   gpu_mark(2);
   // Default (VSync=0) matches stock nGlide (PresentMon: D3D9, sync interval 0, tearing allowed,

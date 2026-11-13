@@ -28,6 +28,9 @@ SamplerState smp0 : register(s0);
 SamplerState smp1 : register(s1);
 SamplerState point_smp : register(s2);
 Texture2D backdrop_tex : register(t2);
+// TMU0 texture as a slice of a same-size array (TEX_ARRAY): resident batches whose state differs only
+// in that texture stay one draw (M9: ~92% of their batch ends were texture-only changes).
+Texture2DArray tex0a : register(t3);
 cbuffer Backdrop : register(b2) {
   float4 backdrop_params;  // xy: 1 / render target size
 };
@@ -54,6 +57,7 @@ struct PSIn {
   INTERP float4 st : TEXCOORD0;
   INTERP noperspective float oow : TEXCOORD1;
   nointerpolation float fade : TEXCOORD2;
+  nointerpolation uint slice : TEXCOORD3;
 };
 
 PSIn vs_main(VSIn v) {
@@ -63,11 +67,12 @@ PSIn vs_main(VSIn v) {
   o.st = v.st;
   o.oow = v.oow;
   o.fade = v.fade;
+  o.slice = 0;
   return o;
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128, SHARP = 256;
+                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512;
 
 // [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
 // blended over one screen pixel (fwidth), so magnified texels do not jump between pixels as the camera
@@ -82,6 +87,17 @@ float2 sharp_uv(Texture2D t, float2 uv) {
   // One span for both axes, from the most minified one: at grazing angles (one axis squeezed) the
   // texture is plain bilinear in both, since a hard-edged magnified axis still crawls there (tavern
   // door plank, M8). span = 1 (texel = pixel or smaller) leaves texel unchanged.
+  float2 fw = fwidth(texel);
+  float span = clamp(max(fw.x, fw.y), 1e-5, 1.0);
+  texel = seam + clamp((texel - seam) / span, -0.5, 0.5);
+  return texel / size;
+}
+float2 sharp_uv_a(Texture2DArray t, float2 uv) {
+  float w, h, n;
+  t.GetDimensions(w, h, n);
+  float2 size = float2(w, h);
+  float2 texel = uv * size;
+  float2 seam = floor(texel + 0.5);
   float2 fw = fwidth(texel);
   float span = clamp(max(fw.x, fw.y), 1e-5, 1.0);
   texel = seam + clamp((texel - seam) / span, -0.5, 0.5);
@@ -211,12 +227,15 @@ PSOut ps_main(PSIn i) {
   }
   float2 uv0 = i.st.xy * tex_scale.xy, uv1 = i.st.zw * tex_scale.zw;
   float4 t0, t1;
+  const bool arr = (flags.x & TEX_ARRAY) != 0;
   if (flags.x & SHARP) {
     t1 = tex1.SampleGrad(smp1, sharp_uv(tex1, uv1), ddx(uv1), ddy(uv1));
-    t0 = tex0.SampleGrad(smp0, sharp_uv(tex0, uv0), ddx(uv0), ddy(uv0));
+    if (arr) t0 = tex0a.SampleGrad(smp0, float3(sharp_uv_a(tex0a, uv0), i.slice), ddx(uv0), ddy(uv0));
+    else t0 = tex0.SampleGrad(smp0, sharp_uv(tex0, uv0), ddx(uv0), ddy(uv0));
   } else {
     t1 = tex1.Sample(smp1, uv1);
-    t0 = tex0.Sample(smp0, uv0);
+    if (arr) t0 = tex0a.Sample(smp0, float3(uv0, i.slice));
+    else t0 = tex0.Sample(smp0, uv0);
   }
   float4 tmu1 = tmu(tc1, flags.x & INV_T1_RGB, flags.x & INV_T1_A, t1, 0);
   float4 tex = tmu(tc0, flags.x & INV_T0_RGB, flags.x & INV_T0_A, t0, tmu1);
@@ -240,7 +259,9 @@ PSOut ps_main(PSIn i) {
     // Key on the unfiltered texel when the color comes from the texture, so bilinear filtering
     // does not leave key-colored fringes.
     float3 key_src = c.rgb;
-    if (cc.w == 1) key_src = tex0.Sample(point_smp, i.st.xy * tex_scale.xy).rgb;
+    if (cc.w == 1)
+      key_src = arr ? tex0a.Sample(point_smp, float3(i.st.xy * tex_scale.xy, i.slice)).rgb
+                    : tex0.Sample(point_smp, i.st.xy * tex_scale.xy).rgb;
     if (all(abs(key_src - chroma_color.rgb) < 0.5 / 255.0)) discard;
   }
 
@@ -255,8 +276,9 @@ PSOut ps_main(PSIn i) {
 
 )hlsl" R"hlsl(
 // GPU-resident meshes (mesh_path.cpp): what draw_mesh's fast path does per triangle (backface test
-// 0x4a6820, near/far rules, 1/16 px snap, distance fade) for geometry kept on the GPU. Index value =
-// (instance - r_inst_base) << 23 | pool triangle << 2 | corner.
+// 0x4a6820, near/far rules, 1/16 px snap, distance fade) for geometry kept on the GPU. One vertex
+// buffer element per corner: (pool triangle << 2 | corner, TEX_ARRAY slice << 16 | instance). SV_VertexID would not do: it
+// does not include Draw's StartVertexLocation (NVIDIA, 2026-11-12), vertex fetch does.
 struct RCorner {
   float x, y, z, u, v;
   float pad0, pad1, pad2;
@@ -278,19 +300,19 @@ struct RInst {
 cbuffer ResFrame : register(b4) {
   float4 r_screen;  // 2/w, 2/h, 1 = lower-left origin
   float2 r_st;      // s/t scale of the batch's texture (0 = untextured)
-  uint r_inst_base;
+  float2 r_pad;
 };
 StructuredBuffer<RCorner> r_corners : register(t8);
 StructuredBuffer<RTri> r_tris : register(t9);
 StructuredBuffer<uint> r_colors : register(t10);
 StructuredBuffer<RInst> r_inst : register(t11);
 
-PSIn vs_res(uint vid : SV_VertexID) {
+PSIn vs_res(uint2 e : LIST) {
   PSIn o = (PSIn)0;
-  uint tri = (vid >> 2) & 0x1fffff;
-  uint j = vid & 3;
+  uint tri = e.x >> 2;
+  uint j = e.x & 3;
   RTri t = r_tris[tri];
-  RInst ins = r_inst[r_inst_base + (vid >> 23)];
+  RInst ins = r_inst[e.y & 0xffff];
   if (t.flags & 2) return o;
   // 0x4a6820 returns 0 for |v| < 0.01, and the triangle is drawn when the result is > 0.
   if (!(t.flags & 1) && !(dot(t.n, ins.eye) + t.d >= 0.01)) return o;
@@ -325,6 +347,7 @@ PSIn vs_res(uint vid : SV_VertexID) {
   o.st = st.xyxy;
   o.oow = oow;
   o.fade = ins.fade;
+  o.slice = e.y >> 16;
   return o;
 }
 

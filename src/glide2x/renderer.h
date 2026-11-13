@@ -140,12 +140,22 @@ class Renderer {
   // Queues triangles tri_base .. +ntri of instance inst with the current Glide state (same rules as
   // push_fast_tri); s/t scale 0 = untextured.
   void res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale);
-  // CPU time (QPC ticks) inside the resident path, read and cleared by mesh_path's stats log.
+  // Resident path counters, read and cleared by mesh_path's stats log. *_q: CPU time in QPC ticks,
+  // measured only with set_res_timing(true) (QueryPerformanceCounter per flush cost ~1 ms/frame).
   struct ResStats {
-    uint64_t flushes = 0, indices = 0;
+    uint64_t flushes = 0, tris = 0;
+    // State changes that ended a resident batch; of those, ones where only TMU0's texture differs
+    // (tex_only: same tex scale, tex_size: different size).
+    uint64_t changes = 0, tex_only = 0, tex_size = 0;
     int64_t update_q = 0, map_q = 0, draw_q = 0, upload_q = 0;
   };
   ResStats& res_stats() { return res_stats_; }
+  // Texture array slices filled / evicted since start (mesh_path stats log).
+  uint64_t tex_array_copies() const { return tex_array_copies_; }
+  uint64_t tex_array_evictions() const { return tex_array_evictions_; }
+  void set_res_timing(bool on) { res_timing_ = on; }
+  // Draws everything queued before pool data that queued triangles use changes.
+  void res_sync() { flush(); }
 
   // Copies every grDrawTriangle vertex triple into out (nullptr stops); drawing continues.
   void capture_triangles(std::vector<GrVertex>* out) { capture_ = out; }
@@ -191,9 +201,15 @@ class Renderer {
   void gpu_mark(int which);
   void gpu_collect(std::string& out);
   void snapshot();
+  // snapshot() if needed; res: the state is for res_push (TMU0 may come from a texture array).
+  void ensure_state(bool res);
+  bool tex_array_lookup(ID3D11ShaderResourceView* srv, ID3D11ShaderResourceView** array_srv, uint32_t* slice);
   void flush();
-  // Binds snap_'s constants, shaders, samplers and textures; returns its blend and depth states.
-  void bind_snapshot(ID3D11BlendState** blend, ID3D11DepthStencilState** depth);
+  void flush_verts();
+  // Binds s's constants, shaders, samplers and textures; returns its blend and depth states.
+  void bind_snapshot(const Snapshot& s, ID3D11BlendState** blend, ID3D11DepthStencilState** depth);
+  void set_om(ID3D11BlendState* blend, ID3D11DepthStencilState* depth);
+  void bind_vs(bool res);  // bind_pipeline, then vs_res + its buffers (true) or vs_ + layout_ (false).
   void push(const GrVertex& v);
   void push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c);
   // Journal backdrop tile: UI plane, no depth write, no alpha test (frame dumps 2026-11-08: only the
@@ -265,20 +281,49 @@ class Renderer {
   int water_slots_ = 0, water_cell_cap_ = 0;
   bool water_failed_ = false;
   void flush_res();
+  void upload_instances();
+  // Draws list (pool triangle << 2 | corner, instance) pairs with snapshot s and s/t scale st.
+  void draw_res_list(const Snapshot& s, const float st[2], const uint32_t* list, size_t nverts);
   Com<ID3D11VertexShader> vs_res_;
-  Com<ID3D11Buffer> res_corners_, res_tris_, res_colors_, res_inst_, res_ib_, cb_res_;
+  Com<ID3D11Buffer> res_corners_, res_tris_, res_colors_, res_inst_, res_list_buf_, cb_res_;
   Com<ID3D11ShaderResourceView> res_srv_[4];
+  Com<ID3D11InputLayout> res_layout_;
   bool res_ok_ = false, res_failed_ = false, res_map_inst_ = false;
   bool res_bound_ = false;  // vs_res and its buffers are bound instead of vs_ / layout_ / vb_.
   float res_cb_[8] = {};    // Last ResFrame contents uploaded.
   bool res_cb_valid_ = false;
+  bool res_timing_ = false;
   std::vector<ResInstance> res_inst_cpu_;
   size_t res_inst_sent_ = 0;
-  uint32_t res_inst_base_ = 0;
   float res_st_[2] = {};
-  std::vector<uint32_t> res_idx_;
-  UINT res_ib_offset_ = 0;
+  std::vector<uint32_t> res_list_;  // Pending batch: (pool triangle << 2 | corner, instance) pairs.
+  UINT res_list_offset_ = 0;        // Ring position in res_list_buf_ (a vertex buffer), in corners.
   ResStats res_stats_;
+  ID3D11BlendState* bound_blend_ = nullptr;
+  ID3D11DepthStencilState* bound_depth_ = nullptr;
+  ID3D11SamplerState* bound_samplers_[kNumTmus] = {};
+  ID3D11ShaderResourceView* bound_srv_[kNumTmus] = {};
+  ID3D11ShaderResourceView* bound_srv3_ = nullptr;
+  bool om_valid_ = false, ps_res_valid_ = false;
+  // Texture arrays (tex0a in shaders.h): one per size/format/mip class, slices filled by GPU copy.
+  struct TexArrayClass {
+    D3D11_TEXTURE2D_DESC desc{};
+    Com<ID3D11Texture2D> tex;
+    Com<ID3D11ShaderResourceView> srv;
+    uint32_t cap = 0;
+    std::vector<ID3D11ShaderResourceView*> owner;  // Source view per slice.
+    std::vector<uint32_t> last;                    // Frame the slice was last used.
+  };
+  struct TexArraySlot {
+    Com<ID3D11ShaderResourceView> src;  // Held so the address cannot be reused by another texture.
+    uint32_t cls, slice;
+  };
+  std::vector<TexArrayClass> tex_classes_;
+  std::unordered_map<ID3D11ShaderResourceView*, TexArraySlot> tex_slots_;
+  uint64_t tex_array_copies_ = 0, tex_array_evictions_ = 0;
+  bool tex_arrays_on_ = true, tex_array_key_down_ = false;
+  bool snap_array_ = false, snap_for_res_ = false;  // snap_ uses TEX_ARRAY; snapshot() is for res_push.
+  uint32_t cur_slice_ = 0;  // bound_* above match the context.
   Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_;
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;
@@ -345,6 +390,7 @@ class Renderer {
   std::string dump_;
   float dump_x_[2]{}, dump_y_[2]{}, dump_oow_[2]{}, dump_a_[2]{};
   uint8_t fog_table_[64]{};
+  bool fog_set_ = false;
   void dump_reset_bounds() {
     dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;
     dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;
