@@ -47,6 +47,8 @@ constexpr int kSlots = 2048;
 // Per-triangle alpha 0x80 + 0.1 * distance reaches 255 at 1270 units (0x5608e4); margin for the
 // float math and for triangles whose first vertex is not the cell's nearest point.
 constexpr float kOpaqueDistance = 1300.0f;
+// Mode 0x16: base alpha 0xc0 reaches 255 at 630 units.
+constexpr float kOpaqueDistance16 = 700.0f;
 
 uint8_t* camera_controller() { return *reinterpret_cast<uint8_t**>(0x850228); }
 // thiscall(this = [[0x850228]+0xcc], x, y): water height (cell record +0x20) and amplitude (+0x120).
@@ -79,7 +81,10 @@ DrawObjectsFn g_prev_draw_objects;
 bool g_on = false;
 std::vector<Slot> g_slots;
 std::unordered_map<const uint8_t*, int> g_slot_of;
-std::vector<Renderer::WaterCell> g_lit, g_bright;  // Modes 0x31 and 0x2b.
+std::vector<Renderer::WaterCell> g_lit, g_bright, g_tex;  // Modes 0x31, 0x2b and 0x16.
+// Mode 0x16 per-triangle group of each g_tex cell: texture id << 8 | frame (0x560d4b..0x560d67).
+std::vector<std::vector<uint32_t>> g_tex_keys;
+size_t g_tex_used = 0;
 float g_wave[4096];
 float g_wave_max = 0;
 uint64_t g_wave_hash = 0;
@@ -231,11 +236,13 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
       !rd.fast_path_ok() || !rd.water_ready(kSlots))
     return kRasterizer;
   const uint32_t mode = (at<uint32_t>(obj, 0x170) >> 7) & 3;
-  if (mode == 1) return kMode;  // 0x16: per-face texture and frame, alpha 0xc0.
+  const bool tex16 = mode == 1;  // 0x16: per-face texture and frame, alpha 0xc0, ambient color.
   const bool bright = mode == 2;
-  int& opaque = bright ? g_opaque_bright : g_opaque_lit;
-  if (opaque < 0) opaque = check_opaque(r, bright) ? 1 : 0;
-  if (!opaque) return kMode;
+  if (!tex16) {
+    int& opaque = bright ? g_opaque_bright : g_opaque_lit;
+    if (opaque < 0) opaque = check_opaque(r, bright) ? 1 : 0;
+    if (!opaque) return kMode;
+  }
   uint8_t* self = at<uint8_t*>(camera_controller(), 0xcc);
   if (!self || at<uint32_t>(self, 0xec) != 0) return kOverride;
   const uint8_t* mesh = at<const uint8_t*>(obj, 0x174);
@@ -270,7 +277,8 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
   if (!bright) {
     const float dx = std::max({s.lo[0] - cpos[0], 0.0f, cpos[0] - s.hi[0]});
     const float dy = std::max({s.lo[1] - cpos[1], 0.0f, cpos[1] - s.hi[1]});
-    if (dx * dx + dy * dy < kOpaqueDistance * kOpaqueDistance) return kNear;
+    const float lim = tex16 ? kOpaqueDistance16 : kOpaqueDistance;
+    if (dx * dx + dy * dy < lim * lim) return kNear;
   }
   // Camera-space depth of the bounds' corners: all of the cell must be in front of the near plane.
   const float near_d = at<float>(r, kRNear);
@@ -293,8 +301,28 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
   c.nt = s.nt;
   c.flags = (res_flags & 0x1000) ? 1 : 0;
   c.fade = rd.object_fade();
+  if (tex16) {
+    if (g_tex_used == g_tex_keys.size()) g_tex_keys.emplace_back();
+    std::vector<uint32_t>& keys = g_tex_keys[g_tex_used];
+    keys.resize(s.nt);
+    const uint8_t* tris = at<const uint8_t*>(geo, 0x1c);
+    uint32_t checked[8], nchecked = 0;
+    for (uint32_t t = 0; t < s.nt; ++t) {
+      const uint8_t* face = at<const uint8_t*>(tris + t * 0x60, 0x5c);
+      const uint16_t tex = at<uint16_t>(face, 0x6c);
+      const uint8_t frame = tex < 8000 ? at<uint8_t>(face, 0x73) : 0;
+      const uint32_t key = (uint32_t(tex) << 8) | frame;
+      keys[t] = key;
+      // Every state this cell needs must draw straight through (+0x80), as in check_opaque.
+      if (std::find(checked, checked + nchecked, key) != checked + nchecked) continue;
+      set_group(r, tex, 0xc0, frame);
+      if (!state_opaque(r)) return kMode;
+      if (nchecked < 8) checked[nchecked++] = key;
+    }
+    ++g_tex_used;
+  }
   s.last = g_call;
-  (bright ? g_bright : g_lit).push_back(c);
+  (tex16 ? g_tex : bright ? g_bright : g_lit).push_back(c);
   return kGpu;
 }
 
@@ -312,7 +340,7 @@ void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
 }
 
 void draw_queued(uint8_t* cam) {
-  if (g_lit.empty() && g_bright.empty()) return;
+  if (g_lit.empty() && g_bright.empty() && g_tex.empty()) return;
   Renderer& rd = glide::renderer();
   uint8_t* r = at<uint8_t*>(cam, 4);
   const uint8_t* pc = at<const uint8_t*>(r, 0x10);  // Projection of +0x4c.
@@ -321,6 +349,7 @@ void draw_queued(uint8_t* cam) {
 
   std::vector<Renderer::WaterCell> cells(g_lit);
   cells.insert(cells.end(), g_bright.begin(), g_bright.end());
+  cells.insert(cells.end(), g_tex.begin(), g_tex.end());
   rd.water_cells(cells.data(), int(cells.size()));
 
   Renderer::WaterConstants c{};
@@ -373,8 +402,28 @@ void draw_queued(uint8_t* cam) {
     for (uint32_t k = 0; k < 64; ++k) ks[k] = k;
     draw(0x2b, 0xff, 0, uint32_t(g_lit.size()), int(g_bright.size()), ks, 64, 1);
   }
+  // Mode 0x16: one draw per cell and state; ks are single triangles here (bright = 2 in vs_water).
+  const uint32_t tex_first = uint32_t(g_lit.size() + g_bright.size());
+  for (size_t i = 0; i < g_tex.size(); ++i) {
+    const std::vector<uint32_t>& keys = g_tex_keys[i];
+    uint32_t order[Renderer::kWaterSlotTris];
+    const uint32_t nt = uint32_t(std::min<size_t>(keys.size(), Renderer::kWaterSlotTris));
+    for (uint32_t t = 0; t < nt; ++t) order[t] = t;
+    std::stable_sort(order, order + nt, [&](uint32_t a, uint32_t b) { return keys[a] < keys[b]; });
+    for (uint32_t b = 0; b < nt;) {
+      uint32_t e = b;
+      uint32_t ks[64];
+      int nk = 0;
+      while (e < nt && keys[order[e]] == keys[order[b]] && nk < 64) ks[nk++] = order[e++];
+      const uint32_t key = keys[order[b]];
+      draw(uint16_t(key >> 8), 0xc0, uint8_t(key), tex_first + uint32_t(i), 1, ks, nk, 2);
+      b = e;
+    }
+  }
   g_lit.clear();
   g_bright.clear();
+  g_tex.clear();
+  g_tex_used = 0;
 }
 
 void stats_log() {
@@ -395,6 +444,8 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
   g_opaque_lit = g_opaque_bright = -1;
   g_lit.clear();
   g_bright.clear();
+  g_tex.clear();
+  g_tex_used = 0;
   if (g_on && glide::renderer().water_ready(kSlots) && refresh_wave()) glide::renderer().water_wave(g_wave);
   const uint64_t r = g_prev_draw_objects(cam, edx);
   const int64_t t0 = now();

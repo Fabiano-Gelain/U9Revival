@@ -654,12 +654,23 @@ void Renderer::ensure_state(bool res) {
 // TMU0 texture srv as a slice of its size class's array; false when it cannot be (multisampled,
 // array creation failed, or every slice of the class is used this frame).
 bool Renderer::tex_array_lookup(ID3D11ShaderResourceView* srv, ID3D11ShaderResourceView** array_srv, uint32_t* slice) {
+  // Direct-mapped front for tex_slots_ (one lookup per state change, ~2% of samples as a map find);
+  // an entry is valid while its slice still belongs to srv.
+  TexSlotCache& fc = tex_slot_cache_[(uintptr_t(srv) >> 4) & (std::size(tex_slot_cache_) - 1)];
+  if (fc.srv == srv && fc.cls < tex_classes_.size() && tex_classes_[fc.cls].owner[fc.slice] == srv) {
+    TexArrayClass& c = tex_classes_[fc.cls];
+    c.last[fc.slice] = frame_index_;
+    *array_srv = c.srv.Get();
+    *slice = fc.slice;
+    return true;
+  }
   auto it = tex_slots_.find(srv);
   if (it != tex_slots_.end()) {
     TexArrayClass& c = tex_classes_[it->second.cls];
     c.last[it->second.slice] = frame_index_;
     *array_srv = c.srv.Get();
     *slice = it->second.slice;
+    fc = {srv, it->second.cls, it->second.slice};
     return true;
   }
   Com<ID3D11Resource> res;

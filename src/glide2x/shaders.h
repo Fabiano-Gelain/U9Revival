@@ -406,7 +406,9 @@ PSIn vs_water(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   uint nk = w_info.y;
   WCell c = w_cells[w_info.x + iid / nk];
   uint kk = iid % nk;
-  uint t = 2 * w_ks[kk >> 2][kk & 3] + vid / 3;
+  // w_info.z: 0 = mode 0x31 (lit), 1 = 0x2b (255), 2 = 0x16 (ambient; ks are single triangles).
+  uint t = w_info.z == 2 ? w_ks[kk >> 2][kk & 3] : 2 * w_ks[kk >> 2][kk & 3] + vid / 3;
+  if (w_info.z == 2 && vid >= 3) return o;
   if (t >= c.nt) return o;
   WTri tr = w_tris[c.slot * kWaterSlotTris + t];
   uint j = vid % 3;
@@ -439,6 +441,8 @@ PSIn vs_water(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     col = min(col, 255.0);
     if (col.b > col.g) col.b = col.g;
     col = trunc(col);
+  } else if (w_info.z == 2) {
+    col = trunc(w_ambient.rgb);  // 0x560ca2: the ambient as is, truncated by the fistp.
   }
   float d = own_cam.y;
   float a = 255.0;

@@ -320,6 +320,11 @@ class Renderer {
   };
   std::vector<TexArrayClass> tex_classes_;
   std::unordered_map<ID3D11ShaderResourceView*, TexArraySlot> tex_slots_;
+  struct TexSlotCache {
+    ID3D11ShaderResourceView* srv;
+    uint32_t cls, slice;
+  };
+  TexSlotCache tex_slot_cache_[4096] = {};
   uint64_t tex_array_copies_ = 0, tex_array_evictions_ = 0;
   bool tex_arrays_on_ = true, tex_array_key_down_ = false;
   bool snap_array_ = false, snap_for_res_ = false;  // snap_ uses TEX_ARRAY; snapshot() is for res_push.

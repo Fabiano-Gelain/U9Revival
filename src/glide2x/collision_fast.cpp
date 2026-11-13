@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 #include <vector>
 
@@ -165,6 +166,80 @@ uint64_t __fastcall bubble(Node* n, void* edx, uint32_t axis) {
   return 0;
 }
 
+// Narrow phase 0x56bdb0 (fastcall(contact)) keeps the triangles of the other object that overlap
+// this object's box in a list at contact +0x34 (nodes: +0 triangle, +4, +8 flag, +0xc next). Before
+// adding a triangle found by its cursor scans it walks the whole list for a duplicate (0x56c474..
+// 0x56c48d): O(n^2), the top sample address of the collision code (M9). The list only grows by that
+// insert during one call (pruned at its start), so a set built from it on the first search and fed
+// by every "not found" (always followed by the insert at 0x56c48f) answers exactly the same.
+using NarrowFn = void(__fastcall*)(int* contact);
+NarrowFn orig_narrow;
+uint32_t g_gen = 1, g_set_gen = 0;
+const uint8_t* g_set_contact = nullptr;
+bool g_set_linear = false;
+uint32_t g_set_count = 0;
+struct SetSlot {
+  uint32_t key, gen;
+};
+constexpr uint32_t kSetBits = 12, kSetSize = 1u << kSetBits, kSetMax = kSetSize / 2;
+SetSlot g_set[kSetSize];
+
+void __fastcall narrow(int* contact) {
+  ++g_gen;
+  orig_narrow(contact);
+}
+
+bool set_insert(uint32_t key) {  // false if already present
+  uint32_t h = ((key >> 4) * 2654435761u) >> (32 - kSetBits);
+  for (;; h = (h + 1) & (kSetSize - 1)) {
+    SetSlot& s = g_set[h];
+    if (s.gen != g_set_gen) {
+      s = {key, g_set_gen};
+      ++g_set_count;
+      return true;
+    }
+    if (s.key == key) return false;
+  }
+}
+
+int __cdecl find_dup(const uint8_t* contact, uint32_t key) {
+  const uint8_t* const* head = reinterpret_cast<const uint8_t* const*>(contact + 0x34);
+  if (g_set_gen != g_gen || g_set_contact != contact) {
+    g_set_gen = g_gen, g_set_contact = contact, g_set_count = 0, g_set_linear = false;
+    for (const uint8_t* n = *head; n; n = *reinterpret_cast<const uint8_t* const*>(n + 0xc)) {
+      if (g_set_count >= kSetMax) {
+        g_set_linear = true;
+        break;
+      }
+      set_insert(*reinterpret_cast<const uint32_t*>(n));
+    }
+  }
+  if (!g_set_linear) {
+    if (g_set_count < kSetMax) return set_insert(key) ? 0 : 1;
+    g_set_linear = true;  // Too full to stay fast: the list walk from here on.
+  }
+  for (const uint8_t* n = *head; n; n = *reinterpret_cast<const uint8_t* const*>(n + 0xc))
+    if (*reinterpret_cast<const uint32_t*>(n) == key) return 1;
+  return 0;
+}
+
+const void* g_dup_found = reinterpret_cast<const void*>(0x56c4b7);
+const void* g_dup_insert = reinterpret_cast<const void*>(0x56c48f);
+
+__declspec(naked) void dup_stub() {
+  __asm {
+    push dword ptr [ebp - 0x14]
+    push edi
+    call find_dup
+    add esp, 8
+    test eax, eax
+    jnz found
+    jmp g_dup_insert
+  found:
+    jmp g_dup_found
+  }
+}
+
 }  // namespace
 
 void install() {
@@ -172,6 +247,18 @@ void install() {
   if (!g_enabled && !config().trace_frames) return;
   static const uint8_t k_bubble[] = {0x56, 0x8b, 0xf1, 0x57, 0xf6, 0x06, 0x01};
   hook::install(0x564540, k_bubble, &bubble, &orig_bubble, "collision endpoint walk (0x564540)");
+  if (g_enabled) {
+    static const uint8_t k_narrow[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x48};
+    static const uint8_t k_dup[] = {0x8b, 0x47, 0x34, 0x85, 0xc0, 0x74, 0x14, 0x8b, 0x4d, 0xec, 0x8b, 0x10, 0x3b, 0xd1,
+                                    0x74, 0x07, 0x8b, 0x40, 0x0c, 0x85, 0xc0, 0x75, 0xf0, 0x85, 0xc0, 0x75, 0x28};
+    uint8_t jmp[sizeof(k_dup)];
+    std::memset(jmp, 0x90, sizeof(jmp));
+    jmp[0] = 0xe9;
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&dup_stub) - (0x56c474 + 5));
+    std::memcpy(jmp + 1, &rel, 4);
+    if (hook::install(0x56bdb0, k_narrow, &narrow, &orig_narrow, "collision narrow phase (0x56bdb0)"))
+      hook::patch(0x56c474, k_dup, jmp, "narrow phase duplicate search (0x56c474)");
+  }
   U9R_LOG("collision walk: %s", g_enabled ? "relinks effect-free swaps itself" : "stock");
 }
 
