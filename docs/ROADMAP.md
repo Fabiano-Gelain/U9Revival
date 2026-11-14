@@ -86,6 +86,7 @@ Already refuted/fixed: texture slot thrashing (M5), door-frame z-fighting (W qua
 - [x] Post-processing infrastructure + SSAO (post.cpp, 2026-11-13): depth buffer readable (Voodoo W decoded), camera view from the first terrain cell; SSAO at full or half resolution (`[Post] SsaoHalfRes`; full: ~4.5 ms at 5120x2880 MSAA 4, half: ~3 ms, user-verified "ótimo" at full), F4 AO-only view, F5 toggle + live INI reload, `[Debug] TracePost` GPU timing
 - [x] Fog: height falloff and far-edge fade per fragment in ps_main (a post-pass fog over the depth buffer washed out translucent sprites such as the Torch light, and a sky horizon band was too strong: dropped)
 - [~] Bloom and tonemapping (optional) — bloom implemented 2026-11-13 (`Bloom`, `BloomThreshold`; bright pass at 1/4, two blurred levels, screen-blended), user-verified; tonemapping not started
+- [~] Screen-space global illumination (user, 2026-11-13): one diffuse bounce at 1/4 resolution from the SSAO linear depth, samples escaping to open sky return the captured sky color (`GlobalIllumination`, `GiRadius`, `GiDistance`, `GiSky`; F4 cycles occlusion / bounce / depth-normal views) — implemented; AO/GI weighted by the fog and ended at the object distance (far-edge fade restored, user 2026-11-13); water masked out of SSAO/GI via a depth mark (shore wedges gone, user captures 2026-11-13). World-space GI is in M11
 - [ ] Quality presets for the post effects (user, 2026-11-13): e.g. SSAO off / half / full resolution and sample count, one INI setting
 - [ ] Hotkeys collide with the HUD item slots (F1-F12 use slots 1-12): hide U9Remaster's hotkeys from the game's keyboard input, or move them off the F-keys
 - [x] Volumetric fog (user, 2026-11-13): nicer distance fog with depth/height falloff and light scattering, hiding the 8000 edge and the Middle 4000 object fade — sun found (RE_NOTES "Sun and sky"); sky-colored distant fog (`SkyFog`, sky captured before the world) and sun scattering (`Scattering`) implemented 2026-11-13, user-verified ("no geral, ficou bom")
@@ -120,6 +121,7 @@ Drawing wakes objects in u9.exe, so 20000 changed gameplay: far objects activate
 
 ## M11 — Advanced rendering
 - [ ] Soft character shadows instead of the blob shadow (user, 2026-11-13): actor meshes (GPU-resident instances) drawn from the sun into a shadow map, applied in the post pass from reconstructed world positions (PCF), the blob batch suppressed by its signature
+- [ ] World-space global illumination (user, 2026-11-13): light probes from the GPU-resident meshes and real textures, with sun visibility from the shadow maps; sees off-screen surfaces and does not shimmer, unlike the M8 screen-space bounce
 - [ ] Real shadow maps and per-pixel lighting (may replace the CPU vertex lighting from M6)
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 

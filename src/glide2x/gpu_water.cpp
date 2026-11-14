@@ -352,7 +352,9 @@ void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
   } else {
     ++g_stat_engine;
     const int64_t e0 = now();
+    glide::renderer().water_pass(true);
     orig_water(cam, edx, obj);
+    glide::renderer().water_pass(false);
     const int64_t dt = now() - e0;
     g_why_q[why] += dt;
     g_frame_engine_q += dt;
@@ -482,7 +484,9 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
   if (g_on && glide::renderer().water_ready(kSlots) && refresh_wave()) glide::renderer().water_wave(g_wave);
   const uint64_t r = g_prev_draw_objects(cam, edx);
   const int64_t t0 = now();
+  glide::renderer().water_pass(true);
   draw_queued(static_cast<uint8_t*>(cam));
+  glide::renderer().water_pass(false);
   g_max_frame_engine_q = std::max(g_max_frame_engine_q, g_frame_engine_q);
   g_max_frame_interior = std::max(g_max_frame_interior, g_frame_interior);
   g_frame_engine_q = 0, g_frame_interior = 0;

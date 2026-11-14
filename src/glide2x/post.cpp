@@ -29,6 +29,8 @@ struct PostConstants {
   float sun_col[4];
   float fx[4];
   float fx_size[4];
+  float gi[4];
+  float gi2[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -61,7 +63,7 @@ bool invert3(const float m[12], float out[3][4]) {
 
 bool Renderer::post_init() {
   post_on_ = true;
-  ssao_debug_ = config().ssao_debug;
+  ssao_debug_ = config().ssao_debug ? 1 : 0;
   const D3D_SHADER_MACRO ms[] = {{"POST_MS", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO vert[] = {{"BLOOM_V", "1"}, {nullptr, nullptr}};
   struct {
@@ -73,7 +75,9 @@ bool Renderer::post_init() {
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
               {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
-              {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_}};
+              {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
+              {"ps_gi_color", nullptr, &ps_gi_color_},         {"ps_gi_color", ms, &ps_gi_color_ms_},
+              {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_}};
   for (auto& e : list) {
     auto code = compile_post(e.entry, e.defines);
     if (!code) return false;
@@ -101,7 +105,7 @@ void Renderer::post_targets() {
   if (FAILED(device_->CreateTexture2D(&td, nullptr, &post_))) return;
   device_->CreateRenderTargetView(post_.Get(), nullptr, &post_rtv_);
   device_->CreateShaderResourceView(post_.Get(), nullptr, &post_srv_);
-  if (cfg.ssao || (cfg.post_fog && cfg.god_rays > 0.0f)) {
+  if (cfg.ssao || cfg.gi > 0.0f || (cfg.post_fog && cfg.god_rays > 0.0f)) {
     for (int i = 0; i < 2; ++i) {
       AoTargets& t = ao_[i];
       t = AoTargets{};
@@ -129,7 +133,9 @@ void Renderer::post_targets() {
   for (int i = 0; i < 2; ++i) {
     fx_target(fx_b1_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
     fx_target(fx_b2_[i], fx2_w_, fx2_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+    if (cfg.gi > 0.0f) fx_target(fx_gi_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   }
+  if (cfg.gi > 0.0f) fx_target(fx_gi_col_, fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   if (cfg.post_fog) {
     td.Width = rt_w_;
     td.Height = rt_h_;
@@ -370,7 +376,9 @@ bool Renderer::post_run() {
   const bool bloom = cfg.bloom > 0.0f && proj_valid_ && fx_b1_[0].rtv && fx_b1_[1].rtv && fx_b2_[0].rtv &&
                      fx_b2_[1].rtv && ps_bloom_bright_ && ps_bloom_bright_ms_ && ps_bloom_down_ && ps_bloom_h_ &&
                      ps_bloom_v_;
-  if (!ssao && !rays && !bloom) return false;
+  const bool gi = cfg.gi > 0.0f && proj_valid_ && targets && fx_gi_col_.rtv && fx_gi_[0].rtv && fx_gi_[1].rtv &&
+                  ps_gi_color_ && ps_gi_color_ms_ && ps_gi_ && ps_gi_blur_;
+  if (!ssao && !rays && !bloom && !gi) return false;
   PostConstants c{};
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
   if (proj_valid_) std::memcpy(c.proj, view_.proj, sizeof(c.proj));
@@ -384,11 +392,17 @@ bool Renderer::post_run() {
   c.fog[2] = cfg.fog_edge;
   c.info[0] = cfg.voodoo_depth ? 1 : 0;
   c.info[2] = ssao ? 1 : 0;
-  c.info[3] = ssao && ssao_debug_ ? 1 : 0;
+  c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ == 3 ? ssao_debug_ : 0;
   c.ao[0] = cfg.ssao_radius;
   c.ao[1] = cfg.ssao_intensity;
-  c.ao[2] = cfg.ssao_distance * 0.5f;
-  c.ao[3] = cfg.ssao_distance;
+  // Objects fade out by vertex alpha before the Middle clipping distance (0x5a0a2b) but keep writing
+  // depth: past it their occlusion and bounce would show as dark ghosts, so both end there.
+  float effect_end = 1e30f;
+  if (cfg.draw_distance > 0)
+    effect_end = float(cfg.object_distance > 0 ? std::min(cfg.object_distance, cfg.draw_distance) : cfg.draw_distance);
+  const float ao_end = std::min(cfg.ssao_distance, effect_end);
+  c.ao[2] = ao_end * 0.5f;
+  c.ao[3] = ao_end;
   c.ao2[0] = cfg.ssao_half_res ? 2.0f : 1.0f;
   c.ao2[1] = cfg.ssao_max_screen * float(at.h);
   c.ao2[2] = float(at.w);
@@ -403,6 +417,12 @@ bool Renderer::post_run() {
   c.fx[1] = bloom ? cfg.bloom : 0.0f;
   c.fx[2] = cfg.bloom_threshold;
   c.fx_size[0] = float(fx_w_), c.fx_size[1] = float(fx_h_), c.fx_size[2] = float(fx2_w_), c.fx_size[3] = float(fx2_h_);
+  c.gi[0] = gi ? cfg.gi : 0.0f;
+  c.gi[1] = cfg.gi_radius;
+  c.gi[2] = 0.25f * float(fx_h_);
+  c.gi[3] = std::min(cfg.gi_distance, effect_end);
+  c.gi2[0] = sky_captured_ ? cfg.gi_sky : 0.0f;
+  c.gi2[1] = sky_mip_fog_;
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
   std::memcpy(m.pData, &c, sizeof(c));
@@ -447,16 +467,26 @@ bool Renderer::post_run() {
     post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
     rays_srv = fx_rays_.srv.Get();
   }
+  auto blur_from = [&](FxTarget& src, FxTarget& dst, ID3D11PixelShader* ps) {
+    ctx_->OMSetRenderTargets(1, dst.rtv.GetAddressOf(), nullptr);
+    ctx_->PSSetShaderResources(11, 1, src.srv.GetAddressOf());
+    post_pass(dst.rtv.Get(), ps, nullptr);
+    ID3D11ShaderResourceView* none = nullptr;
+    ctx_->PSSetShaderResources(11, 1, &none);
+  };
+  ID3D11ShaderResourceView* gi_srv[2] = {};
+  if (gi) {
+    post_pass(fx_gi_col_.rtv.Get(), ms ? ps_gi_color_ms_.Get() : ps_gi_color_.Get(), nullptr);
+    ctx_->OMSetRenderTargets(1, fx_gi_[0].rtv.GetAddressOf(), nullptr);
+    ctx_->PSSetShaderResources(15, 1, fx_gi_col_.srv.GetAddressOf());
+    post_pass(fx_gi_[0].rtv.Get(), ps_gi_.Get(), nullptr);
+    blur_from(fx_gi_[0], fx_gi_[1], ps_gi_blur_.Get());
+    gi_srv[0] = fx_gi_col_.srv.Get();
+    gi_srv[1] = fx_gi_[1].srv.Get();
+  }
   ID3D11ShaderResourceView* bloom_srv[2] = {};
   if (bloom) {
     // bright -> b1[0], blur h -> b1[1], v -> b1[0]; down -> b2[0], blur h -> b2[1], v -> b2[0].
-    auto blur_from = [&](FxTarget& src, FxTarget& dst, ID3D11PixelShader* ps) {
-      ctx_->OMSetRenderTargets(1, dst.rtv.GetAddressOf(), nullptr);
-      ctx_->PSSetShaderResources(11, 1, src.srv.GetAddressOf());
-      post_pass(dst.rtv.Get(), ps, nullptr);
-      ID3D11ShaderResourceView* none = nullptr;
-      ctx_->PSSetShaderResources(11, 1, &none);
-    };
     post_pass(fx_b1_[0].rtv.Get(), ms ? ps_bloom_bright_ms_.Get() : ps_bloom_bright_.Get(), nullptr);
     blur_from(fx_b1_[0], fx_b1_[1], ps_bloom_h_.Get());
     blur_from(fx_b1_[1], fx_b1_[0], ps_bloom_v_.Get());
@@ -474,10 +504,11 @@ bool Renderer::post_run() {
   ctx_->OMSetRenderTargets(1, post_rtv_.GetAddressOf(), nullptr);
   ctx_->PSSetShaderResources(9, 1, &rays_srv);
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
+  ctx_->PSSetShaderResources(15, 2, gi_srv);
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(3);
-  ID3D11ShaderResourceView* none[10] = {};
-  ctx_->PSSetShaderResources(5, 10, none);
+  ID3D11ShaderResourceView* none[12] = {};
+  ctx_->PSSetShaderResources(5, 12, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -490,11 +521,12 @@ void Renderer::post_frame_end() {
 }
 
 void Renderer::post_poll_key() {
-  if (const int dk = config().ssao_debug_key; dk && config().ssao) {
+  if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = !ssao_debug_;
-      U9R_LOG("post: SSAO debug view %s (hotkey)", ssao_debug_ ? "on" : "off");
+      ssao_debug_ = (ssao_debug_ + 1) % 4;
+      static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals"};
+      U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;
   }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "glide2x/glide_types.h"
@@ -123,6 +124,12 @@ class Renderer {
   void water_cells(const WaterCell* cells, int n);
   // Draws info[1] triangle pairs (ks) of cells info[0] .. info[0] + count - 1.
   void water_draw(WaterConstants& c, int count);
+  // Around u9.exe's water pass (0x560680) and the GPU water draws: textures bound meanwhile are water,
+  // and pixels drawn with them get a depth mark the post passes skip (VoodooDepth only).
+  void water_pass(bool on) {
+    water_pass_ = on;
+    dirty_ = true;
+  }
 
   // GPU-resident meshes (mesh_path.cpp, vs_res in shaders.h): geometry in a triangle pool, three
   // corners per triangle; per frame only instances (camera matrix etc.) and index lists change.
@@ -383,6 +390,8 @@ class Renderer {
   } snap_info_{};
   Snapshot uploaded_{};
   bool dirty_ = true;
+  bool water_pass_ = false;
+  std::unordered_set<uint32_t> water_tex_;  // TMU0 addresses holding a water texture.
   bool constants_valid_ = false;
   bool pipeline_bound_ = false;
   int bound_target_ = 0;  // 0 none, 1 scene, 2 UI layer
@@ -447,7 +456,8 @@ class Renderer {
   bool view_valid_ = false;  // View matrix noted this frame.
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
-  bool ssao_debug_ = false, ssao_debug_key_down_ = false;
+  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals.
+  bool ssao_debug_key_down_ = false;
   // fog_view, fog_inv2, fog_proj, fog_screen, fog_sun, fog_sun_col, fog_sky (shaders.h cbuffer Fog).
   static constexpr int kFogExt = 28, kFogSkyValid = 24;
   float fog_ext_[kFogExt]{};
@@ -475,9 +485,10 @@ class Renderer {
     Com<ID3D11RenderTargetView> rtv;
     Com<ID3D11ShaderResourceView> srv;
   };
-  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2];
+  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2];
   UINT fx_w_ = 0, fx_h_ = 0, fx2_w_ = 0, fx2_h_ = 0;
   Com<ID3D11PixelShader> ps_bloom_bright_, ps_bloom_bright_ms_, ps_bloom_down_, ps_bloom_h_, ps_bloom_v_;
+  Com<ID3D11PixelShader> ps_gi_color_, ps_gi_color_ms_, ps_gi_, ps_gi_blur_;
   bool fx_target(FxTarget& t, UINT w, UINT h, DXGI_FORMAT f);
   void dump_reset_bounds() {
     dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;

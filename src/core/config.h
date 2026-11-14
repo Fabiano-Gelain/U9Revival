@@ -58,12 +58,18 @@ struct Config {
   bool ssao = true;
   float ssao_radius = 100.0f;
   float ssao_intensity = 1.0f;
-  float ssao_distance = 3000.0f;
+  float ssao_distance = 8000.0f;
   bool ssao_debug = false;
   // [Post] SsaoHalfRes: occlusion computed at half the scene resolution and upsampled by depth (AO is
   // low-frequency and blurred anyway); SsaoMaxScreen caps the radius on screen (fraction of the height).
   bool ssao_half_res = true;
   float ssao_max_screen = 0.5f;
+  // [Post] GlobalIllumination: one screen-space diffuse bounce (0 = off, up to 3), gathered over
+  // GiRadius world units and faded out toward GiDistance.
+  float gi = 1.0f;
+  float gi_radius = 400.0f;
+  float gi_distance = 8000.0f;
+  float gi_sky = 0.5f;  // GiSky: weight of the light from samples that reach the open sky (0..2).
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
   int post_key = 0x74;        // VK_F5: toggle post-processing in game (A/B comparisons).
   int ssao_debug_key = 0x73;  // VK_F4: toggle the SSAO debug view in game.

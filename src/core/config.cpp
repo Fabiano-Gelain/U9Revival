@@ -24,7 +24,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.ssao_radius = std::clamp(float(_wtof(buf)), 1.0f, 1000.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoIntensity", L"1", buf, MAX_PATH, path);
   c.ssao_intensity = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"SsaoDistance", L"3000", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"SsaoDistance", L"8000", buf, MAX_PATH, path);
   c.ssao_distance = std::max(float(_wtof(buf)), 1.0f);
   c.ssao_half_res = GetPrivateProfileIntW(L"Post", L"SsaoHalfRes", 1, path) != 0;
   GetPrivateProfileStringW(L"Post", L"SkyFog", L"1", buf, MAX_PATH, path);
@@ -39,6 +39,14 @@ void load_post(Config& c, const wchar_t* path) {
   c.bloom_threshold = std::clamp(float(_wtof(buf)), 0.0f, 0.99f);
   GetPrivateProfileStringW(L"Post", L"SsaoMaxScreen", L"0.5", buf, MAX_PATH, path);
   c.ssao_max_screen = std::clamp(float(_wtof(buf)), 0.01f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"GlobalIllumination", L"1", buf, MAX_PATH, path);
+  c.gi = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"GiRadius", L"400", buf, MAX_PATH, path);
+  c.gi_radius = std::clamp(float(_wtof(buf)), 10.0f, 4000.0f);
+  GetPrivateProfileStringW(L"Post", L"GiDistance", L"8000", buf, MAX_PATH, path);
+  c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
+  GetPrivateProfileStringW(L"Post", L"GiSky", L"0.5", buf, MAX_PATH, path);
+  c.gi_sky = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
 }
 
 Config load() {

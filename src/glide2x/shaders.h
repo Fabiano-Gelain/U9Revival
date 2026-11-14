@@ -84,7 +84,7 @@ PSIn vs_main(VSIn v) {
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512;
+                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024;
 
 // [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
 // blended over one screen pixel (fwidth), so magnified texels do not jump between pixels as the camera
@@ -349,6 +349,9 @@ PSOut ps_main(PSIn i) {
   PSOut o;
   o.color = c;
   o.depth = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
+  // Water mark for the post passes: a quarter of a Voodoo W step farther, which the decode rounds
+  // away (only ties with coplanar geometry change).
+  if ((flags.x & (VOODOO_W | WATER)) == (VOODOO_W | WATER)) o.depth = max(o.depth - 0.25 / 65536.0, 0.0);
   return o;
 }
 
@@ -559,6 +562,8 @@ cbuffer Post : register(b5) {
   float4 p_sun_col; // rgb: sun color, w: sky mip for the ray mask
   float4 p_fx;      // x: target px per effect px (rays, bloom level 1), y: bloom intensity, z: bloom threshold
   float4 p_fx_size; // xy: rays / bloom level 1 size, zw: bloom level 2 size
+  float4 p_gi;      // x: intensity (0 = off), y: radius (world units), z: largest radius in effect px, w: fade end
+  float4 p_gi2;     // x: sky light weight (0 = no sky captured this frame), y: sky mip
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -577,6 +582,8 @@ SamplerState p_lin_smp : register(s0);
 Texture2D<float4> p_src : register(t11);  // Input of the bloom blur / downsample passes.
 Texture2D<float4> p_bloom1 : register(t13);
 Texture2D<float4> p_bloom2 : register(t14);
+Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
+Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
 
 // Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
 float oow_from_depth(float v) {
@@ -607,12 +614,23 @@ float view_depth(int2 p) {
 
 float3 view_pos(int2 p, float d) { return ray_at(game_xy(float2(p) + 0.5)) * d; }
 
+// Water pixels carry a quarter-step depth mark (ps_main).
+bool is_water(int2 p) {
+  if (p_info.x == 0) return false;
+  float s = (1.0 - depth_at(p)) * 65536.0;
+  return s - round(s) > 0.125;
+}
+
 // Normal-oriented hemisphere SSAO. The Voodoo W depth steps by ~2.4e-4 of the distance, so normals
 // come from 2-pixel differences (the side with the smaller depth jump) and the occlusion bias is a
 // fraction of the depth well above that step.
 // Camera depth at AO resolution: one R32F read per tap instead of the multisampled W depth decode.
 float ps_ssao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  return view_depth(int2(pos.xy) * int(p_ao2.x));
+  // Water is neither a receiver nor an occluder: its sheet ends in straight cell edges above the
+  // lower sand, which would read as a roof over the shore. Negative = water, 0 = sky.
+  int2 p = int2(pos.xy) * int(p_ao2.x);
+  float d = view_depth(p);
+  return is_water(p) ? -d : d;
 }
 
 float ao_depth(int2 q) { return p_lin.Load(int3(q, 0)); }  // Out of range reads 0.
@@ -722,7 +740,7 @@ float ps_godrays(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float sum = 0.0, decay = 1.0;
   [loop] for (int i = 0; i < N; ++i) {
     float2 q = p + delta * (i + jitter);
-    if (all(q >= 0) && all(q < p_fx_size.xy) && p_lin.Load(int3(q * to_ao, 0)) <= 0.0) {
+    if (all(q >= 0) && all(q < p_fx_size.xy) && p_lin.Load(int3(q * to_ao, 0)) == 0.0) {
       float3 sky = p_sky.SampleLevel(p_lin_smp, (q + 0.5) / p_fx_size.xy, p_sun_col.w).rgb;
       // Plain blue sky is ~0.6: only the sun and sunlit cloud edges cast shafts.
       float lum = saturate((dot(sky, float3(0.299, 0.587, 0.114)) - 0.6) / 0.4);
@@ -779,11 +797,146 @@ float4 ps_bloom_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
   return c;
 }
 
-// Composite: the scene (multisample-resolved) darkened by the occlusion, plus god rays and bloom.
+)hlsl" R"hlsl(
+// Screen-space global illumination at 1/p_fx.x: one diffuse bounce. u9.exe's vertex lighting has
+// no light reflected between surfaces; each pixel gathers the color of the visible surfaces in a
+// hemisphere around its normal (from the same linear depth as SSAO).
+float4 ps_gi_color(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 base = int2(pos.xy * p_fx.x);
+  int o = max(int(p_fx.x * 0.25), 1);
+  float3 c = 0;
+  [unroll] for (int k = 0; k < 4; ++k) {
+    int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
+#ifdef POST_MS
+    c += p_scene.Load(q, 0).rgb;
+#else
+    c += p_scene.Load(int3(q, 0)).rgb;
+#endif
+  }
+  return float4(c * 0.25, 1);
+}
+
+float gi_depth(int2 q) {
+  if (any(q < 0) || any(q >= int2(p_fx_size.xy))) return 0.0;
+  return p_lin.Load(int3((float2(q) + 0.5) * (p_fx.x / p_ao2.x), 0));
+}
+float3 gi_pos(int2 q, float d) { return ray_at(game_xy((float2(q) + 0.5) * p_fx.x)) * d; }
+
+float4 ps_gi(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = gi_depth(p);
+  float3 sum = 0;
+  if (d > 0.0 && d < p_gi.w) {
+    float3 P = gi_pos(p, d);
+    float dr = gi_depth(p + int2(1, 0)), dl = gi_depth(p - int2(1, 0));
+    float du = gi_depth(p - int2(0, 1)), dd = gi_depth(p + int2(0, 1));
+    bool use_r = dr > 0 && (dl <= 0 || abs(dr - d) < abs(d - dl));
+    bool use_d = dd > 0 && (du <= 0 || abs(dd - d) < abs(d - du));
+    if ((use_r || dl > 0) && (use_d || du > 0)) {
+      float3 tx = use_r ? gi_pos(p + int2(1, 0), dr) - P : P - gi_pos(p - int2(1, 0), dl);
+      float3 ty = use_d ? gi_pos(p + int2(0, 1), dd) - P : P - gi_pos(p - int2(0, 1), du);
+      float3 N = normalize(cross(tx, ty));
+      if (dot(N, P) > 0) N = -N;
+      float a = BAYER4[(p.y & 3) * 4 + (p.x & 3)] * (6.2831853 / 16.0);
+      float3 up = abs(N.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
+      float3 T = normalize(cross(up, N));
+      float3 B = cross(N, T);
+      float ca = cos(a), sa = sin(a);
+      float3 T2 = T * ca + B * sa, B2 = B * ca - T * sa;
+      float focal = p_proj.y / (p_screen.y * p_fx.x);
+      float R = min(p_gi.y, p_gi.z * d / focal);
+      float2 to_fx = 1.0 / (p_screen.xy * p_fx.x);
+      const int NS = 12;
+      [unroll] for (int i = 0; i < NS; ++i) {
+        float t = (i + 0.5) / NS;
+        float phi = i * 2.3999632;
+        float sr = sqrt(t);
+        float3 S = P + (T2 * (cos(phi) * sr) + B2 * (sin(phi) * sr) + N * sqrt(1.0 - t)) * (R * lerp(0.2, 1.0, t));
+        if (S.y <= 1.0) continue;
+        float2 g = float2(p_proj.x * S.x / S.y + p_proj.z, p_proj.w - p_proj.y * S.z / S.y);
+        if (p_screen.z != 0) g.y = p_screen.z - g.y;
+        int2 q = int2(g * to_fx);
+        float dq = gi_depth(q);
+        if (dq < 0.0) continue;  // Water.
+        if (dq == 0.0) {
+          // Escaped to open sky: sky light from the captured sky (none indoors, where nothing is
+          // drawn before the world).
+          if (p_gi2.x > 0 && all(q >= 0) && all(q < int2(p_fx_size.xy)))
+            sum += p_sky.SampleLevel(p_lin_smp, (float2(q) + 0.5) / p_fx_size.xy, p_gi2.y).rgb * p_gi2.x;
+          continue;
+        }
+        // The surface seen in the sample's direction; points on the receiver's own plane (cos ~ 0)
+        // would only reflect its own color back.
+        float3 v = gi_pos(q, dq) - P;
+        float dist = length(v);
+        float cosv = dot(N, v) / max(dist, 1e-3);
+        if (cosv < 0.15) continue;
+        float fall = saturate(1.0 - dist / (2.0 * R));
+        sum += p_gi_col.Load(int3(q, 0)).rgb * fall * fall;
+      }
+      sum *= (2.0 / NS) * (1.0 - smoothstep(0.5 * p_gi.w, p_gi.w, d));
+    }
+  }
+  return float4(sum, 1);
+}
+
+float4 ps_gi_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = gi_depth(p);
+  float3 sum = 0;
+  float wsum = 0;
+  if (d > 0.0) {
+    [unroll] for (int y = -1; y <= 2; ++y)
+      [unroll] for (int x = -1; x <= 2; ++x) {
+        int2 q = p + int2(x, y);
+        float dq = gi_depth(q);
+        float w = dq > 0.0 ? saturate(1.0 - abs(dq - d) / (0.03 * d)) : 0.0;
+        sum += p_src.Load(int3(q, 0)).rgb * w;
+        wsum += w;
+      }
+  }
+  return float4(wsum > 0.0 ? sum / wsum : 0.0, 1);
+}
+
+// Depth-aware bilinear upsample of the bounce light (no bleeding across silhouettes).
+float3 gi_at(int2 p) {
+  float d = view_depth(p);
+  if (d <= 0.0) return 0;
+  float2 c = (float2(p) + 0.5) / p_fx.x - 0.5;
+  int2 q = int2(floor(c));
+  float2 f = c - q;
+  float3 sum = 0;
+  float wsum = 0;
+  [unroll] for (int k = 0; k < 4; ++k) {
+    int2 o = int2(k & 1, k >> 1);
+    float dq = gi_depth(q + o);
+    float wb = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) + 1e-3;
+    float w = dq > 0.0 ? wb * saturate(1.0 - abs(dq - d) / (0.03 * d)) : 0.0;
+    sum += p_gi_tex.Load(int3(q + o, 0)).rgb * w;
+    wsum += w;
+  }
+  return wsum > 0.0 ? sum / wsum : 0;
+}
+
+// Composite: the scene (multisample-resolved) plus bounce light, darkened by the occlusion, plus
+// god rays and bloom.
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
-  float ao = p_info.z != 0 ? lerp(1.0, ao_at(p), p_ao.y) : 1.0;
-  if (p_info.w != 0) return float4(ao.xxx, 1);
+  // The scene is already fogged per fragment (ps_main): occlusion and bounce only on what the fog
+  // leaves visible, or the far edge stops dissolving into the sky.
+  float oow = oow_from_depth(depth_at(p));
+  float vis = oow > 0.0 ? 1.0 - fog_extended(oow, pos.xy) : 1.0;
+  float ao = p_info.z != 0 ? lerp(1.0, ao_at(p), p_ao.y * vis) : 1.0;
+  if (p_info.w == 1) return float4(ao.xxx, 1);
+  if (p_info.w == 3) {  // Debug: camera-space normals of what is in the depth buffer.
+    if (is_water(p)) return float4(1, 1, 1, 1);
+    float d = view_depth(p), dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
+    if (d <= 0.0 || dr <= 0.0 || dd <= 0.0) return float4(0, 0, 0, 1);
+    float3 P = view_pos(p, d);
+    float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
+    if (dot(N, P) > 0) N = -N;
+    return float4(N * 0.5 + 0.5, 1);
+  }
 #ifdef POST_MS
   uint w, h, n;
   p_scene.GetDimensions(w, h, n);
@@ -793,6 +946,17 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
 #else
   float4 c = p_scene.Load(int3(p, 0));
 #endif
+  if (p_gi.x > 0) {
+    // The scene only holds albedo x light: the receiver's albedo is guessed from its hue at a mid
+    // reflectance, half way to its lit color, so shadowed surfaces still receive bounce light.
+    float3 lit = saturate(c.rgb);
+    float3 albedo = lerp(lit, lit / max(max(lit.r, max(lit.g, lit.b)), 1e-3) * 0.6, 0.5);
+    float3 bounce = saturate(gi_at(p) * albedo * p_gi.x * vis);
+    if (p_info.w == 2) return float4(saturate(gi_at(p) * p_gi.x * vis), 1);
+    c.rgb = 1.0 - (1.0 - lit) * (1.0 - bounce);
+  } else if (p_info.w == 2) {
+    return float4(0, 0, 0, 1);
+  }
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
   float3 add = 0;

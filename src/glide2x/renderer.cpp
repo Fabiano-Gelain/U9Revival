@@ -430,7 +430,8 @@ void Renderer::release_targets() {
   sky_tex_.Reset();
   sky_srv_.Reset();
   fx_rays_ = FxTarget{};
-  for (int i = 0; i < 2; ++i) fx_b1_[i] = fx_b2_[i] = FxTarget{};
+  fx_gi_col_ = FxTarget{};
+  for (int i = 0; i < 2; ++i) fx_b1_[i] = fx_b2_[i] = fx_gi_[i] = FxTarget{};
   readback_.Reset();
   lfb_pick_.Reset();
   lfb_pick_rtv_.Reset();
@@ -587,6 +588,7 @@ void Renderer::snapshot() {
   const Config& cfg = config();
   const Config::Filter filter = cur_ui_ ? cfg.ui_filter : cfg.world_filter;
   if (filter == Config::Filter::Sharp) c.flags[0] |= 256;  // SHARP in the shader
+  if (water_pass_ || (t0.sourced && water_tex_.count(t0.addr))) c.flags[0] |= 1024;  // WATER in the shader
   for (int i = 0; i < kNumTmus; ++i) {
     const TmuState& t = st_.tmu[i];
     uint32_t min = t.min_filter, mag = t.mag_filter, aniso = 0, mip_blend = 0;
@@ -1488,6 +1490,8 @@ void Renderer::tex_source(int tmu, uint32_t addr, const GrTexInfo& info) {
   t.aspect = info.aspectRatio;
   t.format = info.format;
   t.sourced = true;
+  // Near water is translucent and drawn later from the engine's sorted lists, with the same textures.
+  if (water_pass_ && tmu == 0) water_tex_.insert(addr);
   dirty_ = true;
 }
 
@@ -1499,6 +1503,7 @@ void Renderer::tex_download(int tmu, uint32_t addr, const GrTexInfo& info) {
   flush();
   QueryPerformanceCounter(&t1);
   texmem_.download(tmu, addr, info);
+  if (!water_pass_ && tmu == 0) water_tex_.erase(addr);  // Something else replaced the water texture.
   QueryPerformanceCounter(&t2);
   if (pop_trace::enabled() && info.data)
     pop_trace::note_download(info.data, tex_mem_required(info.smallLod, info.largeLod, info.aspectRatio, info.format),
