@@ -1,0 +1,56 @@
+"""Compiles the HLSL entry points of src/glide2x/shaders.h with d3dcompiler_47 (as the DLL does at
+runtime), so syntax/type errors show up without starting the game.
+
+Usage: python tools/shader_check.py [entry[:profile[:DEFINE]] ...]
+Without arguments every known entry is compiled (pixel shaders also with POST_MS / PER_SAMPLE where
+the DLL uses them).
+"""
+import ctypes
+import os
+import re
+import sys
+
+SRC = os.path.join(os.path.dirname(__file__), '..', 'src', 'glide2x', 'shaders.h')
+DEFAULT = ['vs_main:vs_5_0', 'vs_res:vs_5_0', 'vs_water:vs_5_0', 'vs_shadow:vs_5_0', 'ps_main', 'ps_main::PER_SAMPLE',
+           'ps_backdrop', 'ps_post_fog', 'ps_post_fog::POST_MS', 'ps_ssao_depth', 'ps_ssao_depth::POST_MS', 'ps_ssao',
+           'ps_gtao', 'ps_ssao_blur', 'ps_godrays', 'ps_bloom_bright', 'ps_bloom_down', 'ps_bloom_blur',
+           'ps_bloom_blur::BLOOM_V', 'ps_gi_color', 'ps_gi', 'ps_gi_blur', 'ps_ssr', 'ps_ssr::POST_MS']
+
+
+def shader_source():
+    src = open(SRC, encoding='utf-8').read()
+    body = src[src.index('kShaderSource[]'):src.index('kPresentSource[]')]
+    return ''.join(re.findall(r'R"hlsl\((.*?)\)hlsl"', body, re.S))
+
+
+def blob_text(blob):
+    vt = ctypes.cast(blob, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    ptr = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(vt[3])(blob)
+    size = ctypes.WINFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p)(vt[4])(blob)
+    return ctypes.string_at(ptr, size).decode(errors='replace')
+
+
+def main():
+    code = shader_source().encode()
+    d3d = ctypes.WinDLL('d3dcompiler_47.dll')
+
+    class Macro(ctypes.Structure):
+        _fields_ = [('name', ctypes.c_char_p), ('definition', ctypes.c_char_p)]
+
+    failed = 0
+    for spec in sys.argv[1:] or DEFAULT:
+        entry, profile, define = (spec.split(':') + ['', ''])[:3]
+        profile = profile or ('vs_5_0' if entry.startswith('vs_') else 'ps_5_0')
+        macros = (Macro * 2)(Macro(define.encode(), b'1') if define else Macro(None, None), Macro(None, None))
+        blob, err = ctypes.c_void_p(), ctypes.c_void_p()
+        hr = d3d.D3DCompile(code, len(code), b'u9r', macros, None, entry.encode(), profile.encode(), 1 << 15, 0,
+                            ctypes.byref(blob), ctypes.byref(err))
+        msg = blob_text(err).strip() if err.value else ''
+        ok = hr == 0
+        failed += not ok
+        print(f"{'OK  ' if ok else 'FAIL'} {entry} {profile} {define}".rstrip() + (f"\n{msg}" if msg and not ok else ''))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    main()

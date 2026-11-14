@@ -6,6 +6,7 @@ Modernization layer for Ultima IX: Ascension (Steam/GOG build). Ships as a drop-
 
 - **Token efficiency first.** Read only the lines you need (offset/limit, grep). Never dump whole decompilations, logs or binaries into context; write a script that extracts/summarizes and read its output. Don't re-read files you just edited. Don't restate plans the user already approved.
 - **Record findings once.** Every confirmed address, struct or behavior goes into `docs/RE_NOTES.md` (one line each). Check it before doing any reverse engineering.
+- **Document everything a test teaches.** Anything learned from a test that could help a future change goes into `docs/RE_NOTES.md` right away, not only addresses: measurements (counts, costs, value ranges), what a capture/log showed, causes ruled out and why, the user's observations, dead ends, and how each diagnostic tool or debug view is used and what it can tell. The goal is that no later task repeats an investigation or a user test.
 - **Guide the user step by step.** When the user must act (install a tool, run the game, test something, take a capture), give numbered, concrete steps with exact paths/commands and say what result to report back. One step list at a time.
 - **No trial-and-error on the user's time.** Every user test must verify a hypothesis already
   backed by evidence (disassembly, decompilation, logs, measurements), never probe a guess.
@@ -38,6 +39,8 @@ Toolchain: VS 2022 Build Tools (MSVC 14.44), CMake bundled with VS. **Target is 
 cmake --preset x86
 cmake --build --preset x86-release
 ```
+
+After any HLSL change also run `python tools/shader_check.py` (shaders compile at runtime; this catches errors without starting the game). Diagnostic tools and what each one answers: `docs/RE_NOTES.md` "Diagnostics and test methods".
 
 `cmake` lives at `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe` (not on PATH).
 
