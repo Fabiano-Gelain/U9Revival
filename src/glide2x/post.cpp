@@ -86,6 +86,7 @@ bool Renderer::post_init() {
               {"ps_ssao_depth", nullptr, &ps_ssao_depth_},     {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
               {"ps_gtao", nullptr, &ps_gtao_},                 {"ps_contact", nullptr, &ps_contact_},
+              {"ps_volumetric", nullptr, &ps_volumetric_},
               {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
@@ -147,6 +148,7 @@ void Renderer::post_targets() {
   fx_w_ = std::max<UINT>(rt_w_ / kFxScale, 1), fx_h_ = std::max<UINT>(rt_h_ / kFxScale, 1);
   fx2_w_ = std::max<UINT>(fx_w_ / 2, 1), fx2_h_ = std::max<UINT>(fx_h_ / 2, 1);
   fx_target(fx_rays_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
+  fx_target(fx_rays2_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
   for (int i = 0; i < 2; ++i) {
     fx_target(fx_b1_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
     fx_target(fx_b2_[i], fx2_w_, fx2_h_, DXGI_FORMAT_R11G11B10_FLOAT);
@@ -463,6 +465,10 @@ bool Renderer::post_run() {
   post_time_collect();
   post_time(kPmScene);
   const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
+  // Volumetric light: in-scattered sunlight marched through the shadow cascades. It takes the god
+  // rays' target and composite path (and replaces them), and works with the sun off screen.
+  const bool vol = shadow && cfg.volumetric > 0.0f && targets && ps_volumetric_ && fx_rays_.rtv && fx_rays2_.rtv;
+  if (vol) rays = true;
   post_time(kPmShadow);
   if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !shadow && !(tone && cfg.exposure != 1.0f)) return false;
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
@@ -496,8 +502,8 @@ bool Renderer::post_run() {
   c.ao2[3] = float(at.h);
   c.sun[0] = sun_px[0];
   c.sun[1] = sun_px[1];
-  c.sun[2] = rays ? 1.0f : 0.0f;
-  c.sun[3] = (uw ? cfg.underwater_rays : cfg.god_rays) * sun_strength();
+  c.sun[2] = vol ? 2.0f : rays ? 1.0f : 0.0f;  // 2: volumetric light in the rays target.
+  c.sun[3] = (uw ? cfg.underwater_rays : vol ? cfg.volumetric : cfg.god_rays) * sun_strength();
   for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
   c.sun_col[3] = std::log2(float(kFxScale)) + 1.0f;  // Ray mask: one mip under the ray resolution.
   c.fx[0] = float(kFxScale);
@@ -596,7 +602,7 @@ bool Renderer::post_run() {
   D3D11_VIEWPORT fvp{0, 0, float(fx_w_), float(fx_h_), 0, 1};
   ctx_->RSSetViewports(1, &fvp);
   ID3D11ShaderResourceView* rays_srv = nullptr;
-  if (rays) {
+  if (rays && !vol) {
     post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
     rays_srv = fx_rays_.srv.Get();
   }
@@ -608,6 +614,17 @@ bool Renderer::post_run() {
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(11, 1, &none);
   };
+  if (vol) {
+    ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
+    ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
+    post_pass(fx_rays_.rtv.Get(), ps_volumetric_.Get(), nullptr);
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    for (int pass = 0; pass < 2; ++pass) {  // Twice: wide, soft shafts.
+      blur_from(fx_rays_, fx_rays2_, ps_bloom_h_.Get());
+      blur_from(fx_rays2_, fx_rays_, ps_bloom_v_.Get());
+    }
+    rays_srv = fx_rays_.srv.Get();
+  }
   ID3D11ShaderResourceView* ssr_srv = nullptr;
   if (ssr) {
     D3D11_VIEWPORT svp{0, 0, float(ssr_w_), float(ssr_h_), 0, 1};
@@ -678,9 +695,9 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 6;
+      ssao_debug_ = (ssao_debug_ + 1) % 7;
       static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "sun shadows",
-                                           "contact shadows"};
+                                           "contact shadows", "volumetric (r raw, g fog cap, b added x4)"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;

@@ -1367,6 +1367,69 @@ static const float2 kShadowTaps[12] = {
   float2(-0.326, -0.406), float2(-0.840, -0.074), float2(-0.696, 0.457), float2(-0.203, 0.621),
   float2(0.962, -0.195), float2(0.473, -0.480), float2(0.519, 0.767), float2(0.185, -0.893),
   float2(0.507, 0.064), float2(0.896, 0.412), float2(-0.322, -0.933), float2(-0.792, -0.598)};
+// Volumetric light at 1/p_fx.x of the target: the game's own fog, lit by the sun where the shadow
+// cascades see sunlight. The pixel gets as much haze as u9.exe's fog up to its depth (none near the
+// camera, where that curve is zero), spread evenly along the view ray and scaled by the sunlit share
+// of the ray, with a forward-scattering phase. Weighting the steps by the fog curve's increment put
+// nearly all of it in the thin slab of air just in front of a distant wall, where the shadow of a
+// tree crown is the shadow the wall itself would receive: the crown appeared painted on a wall that
+// faces away from the sun (user 2026-11-14, gone with Volumetric=0). A uniform air density first veiled the
+// walls a few hundred units away and cut the buildings' shadows into it as hard shapes (user
+// 2026-11-14). The composite adds it like the god rays; shafts work with the sun anywhere.
+float ps_volumetric(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 tp = int2(pos.xy * p_fx.x);
+  float d = view_depth(tp);
+  float end = p_sh_dir.w;
+  // Sky and near pixels are 0 here, not only in the composite: the sky's long rays carried a tree's
+  // shadow, and the 1/4-res blur spread that pattern into nearby crowns and silhouettes, where it
+  // slid with the camera (user 2026-11-14, view 6 red channel).
+  float fade_in = smoothstep(end * 0.4, end * 0.85, d);
+  if (d <= 0.0 || fade_in <= 0.0) return 0.0;
+  float dmax = min(d, end);
+  float3 ray = ray_at(game_xy(float2(tp) + 0.5));  // Camera space, depth 1.
+  float3 L = p_sh_dir.xyz;
+  float cos_t = dot(normalize(ray), L);
+  // Pure forward scattering (Henyey-Greenstein g = 0.55), 1 looking straight at the sun, ~0.09 at 90
+  // degrees, ~0.02 with the sun behind: a quarter isotropic term put shadowed slabs of haze across
+  // side views that read as "shadows passing in front of the screen" (user 2026-11-14).
+  const float g = 0.55;
+  float hg = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cos_t, 1.5);
+  float phase = hg / ((1.0 + g) / ((1.0 - g) * (1.0 - g)));
+  const int STEPS = 24;
+  float jitter = BAYER4[(int(pos.y) & 3) * 4 + (int(pos.x) & 3)] / 16.0;
+  float d0 = 20.0;
+  float dt = (dmax - d0) / STEPS;
+  if (dt <= 0.0) return 0.0;
+  float fog_total = fog_from_table(p_fog.y / dmax);
+  if (fog_total <= 0.0) return 0.0;
+  float lit_sum = 0.0;
+  [loop] for (int i = 0; i < STEPS; ++i) {
+    float4 P = float4(ray * (d0 + (i + jitter) * dt), 1.0);
+    float2 lw = float2(dot(p_sh0, P), dot(p_sh1, P));
+    int ci = -1;
+    [unroll] for (int k = 2; k >= 0; --k) {
+      float2 c = (lw - p_casc[k].xy) * p_casc[k].z;
+      if (max(abs(c.x), abs(c.y)) < 0.98) ci = k;
+    }
+    float lit = 1.0;
+    if (ci >= 0) {
+      float2 c = (lw - p_casc[ci].xy) * p_casc[ci].z;
+      // Four taps a texel and a half apart: soft shaft edges instead of the map's hard ones.
+      float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+      float lz = dot(p_sh2, P), o = 1.5 * p_sh.y;
+      float s = 0.25 * (p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(-o, -o), ci), lz) +
+                        p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(o, -o), ci), lz) +
+                        p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(-o, o), ci), lz) +
+                        p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(o, o), ci), lz));
+      // Toward the edge of the outer cascade unknown shadow blends into "lit" instead of a square edge.
+      float edge = ci == 2 ? saturate((0.98 - max(abs(c.x), abs(c.y))) / 0.2) : 1.0;
+      lit = lerp(1.0, s, edge);
+    }
+    lit_sum += lit;
+  }
+  return saturate(fog_total * (lit_sum / STEPS) * phase * fade_in);
+}
+
 // Contact shadow at a target pixel: like ao_at, the nearest AO texels weighted by depth agreement.
 float contact_at(int2 p) {
   if (p_ao3.z == 0.0) return 0.0;
@@ -1482,7 +1545,22 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
   }
   float3 add = 0;
-  if (p_sun.z != 0) {
+  if (p_sun.z == 2) {
+    // Volumetric light: the 1/4-res, blurred haze bleeds across silhouettes (a light halo on the top
+    // of a post in front of the sky, user video 2026-11-14), but the haze in front of a surface can
+    // never exceed the game's fog up to it, which is zero near the camera: capped per target pixel.
+    // None over the sky (painted dome with its own haze): its long rays carried the shadow of a tree
+    // near the camera as a large blurred crown over the sky (view 6 measurement, user 2026-11-14).
+    // Faded in with distance: on near dark walls even ~0.004 of lit haze (+20% brightness) showed
+    // the shadow volumes of a tree and a house corner as streaks sliding across the wall when the
+    // camera moved (user s395 vs s397, 2026-11-14); the shafts stay on the distant scenery.
+    float vd = view_depth(p);
+    float cap = vd > 0.0 ? fog_from_table(p_fog.y / min(vd, p_sh_dir.w)) *
+                           smoothstep(p_sh_dir.w * 0.4, p_sh_dir.w * 0.85, vd) : 0.0;
+    float raw = p_rays.SampleLevel(p_lin_smp, tuv, 0);
+    if (p_info.w == 6) return float4(raw, cap, min(raw, cap) * p_sun.w * 4.0, 1);
+    add += min(raw, cap) * p_sun_col.rgb * p_sun.w;
+  } else if (p_sun.z != 0) {
     // Over the sky itself the march only adds a halo around the sun (a white blob looking at it);
     // the shafts that read as rays are the ones over geometry between occluders.
     float over = (p_uw.x != 0 || view_depth(p) > 0.0) ? 1.0 : 0.35;

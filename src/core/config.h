@@ -68,7 +68,10 @@ struct Config {
   bool tree_canopy_shadows = true;
   // [Post] ContactShadows: short screen-space rays toward the sun for detail the shadow map misses
   // (feet, props, folds); ContactShadowLength: ray length in world units.
-  bool contact_shadows = false;  // Off: no visible gain over the 600-unit cascade (RE_NOTES M11).
+  bool contact_shadows = false;
+  // [Post] Volumetric: sunlight scattered in the air, shadowed by the scene (light shafts between
+  // trees and buildings, 0..2; 0 = the screen-space god rays instead).
+  float volumetric = 0.35f;  // Off: no visible gain over the 600-unit cascade (RE_NOTES M11).
   float contact_shadow_length = 40.0f;
   float tree_canopy_density = 0.55f;  // [Post] ShadowAlphaTestOpaque (A/B, see renderer.h shadow_state).
   float scene_shadow_distance = 5000.0f;

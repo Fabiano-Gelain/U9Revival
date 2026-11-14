@@ -483,7 +483,7 @@ class Renderer {
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
-  Com<ID3D11PixelShader> ps_gtao_, ps_contact_;
+  Com<ID3D11PixelShader> ps_gtao_, ps_contact_, ps_volumetric_;
   Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_,
       ps_godrays_;
   struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
@@ -513,7 +513,7 @@ class Renderer {
   bool view_valid_ = false;  // View matrix noted this frame.
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
-  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 sun shadows, 5 contact shadows.
+  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 sun shadows, 5 contact shadows, 6 volumetric terms.
   bool ssao_debug_key_down_ = false;
   // fog_view, fog_inv2, fog_proj, fog_screen, fog_sun, fog_sun_col, fog_sky (shaders.h cbuffer Fog).
   static constexpr int kFogExt = 28, kFogSkyValid = 24;
@@ -591,7 +591,7 @@ class Renderer {
     Com<ID3D11RenderTargetView> rtv;
     Com<ID3D11ShaderResourceView> srv;
   };
-  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
+  FxTarget fx_rays_, fx_rays2_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
   UINT fx_w_ = 0, fx_h_ = 0, fx2_w_ = 0, fx2_h_ = 0, ssr_w_ = 0, ssr_h_ = 0;
   uint64_t water_forced_ = 0;  // Water batches given depth write (TracePost).
   // TracePost: water snapshots by state (depth mode/func/mask, UI plane, blend src/dst, alpha test).
