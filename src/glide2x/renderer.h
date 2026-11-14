@@ -82,6 +82,10 @@ class Renderer {
   bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
   float object_fade() const { return object_fade_; }
   bool dump_active() const { return dump_active_; }
+  // Draws while set carry the NO_FX depth mark: visible, but no screen effect sees them (target cursor).
+  void set_no_fx(bool on) {
+    if (no_fx_ != on) no_fx_ = on, dirty_ = true;
+  }
   void dump_note(const char* fmt, ...);  // Appends a line to the running frame dump.
 
   // Camera of this frame for post-processing (post.cpp): projection from the first mesh drawn, view
@@ -459,6 +463,7 @@ class Renderer {
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
+  Com<ID3D11PixelShader> ps_gtao_;
   Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_,
       ps_godrays_;
   struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
@@ -497,6 +502,7 @@ class Renderer {
   void sky_note(const Snapshot& s);
   // Sun from the sky object (RE_NOTES "Sun and sky"), read once per frame.
   bool sun_valid_ = false;
+  bool no_fx_ = false;
   struct ShadowCaster {
     uint32_t base, ntri;
     float m[12];

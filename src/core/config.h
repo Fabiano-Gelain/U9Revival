@@ -70,6 +70,8 @@ struct Config {
   // [Post] SsaoHalfRes: occlusion computed at half the scene resolution and upsampled by depth (AO is
   // low-frequency and blurred anyway); SsaoMaxScreen caps the radius on screen (fraction of the height).
   bool ssao_half_res = true;
+  int ssao_mode = 1;
+  float ssao_thickness = 0.7f;  // [Post] SsaoThickness: GTAO thin-occluder compensation (0 = off, 0..4).  // [Post] SsaoMode: gtao (1, horizon-based) or classic (0, hemisphere kernel).
   float ssao_max_screen = 0.5f;
   // [Post] GlobalIllumination: one screen-space diffuse bounce (0 = off, up to 3), gathered over
   // GiRadius world units and faded out toward GiDistance.

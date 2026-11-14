@@ -39,6 +39,10 @@ void load_post(Config& c, const wchar_t* path) {
   c.fog_height = std::max(float(_wtof(buf)), 0.0f);
   GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
   c.fog_edge = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"SsaoMode", L"gtao", buf, MAX_PATH, path);
+  c.ssao_mode = _wcsicmp(buf, L"classic") == 0 || _wcsicmp(buf, L"0") == 0 ? 0 : 1;
+  GetPrivateProfileStringW(L"Post", L"SsaoThickness", L"0.7", buf, MAX_PATH, path);
+  c.ssao_thickness = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoRadius", L"100", buf, MAX_PATH, path);
   c.ssao_radius = std::clamp(float(_wtof(buf)), 1.0f, 1000.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoIntensity", L"1", buf, MAX_PATH, path);

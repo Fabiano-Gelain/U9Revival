@@ -41,6 +41,7 @@ struct PostConstants {
   float sh[3][4];
   float sh_info[4];
   float sh_dir[4];
+  float ao3[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -83,6 +84,7 @@ bool Renderer::post_init() {
   } list[] = {{"ps_post_fog", nullptr, &ps_post_fog_},         {"ps_post_fog", ms, &ps_post_fog_ms_},
               {"ps_ssao_depth", nullptr, &ps_ssao_depth_},     {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
+              {"ps_gtao", nullptr, &ps_gtao_},
               {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
@@ -412,6 +414,7 @@ bool Renderer::post_run() {
   const bool ssr = cfg.reflections > 0.0f && cfg.voodoo_depth && proj_valid_ && view_valid_ && targets &&
                    fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
   PostConstants c{};
+  c.ao3[0] = cfg.ssao_thickness;
   float sh_texel = 0.0f;
   const bool shadow = !uw && shadow_render(c.sh, c.sh_dir, sh_texel);
   if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !shadow && !(tone && cfg.exposure != 1.0f)) return false;
@@ -529,7 +532,7 @@ bool Renderer::post_run() {
     ctx_->PSSetShaderResources(8, 1, &lin);
   }
   if (ssao) {
-    post_pass(at.raw_rtv.Get(), ps_ssao_.Get(), nullptr);
+    post_pass(at.raw_rtv.Get(), cfg.ssao_mode == 1 && ps_gtao_ ? ps_gtao_.Get() : ps_ssao_.Get(), nullptr);
     post_time(1);
     post_pass(at.ao_rtv.Get(), ps_ssao_blur_.Get(), at.raw_srv.Get());
   } else {

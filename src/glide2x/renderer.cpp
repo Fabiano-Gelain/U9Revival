@@ -650,6 +650,7 @@ void Renderer::snapshot() {
     }
   }
 
+  if (no_fx_ && !cur_ui_) s.c.flags[0] |= 2048;  // NO_FX in the shader
   bool array = false;
   uint32_t slice = 0;
   if (snap_for_res_ && tex_arrays_on_ && s.srv[0] && !s.ui && !s.backdrop) {

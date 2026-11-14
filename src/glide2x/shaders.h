@@ -84,7 +84,7 @@ PSIn vs_main(VSIn v) {
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024;
+                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048;
 
 // [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
 // blended over one screen pixel (fwidth), so magnified texels do not jump between pixels as the camera
@@ -352,6 +352,8 @@ PSOut ps_main(PSIn i) {
   // Water mark for the post passes: a quarter of a Voodoo W step farther, which the decode rounds
   // away (only ties with coplanar geometry change).
   if ((flags.x & (VOODOO_W | WATER)) == (VOODOO_W | WATER)) o.depth = max(o.depth - 0.25 / 65536.0, 0.0);
+  // Screen-effect exclusion mark (the target cursor): 0.4 of a step, also rounded away by the decode.
+  if ((flags.x & (VOODOO_W | NO_FX)) == (VOODOO_W | NO_FX)) o.depth = max(o.depth - 0.4 / 65536.0, 0.0);
   return o;
 }
 
@@ -590,6 +592,7 @@ cbuffer Post : register(b5) {
   float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in -1..1, depth 0..1)
   float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: texel (world units), w: filter radius (texels)
   float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade start (camera distance, world units)
+  float4 p_ao3;     // x: GTAO thin-occluder compensation (depth-axis stretch of the sample distance)
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -643,12 +646,17 @@ float view_depth(int2 p) {
 
 float3 view_pos(int2 p, float d) { return ray_at(game_xy(float2(p) + 0.5)) * d; }
 
-// Water pixels carry a quarter-step depth mark (ps_main).
-bool is_water(int2 p) {
-  if (p_info.x == 0) return false;
+// Depth marks (ps_main): water a quarter step, screen-effect exclusions (the target cursor) 0.4.
+float depth_mark(int2 p) {
+  if (p_info.x == 0) return 0.0;
   float s = (1.0 - depth_at(p)) * 65536.0;
-  return s - round(s) > 0.125;
+  return s - round(s);
 }
+bool is_water(int2 p) {
+  float m = depth_mark(p);
+  return m > 0.125 && m < 0.3125;
+}
+bool is_no_fx(int2 p) { return depth_mark(p) >= 0.3125; }
 
 // Normal-oriented hemisphere SSAO. The Voodoo W depth steps by ~2.4e-4 of the distance, so normals
 // come from 2-pixel differences (the side with the smaller depth jump) and the occlusion bias is a
@@ -659,7 +667,7 @@ float ps_ssao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
   // lower sand, which would read as a roof over the shore. Negative = water, 0 = sky.
   int2 p = int2(pos.xy) * int(p_ao2.x);
   float d = view_depth(p);
-  return is_water(p) ? -d : d;
+  return is_water(p) || is_no_fx(p) ? -d : d;
 }
 
 float ao_depth(int2 q) { return p_lin.Load(int3(q, 0)); }  // Out of range reads 0.
@@ -709,6 +717,90 @@ float ps_ssao(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     if (dq > 0.0 && dq < S.y - bias) occ += smoothstep(0.0, 1.0, R / abs(d - dq));
   }
   float ao = 1.0 - occ / NS;
+  return lerp(1.0, ao, 1.0 - smoothstep(p_ao.z, p_ao.w, d));
+}
+
+)hlsl" R"hlsl(
+// Ground-truth AO (Jimenez et al. 2016, XeGTAO's formulation) over the same linear depth: per slice
+// direction the highest horizon on each side, faded by 3D distance (not depth difference, so a leg in
+// front of the ground only raises the horizon of the slices that cross it), then the visible arc
+// integrated against the normal projected into the slice (cosine weighted). Two slices per pixel,
+// rotated by BAYER4 like the hemisphere kernel, so ps_ssao_blur averages 32 directions.
+float acos_fast(float x) {
+  float a = abs(x);
+  float r = (-0.156583 * a + 1.570796) * sqrt(1.0 - a);
+  return x >= 0 ? r : 3.141593 - r;
+}
+
+float ps_gtao(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = ao_depth(p);
+  if (d <= 0.0 || d >= p_ao.w) return 1.0;
+  float3 P = ao_pos(p, d);
+  float dr = ao_depth(p + int2(1, 0)), dl = ao_depth(p - int2(1, 0));
+  float du = ao_depth(p - int2(0, 1)), dd = ao_depth(p + int2(0, 1));
+  bool use_r = dr > 0 && (dl <= 0 || abs(dr - d) < abs(d - dl));
+  bool use_d = dd > 0 && (du <= 0 || abs(dd - d) < abs(d - du));
+  if ((!use_r && dl <= 0) || (!use_d && du <= 0)) return 1.0;
+  float3 tx = use_r ? ao_pos(p + int2(1, 0), dr) - P : P - ao_pos(p - int2(1, 0), dl);
+  float3 ty = use_d ? ao_pos(p + int2(0, 1), dd) - P : P - ao_pos(p - int2(0, 1), du);
+  float3 N = normalize(cross(tx, ty));
+  if (dot(N, P) > 0) N = -N;
+  float3 V = normalize(-P);
+  // Off the surface by the depth quantization (~2.4e-4 of the distance) so flat ground stays open.
+  float3 C = P + N * (0.002 * d);
+
+  float focal = p_proj.y / (p_screen.y * p_ao2.x);
+  float R = min(p_ao.x, p_ao2.y * d / focal);
+  float rpx = R * focal / d;  // Radius in AO pixels.
+  if (rpx < 2.0) return 1.0;
+  float falloff_from = R * 0.6;
+  float noise = BAYER4[(p.y & 3) * 4 + (p.x & 3)] / 16.0;
+  float jitter = frac(noise * 2.618 + 0.25);
+  const int SLICES = 2, STEPS = 6;
+  float vis = 0.0;
+  [unroll] for (int s = 0; s < SLICES; ++s) {
+    float phi = (s + noise) * (3.141593 / SLICES);
+    float2 dir = float2(cos(phi), sin(phi));
+    // The slice direction in camera space: where the screen direction leads at the pixel's depth.
+    float3 D = (ray_at(game_xy((float2(p) + 0.5 + dir) * p_ao2.x)) - ray_at(game_xy((float2(p) + 0.5) * p_ao2.x))) * d;
+    float3 O = normalize(D - dot(D, V) * V);
+    float3 axis = normalize(cross(O, V));
+    float3 Np = N - axis * dot(N, axis);
+    float np_len = length(Np);
+    if (np_len < 1e-4) continue;
+    float cos_n = saturate(dot(Np, V) / np_len);
+    float n = (dot(O, Np) >= 0 ? 1.0 : -1.0) * acos_fast(cos_n);
+    float low0 = cos(n + 1.570796), low1 = cos(n - 1.570796);
+    float h0c = low0, h1c = low1;  // + side, - side
+    [unroll] for (int i = 0; i < STEPS; ++i) {
+      float t = (i + jitter) / STEPS;
+      float off = max(t * t * rpx, 1.0 + i);
+      [unroll] for (int side = 0; side < 2; ++side) {
+        int2 q = int2(floor(float2(p) + 0.5 + dir * (side == 0 ? off : -off)));
+        float dq = ao_depth(q);
+        if (dq <= 0.0) continue;  // Sky, water or off screen: no occluder.
+        float3 Dv = ao_pos(q, dq) - C;
+        float dist = length(Dv);
+        // Screen-space horizons treat every occluder as infinitely thick: a leg in front of the ground
+        // would roof a whole disc around the feet. Stretching the depth component (XeGTAO's thin
+        // occluder compensation) fades samples far in front in depth, keeping the real contact.
+        float fd = length(float3(Dv.x, Dv.y * (1.0 + p_ao3.x), Dv.z));
+        float w = saturate((R - fd) / (R - falloff_from));
+        float hc = lerp(side == 0 ? low0 : low1, dot(Dv / dist, V), w);
+        if (side == 0) h0c = max(h0c, hc);
+        else h1c = max(h1c, hc);
+      }
+    }
+    float h1 = acos_fast(h0c), h0 = -acos_fast(h1c);
+    h0 = n + clamp(h0 - n, -1.570796, 1.570796);
+    h1 = n + clamp(h1 - n, -1.570796, 1.570796);
+    float sn = sin(n);
+    float a0 = (cos_n + 2.0 * h0 * sn - cos(2.0 * h0 - n)) * 0.25;
+    float a1 = (cos_n + 2.0 * h1 * sn - cos(2.0 * h1 - n)) * 0.25;
+    vis += np_len * (a0 + a1);
+  }
+  float ao = saturate(vis / SLICES);
   return lerp(1.0, ao, 1.0 - smoothstep(p_ao.z, p_ao.w, d));
 }
 
@@ -1153,7 +1245,7 @@ static const float2 kShadowTaps[12] = {
 float sun_shadow(int2 p, out float3 dbg) {
   dbg = 0;
   float d = view_depth(p);
-  if (d <= 0.0 || d > p_sh_dir.w * 1.25 || is_water(p)) return 0.0;
+  if (d <= 0.0 || d > p_sh_dir.w * 1.25 || is_water(p) || is_no_fx(p)) return 0.0;
   float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
   float3 P = view_pos(p, d);
   float3 N = float3(0, 0, 1);

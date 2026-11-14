@@ -479,7 +479,8 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
         len += std::snprintf(texs + len, sizeof(texs) - len, i ? ",%d" : "%d", at<int16_t>(at<uint8_t*>(geo, 0x2c), i * 0x18));
     }
     glide::renderer().dump_note(
-        "mesh %p obj %p vt=%06x type=%d of=%08x pos=%.0f,%.0f,%.0f r=%.0f root=%d mf=%08x nv=%u ng=%u tex=%s", mesh, obj,
+        "mesh %p obj %p ret=%06x vt=%06x type=%d of=%08x pos=%.0f,%.0f,%.0f r=%.0f root=%d mf=%08x nv=%u ng=%u tex=%s", mesh, obj,
+        unsigned(uintptr_t(_ReturnAddress())),
         obj ? at<uint32_t>(obj, 0) : 0, entry ? at<uint16_t>(entry, 10) : -1, obj ? at<uint32_t>(obj, 0x170) : 0,
         obj ? at<float>(obj, 0x1bc) : 0.f, obj ? at<float>(obj, 0x1c0) : 0.f, obj ? at<float>(obj, 0x1c4) : 0.f,
         obj ? at<float>(obj, 0xdc) : 0.f, obj && at<uint8_t*>(obj, 0x174) == mesh, at<uint32_t>(mesh, 0xc4),
@@ -551,8 +552,25 @@ void __fastcall hk_set_group(void* r, void* edx, const void* group) {
   kSetGroup(r, edx, group);
 }
 
+// The target cursor (0x435ef0: colors object [this +0x18] by target state, then draws its mesh tree
+// with the single 0x560df0 call at 0x436067, right after the sky and before DrawObjects) is a world
+// mesh in the depth buffer, so AO, GI, shadows and reflections treated it as geometry. It keeps its
+// depth write (later terrain must not cover it) but carries the NO_FX mark that the post passes skip.
+void __fastcall cursor_draw(void* cam, void* edx, void* mesh) {
+  glide::renderer().set_no_fx(true);
+  reinterpret_cast<void(__fastcall*)(void*, void*, void*)>(0x560df0)(cam, edx, mesh);
+  glide::renderer().set_no_fx(false);
+}
+
 void install() {
   const Config& cfg = config();
+  if (cfg.use_d3d11) {
+    static const uint8_t k_call[] = {0xe8, 0x84, 0xad, 0x12, 0x00};
+    uint8_t call[5] = {0xe8};
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&cursor_draw) - (0x436067 + 5));
+    std::memcpy(call + 1, &rel, 4);
+    hook::patch(0x436067, k_call, call, "target cursor draw (0x436067, no screen effects)");
+  }
   if (cfg.trace_set_group) {
     const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&hk_set_group));
     hook::write(kGlideRasterizerVtbl + 0x2c, &wrapper, 4);
