@@ -126,8 +126,23 @@ class Renderer {
   void water_draw(WaterConstants& c, int count);
   // Around u9.exe's water pass (0x560680) and the GPU water draws: textures bound meanwhile are water,
   // and pixels drawn with them get a depth mark the post passes skip (VoodooDepth only).
-  void water_pass(bool on) {
-    water_pass_ = on;
+  // ctx: 0 off; for the TracePost log: 1 engine water pass, 2 GPU water draws, 10 + Why of the engine call.
+  // Camera below the water height at its position (gpu_water, once per DrawObjects). Under water the
+  // game draws the surface as quads next to the camera at the start of the frame (F10 dump 2026-11-14);
+  // marking them forced a depth write that hid every later 3D draw, so nothing is marked there.
+  void set_underwater(bool u, float water_height) {
+    if (u != underwater_) dirty_ = true;
+    underwater_ = u;
+    water_height_ = water_height;
+  }
+  bool underwater() const { return underwater_; }
+  void world_begin() {  // gpu_water, at the engine's DrawObjects; reset in post_frame_end.
+    if (!world_drawing_) dirty_ = true;
+    world_drawing_ = true;
+  }
+  void water_pass(int ctx) {
+    water_pass_ = ctx != 0;
+    water_ctx_ = ctx;
     dirty_ = true;
   }
 
@@ -365,7 +380,10 @@ class Renderer {
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;
   Com<ID3D11RasterizerState> raster_;
-  Com<ID3D11SamplerState> point_clamp_, linear_clamp_;
+  Com<ID3D11SamplerState> point_clamp_, linear_clamp_, linear_wrap_;
+  // The lit water's texture (drawn inside the water pass), source of the underwater caustics so they
+  // share the game's texture look.
+  Com<ID3D11ShaderResourceView> water_look_srv_;
   Com<ID3D11BlendState> opaque_, premultiplied_, depth_only_;
   Com<ID3D11DepthStencilState> no_depth_;
   std::unordered_map<uint32_t, Com<ID3D11BlendState>> blend_cache_;
@@ -391,6 +409,10 @@ class Renderer {
   Snapshot uploaded_{};
   bool dirty_ = true;
   bool water_pass_ = false;
+  bool underwater_ = false;
+  bool world_drawing_ = false;
+  float water_height_ = 0.0f;
+  int water_ctx_ = 0;
   std::unordered_set<uint32_t> water_tex_;  // TMU0 addresses holding a water texture.
   bool constants_valid_ = false;
   bool pipeline_bound_ = false;
@@ -485,10 +507,13 @@ class Renderer {
     Com<ID3D11RenderTargetView> rtv;
     Com<ID3D11ShaderResourceView> srv;
   };
-  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2];
-  UINT fx_w_ = 0, fx_h_ = 0, fx2_w_ = 0, fx2_h_ = 0;
+  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
+  UINT fx_w_ = 0, fx_h_ = 0, fx2_w_ = 0, fx2_h_ = 0, ssr_w_ = 0, ssr_h_ = 0;
+  uint64_t water_forced_ = 0;  // Water batches given depth write (TracePost).
+  // TracePost: water snapshots by state (depth mode/func/mask, UI plane, blend src/dst, alpha test).
+  std::unordered_map<uint64_t, uint64_t> water_states_;
   Com<ID3D11PixelShader> ps_bloom_bright_, ps_bloom_bright_ms_, ps_bloom_down_, ps_bloom_h_, ps_bloom_v_;
-  Com<ID3D11PixelShader> ps_gi_color_, ps_gi_color_ms_, ps_gi_, ps_gi_blur_;
+  Com<ID3D11PixelShader> ps_gi_color_, ps_gi_color_ms_, ps_gi_, ps_gi_blur_, ps_ssr_, ps_ssr_ms_;
   bool fx_target(FxTarget& t, UINT w, UINT h, DXGI_FORMAT f);
   void dump_reset_bounds() {
     dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;

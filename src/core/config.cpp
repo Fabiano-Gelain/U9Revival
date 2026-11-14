@@ -47,6 +47,28 @@ void load_post(Config& c, const wchar_t* path) {
   c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
   GetPrivateProfileStringW(L"Post", L"GiSky", L"0.5", buf, MAX_PATH, path);
   c.gi_sky = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
+  c.tonemap = GetPrivateProfileIntW(L"Post", L"Tonemap", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"Exposure", L"1", buf, MAX_PATH, path);
+  c.exposure = std::clamp(float(_wtof(buf)), 0.25f, 4.0f);
+  GetPrivateProfileStringW(L"Post", L"ToneKnee", L"0.5", buf, MAX_PATH, path);
+  c.tone_knee = std::clamp(float(_wtof(buf)), 0.1f, 0.9f);
+  GetPrivateProfileStringW(L"Post", L"Reflections", L"1", buf, MAX_PATH, path);
+  c.reflections = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
+  GetPrivateProfileStringW(L"Post", L"ReflectionDistance", L"3000", buf, MAX_PATH, path);
+  c.reflection_distance = std::clamp(float(_wtof(buf)), 100.0f, 20000.0f);
+  GetPrivateProfileStringW(L"Post", L"SunGlint", L"1", buf, MAX_PATH, path);
+  c.sun_glint = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
+  GetPrivateProfileStringW(L"Post", L"UnderwaterSsao", L"0", buf, MAX_PATH, path);
+  c.underwater_ssao = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  c.underwater_look = GetPrivateProfileIntW(L"Post", L"UnderwaterLook", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"UnderwaterAbsorption", L"1", buf, MAX_PATH, path);
+  c.underwater_absorption = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
+  GetPrivateProfileStringW(L"Post", L"UnderwaterCaustics", L"1", buf, MAX_PATH, path);
+  c.underwater_caustics = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"UnderwaterRays", L"1", buf, MAX_PATH, path);
+  c.underwater_rays = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"CausticTile", L"128", buf, MAX_PATH, path);
+  c.caustic_tile = std::clamp(float(_wtof(buf)), 16.0f, 2048.0f);
 }
 
 Config load() {

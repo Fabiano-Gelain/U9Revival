@@ -564,7 +564,16 @@ cbuffer Post : register(b5) {
   float4 p_fx_size; // xy: rays / bloom level 1 size, zw: bloom level 2 size
   float4 p_gi;      // x: intensity (0 = off), y: radius (world units), z: largest radius in effect px, w: fade end
   float4 p_gi2;     // x: sky light weight (0 = no sky captured this frame), y: sky mip
+  float4 p_tone;    // x: 1 = tonemapping, y: exposure, z: shoulder start (linear light)
+  float4 p_ssr;     // x: reflection strength (0 = off), y: max ray length (world), z: sky mip, w: sun glint
+  float4 p_ssr2;    // x: target px per reflection px, yz: reflection size, w: time (s)
+  float4 p_cam;     // xyz: camera world position
+  float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
+  float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
+  float4 p_uw3;     // x: sun strength (0 at night), y: 1 = game water texture bound, z: its world tile size
 };
+Texture2D<float4> p_water_look : register(t18);  // The lit water's texture (renderer water_look_srv_).
+SamplerState p_wrap_smp : register(s1);
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
 Texture2DMS<float> p_depth : register(t6);
@@ -583,6 +592,7 @@ Texture2D<float4> p_src : register(t11);  // Input of the bloom blur / downsampl
 Texture2D<float4> p_bloom1 : register(t13);
 Texture2D<float4> p_bloom2 : register(t14);
 Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
+Texture2D<float4> p_ssr_tex : register(t17);  // Water reflection at effect resolution, premultiplied.
 Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
 
 // Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
@@ -728,7 +738,76 @@ float ao_at(int2 p) {
 // God rays at 1/p_fx.x of the target: radial march from the pixel toward the sun's screen position
 // over what is sky in the final depth (occluders cut the shafts), weighted by the captured sky's
 // brightness and by closeness to the sun.
+// Under water: a caustic network (bright lines of a domain-warped sine grid), world-anchored and
+// animated, projected from the surface along the sun direction. sharp: line thinness.
+float caustic_layer(float2 p, float t, float sharp) {
+  float2 q = p + 0.6 * float2(sin(p.y * 1.3 + t * 0.7), sin(p.x * 1.1 - t * 0.6));
+  float2 r = q + 0.4 * float2(sin(q.y * 2.1 - t * 0.9), sin(q.x * 1.7 + t * 0.8));
+  return pow(saturate(1.0 - abs(sin(r.x) * sin(r.y))), sharp);
+}
+// Two layers, the second rotated and scaled, so the network does not repeat along a diagonal
+// (checked offline against the single layer).
+float caustic(float2 w, float t, float sharp) {
+  float a = caustic_layer(w / 42.0, t, sharp);
+  float2 u = float2(0.8 * w.x - 0.6 * w.y, 0.6 * w.x + 0.8 * w.y) / 57.0 + float2(3.1, 1.3);
+  return max(a, caustic_layer(u, t * 0.8 + 2.0, sharp)) * 0.85;
+}
+
+// Caustics from the game's own water texture, so they have its resolution and painted look: two
+// copies drifting in different directions, keeping only what is brighter than the texture's average
+// (its smallest mip).
+// lod < 0: hardware mip selection (surfaces); otherwise that mip (the shafts loop, soft beams).
+float caustic_game(float2 w, float t, float sharp, float lod) {
+  float2 uv1 = w / p_uw3.z + t * float2(0.031, 0.017);
+  float2 uv2 = float2(0.8 * w.x - 0.6 * w.y, 0.6 * w.x + 0.8 * w.y) / (p_uw3.z * 1.37) - t * float2(0.022, 0.029);
+  const float3 L = float3(0.299, 0.587, 0.114);
+  float mean = dot(p_water_look.SampleLevel(p_wrap_smp, uv1, 8.0).rgb, L);
+  float l1, l2;
+  if (lod < 0.0) {
+    l1 = dot(p_water_look.Sample(p_wrap_smp, uv1).rgb, L);
+    l2 = dot(p_water_look.Sample(p_wrap_smp, uv2).rgb, L);
+  } else {
+    l1 = dot(p_water_look.SampleLevel(p_wrap_smp, uv1, lod).rgb, L);
+    l2 = dot(p_water_look.SampleLevel(p_wrap_smp, uv2, lod).rgb, L);
+  }
+  // The water texture is a low-contrast teal: full brightness at +0.08 above its average.
+  float v = saturate((0.5 * (l1 + l2) - mean) / 0.08);
+  return pow(v, sharp * 0.25);
+}
+
+float caustic_any(float2 w, float t, float sharp, float lod) {
+  return p_uw3.y != 0 ? caustic_game(w, t, sharp, lod) : caustic(w, t, sharp);
+}
+
+// Where light reaching world point S (below the surface) entered the water.
+float2 caustic_origin(float3 S, float below) { return S.xy + p_uw2.yz * (below / max(p_uw2.w, 0.2)); }
+
+// Light shafts under water at 1/p_fx.x: march along the view ray, each sample lit by the caustic
+// pattern above it (soft lines, so they read as beams), absorbed with depth and distance.
+float uw_shafts(float2 pos) {
+  int2 ip = int2(pos);
+  float d = abs(p_lin.Load(int3((float2(ip) + 0.5) * (p_fx.x / p_ao2.x), 0)));
+  float L = d > 0.0 ? min(d, 1500.0) : 1500.0;
+  float3 dc = ray_at(game_xy(pos * p_fx.x));  // Camera space per unit of depth.
+  float3 dw = float3(dot(p_inv0.xyz, dc), dot(p_inv1.xyz, dc), dot(p_inv2.xyz, dc));
+  float jitter = BAYER4[(ip.y & 3) * 4 + (ip.x & 3)] / 16.0;
+  const int N = 16;
+  float sum = 0.0;
+  float step = L / N;
+  [loop] for (int i = 0; i < N; ++i) {
+    float t = step * (i + jitter);
+    float3 S = p_cam.xyz + dw * t;
+    float below = p_uw2.x - S.z;
+    if (below <= 0.0) continue;
+    sum += caustic_any(caustic_origin(S, below), p_ssr2.w, 4.0, 2.0) * exp(-below / 500.0) * exp(-t / 900.0) * step;
+  }
+  // In-scattered light grows with the length of water in front of the pixel: per sample weighted by
+  // its step, not averaged (that put a full veil over the Avatar, user 2026-11-14).
+  return saturate(sum / 800.0);
+}
+
 float ps_godrays(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  if (p_uw.x != 0) return uw_shafts(pos.xy);
   float2 p = pos.xy;
   float2 sun = p_sun.xy / p_fx.x;
   const int N = 48;
@@ -918,6 +997,143 @@ float3 gi_at(int2 p) {
   return wsum > 0.0 ? sum / wsum : 0;
 }
 
+// Screen-space reflections on water at 1/p_fx.x. Water pixels are the negative linear depths
+// (ps_ssao_depth); the surface is the flat water plane (world up). A ray from the camera reflected
+// there is marched over the linear depth; where it hits nothing on screen it takes the captured sky.
+// Output in linear light, premultiplied by the Fresnel weight, so bilinear filtering at the shore
+// fades to no reflection.
+float ssr_depth(int2 q) {
+  if (any(q < 0) || any(q >= int2(p_ssr2.yz))) return 0.0;
+  return p_lin.Load(int3((float2(q) + 0.5) * (p_ssr2.x / p_ao2.x), 0));
+}
+
+// Ripples: slope of a few world-anchored travelling sine waves (wavelengths ~40-230 units), so the
+// reflection wobbles like a water surface instead of a mirror.
+float2 ripple_slope(float2 w, float t) {
+  const float2 dir[4] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71)};
+  const float len[4] = {230.0, 140.0, 75.0, 43.0};
+  const float spd[4] = {0.9, 1.3, 1.9, 2.7};
+  float2 g = 0;
+  [unroll] for (int i = 0; i < 4; ++i) {
+    float k = 6.2831853 / len[i];
+    g += dir[i] * (0.05 * cos(dot(dir[i], w) * k + t * spd[i]));
+  }
+  return g;
+}
+
+float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = -ssr_depth(p);
+  if (d <= 0.0 || p_screen.w == 0) return 0;
+  float3 P = ray_at(game_xy((float2(p) + 0.5) * p_ssr2.x)) * d;
+  float3 V = normalize(P);
+  // Seen from below (camera under water) the surface took the full capped Fresnel and the open sky
+  // (user capture 2026-11-13): no reflection there.
+  if (dot(V, p_inv2.xyz) >= 0.0) return 0;
+  // Camera -> world rows p_inv0..2; world -> camera is their transpose.
+  float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+  // Ripples fade with distance, where they would only alias at this resolution.
+  float2 sl = ripple_slope(Pw.xy, p_ssr2.w) / (1.0 + d / 1500.0);
+  float3 Nw = normalize(float3(-sl, 1.0));
+  float3 N = normalize(Nw.x * p_inv0.xyz + Nw.y * p_inv1.xyz + Nw.z * p_inv2.xyz);
+  float3 R = reflect(V, N);
+  float cos_v = saturate(dot(-V, N));
+  // Rough water never mirrors fully: Fresnel capped below 1 at grazing angles.
+  float fresnel = min(0.02 + 0.98 * pow(1.0 - cos_v, 5.0), 0.6);
+  float2 to_fx = 1.0 / (p_screen.xy * p_ssr2.x);
+  float jitter = BAYER4[(p.y & 3) * 4 + (p.x & 3)] / 16.0;
+  float3 hit = 0;
+  float found = 0.0;
+  const int N_STEPS = 32;
+  float prev_t = 0.0;
+  [loop] for (int i = 0; i < N_STEPS; ++i) {
+    float f = (i + jitter + 1.0) / N_STEPS;
+    float t = p_ssr.y * f * f;  // Denser near the water.
+    float3 S = P + R * t;
+    if (S.y <= 1.0) break;
+    float2 g = float2(p_proj.x * S.x / S.y + p_proj.z, p_proj.w - p_proj.y * S.z / S.y);
+    if (p_screen.z != 0) g.y = p_screen.z - g.y;
+    float2 qf = g * to_fx;
+    if (any(qf < 0) || any(qf >= p_ssr2.yz)) break;
+    float dq = ssr_depth(int2(qf));
+    float thick = (t - prev_t) * 2.0 + 0.01 * dq;
+    if (dq > 0.0 && S.y > dq && S.y - dq < thick) {
+      // Fade toward the screen edges, where the hit would pop to sky as the camera turns.
+      float2 e = min(qf, p_ssr2.yz - qf) / (0.1 * p_ssr2.z);
+      found = saturate(min(e.x, e.y));
+      int2 tp = int2((qf + 0.5) * p_ssr2.x);
+#ifdef POST_MS
+      hit = p_scene.Load(tp, 0).rgb;
+#else
+      hit = p_scene.Load(int3(tp, 0)).rgb;
+#endif
+      break;
+    }
+    prev_t = t;
+  }
+  float3 sky = 0;
+  float sky_w = 0.0;
+  if (p_ssr.z >= 0.0) {
+    // The reflected direction's point at infinity, clamped onto the screen: the captured sky there
+    // (looking down at water the reflection usually leaves through the top edge).
+    float3 D = R.y > 0.05 ? R : float3(R.x, 0.05, R.z);
+    float2 g = float2(p_proj.x * D.x / D.y + p_proj.z, p_proj.w - p_proj.y * D.z / D.y);
+    if (p_screen.z != 0) g.y = p_screen.z - g.y;
+    float2 suv = saturate(g / p_screen.xy / (p_ssr2.yz * p_ssr2.x));
+    sky = p_sky.SampleLevel(p_lin_smp, suv, p_ssr.z).rgb;
+    sky_w = 1.0;
+  }
+  float3 refl = pow(saturate(lerp(sky, hit, found)), 2.2);
+  float w = lerp(sky_w, 1.0, found);
+  // Sun glint where the reflected ray reaches the open sky (linear light, above 1 with tonemapping).
+  if (p_ssr.w > 0 && fog_sun.w > 0)
+    refl += p_sun_col.rgb * (pow(saturate(dot(R, fog_sun.xyz)), 400.0) * 6.0 * p_ssr.w * fog_sun.w * (1.0 - found));
+  float a = fresnel * p_ssr.x * w;
+  return float4(refl * a, a);
+}
+
+// Under water, in linear light. Darkness follows depth, not view distance (a shallow lake stayed far
+// too dark, user 2026-11-14): light reaching a point is absorbed over its depth below the surface (red
+// first), the water color behind gets darker with the camera's depth, and the view path absorbs only
+// mildly. Caustics on surfaces facing up.
+float3 uw_extinction(float meters) { return exp(-meters * p_uw.y * float3(1.6, 0.7, 0.45) / 1000.0); }
+
+float3 uw_apply(float3 h, int2 p) {
+  float d = view_depth(p);
+  float dist = 4000.0;
+  float cam_below = max(p_uw2.x - p_cam.z, 0.0);
+  float below = cam_below;
+  if (d > 0.0) {
+    float3 P = view_pos(p, d);
+    dist = length(P);
+    float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+    below = max(p_uw2.x - Pw.z, 0.0);
+    float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
+    if (p_uw.z > 0 && below > 0.0 && dr > 0.0 && dd > 0.0) {
+      float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
+      if (dot(N, P) > 0) N = -N;
+      float up = saturate(dot(p_inv2.xyz, N));  // World z of the normal.
+      float c = caustic_any(caustic_origin(Pw, below), p_ssr2.w, 10.0, -1.0);
+      h *= 1.0 + c * p_uw.z * up * exp(-below / 400.0) * p_uw3.x;
+    }
+    h *= uw_extinction(below);
+  }
+  float3 T = exp(-dist * p_uw.y * float3(0.9, 0.35, 0.2) / 1000.0);
+  float3 deep = float3(0.012, 0.06, 0.075) * (0.25 + 0.75 * p_uw3.x) * uw_extinction(cam_below);
+  return h * T + deep * (1.0 - T);
+}
+
+// Tone curve in linear light: identity up to the knee k, then an exponential shoulder toward 1 (C1 at
+// k). Its inverse expands the 8-bit scene into a range where added light (bloom, rays) has headroom,
+// and T(T^-1(x)) = x keeps the game's own image unchanged wherever nothing is added.
+float3 tone(float3 x, float k) {
+  return x <= k ? x : k + (1.0 - k) * (1.0 - exp(-(x - k) / (1.0 - k)));
+}
+float3 tone_inv(float3 y, float k) {
+  y = min(y, 0.995);  // T^-1(1) is infinite.
+  return y <= k ? y : k - (1.0 - k) * log(1.0 - (y - k) / (1.0 - k));
+}
+
 // Composite: the scene (multisample-resolved) plus bounce light, darkened by the occlusion, plus
 // god rays and bloom.
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
@@ -959,17 +1175,32 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   }
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
+  float4 refl = 0;
+  if (p_ssr.x > 0 && is_water(p)) {
+    refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
+  }
   float3 add = 0;
   if (p_sun.z != 0) {
     // Over the sky itself the march only adds a halo around the sun (a white blob looking at it);
     // the shafts that read as rays are the ones over geometry between occluders.
-    float over = view_depth(p) > 0.0 ? 1.0 : 0.35;
+    float over = (p_uw.x != 0 || view_depth(p) > 0.0) ? 1.0 : 0.35;
     add += p_rays.SampleLevel(p_lin_smp, tuv, 0) * p_sun_col.rgb * p_sun.w * over;
   }
   if (p_fx.y > 0)
     add += (p_bloom1.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.6 + p_bloom2.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.8) * p_fx.y;
-  // Screen blend: the 8-bit scene has no headroom, plain addition clipped sunlit sand and sky to white.
-  c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(add));
+  if (p_tone.x != 0) {
+    // 2.2 gamma: the game's colors as displayed. The 0.5 matches the screen blend's strength in the
+    // midtones, so bloom and rays keep the calibrated look and only highlights change.
+    float3 h = tone_inv(pow(saturate(c.rgb), 2.2), p_tone.z);
+    h = (h * (1.0 - refl.a) + refl.rgb) * p_tone.y + add * 0.5;
+    if (p_uw.x != 0) h = uw_apply(h, p);
+    c.rgb = pow(max(tone(h, p_tone.z), 0.0), 1.0 / 2.2);
+  } else {
+    c.rgb = lerp(c.rgb, pow(saturate(refl.rgb / max(refl.a, 1e-4)), 1.0 / 2.2), refl.a);
+    // Screen blend: the 8-bit scene has no headroom, plain addition clipped sunlit sand and sky to white.
+    c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(add));
+    if (p_uw.x != 0) c.rgb = pow(saturate(uw_apply(pow(saturate(c.rgb), 2.2), p)), 1.0 / 2.2);
+  }
   return c;
 }
 )hlsl";

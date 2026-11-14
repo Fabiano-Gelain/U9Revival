@@ -31,6 +31,13 @@ struct PostConstants {
   float fx_size[4];
   float gi[4];
   float gi2[4];
+  float tone[4];
+  float ssr[4];
+  float ssr2[4];
+  float cam[4];
+  float uw[4];
+  float uw2[4];
+  float uw3[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -77,7 +84,8 @@ bool Renderer::post_init() {
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
               {"ps_gi_color", nullptr, &ps_gi_color_},         {"ps_gi_color", ms, &ps_gi_color_ms_},
-              {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_}};
+              {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_},
+              {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_}};
   for (auto& e : list) {
     auto code = compile_post(e.entry, e.defines);
     if (!code) return false;
@@ -105,7 +113,7 @@ void Renderer::post_targets() {
   if (FAILED(device_->CreateTexture2D(&td, nullptr, &post_))) return;
   device_->CreateRenderTargetView(post_.Get(), nullptr, &post_rtv_);
   device_->CreateShaderResourceView(post_.Get(), nullptr, &post_srv_);
-  if (cfg.ssao || cfg.gi > 0.0f || (cfg.post_fog && cfg.god_rays > 0.0f)) {
+  if (cfg.ssao || cfg.gi > 0.0f || cfg.reflections > 0.0f || (cfg.post_fog && cfg.god_rays > 0.0f)) {
     for (int i = 0; i < 2; ++i) {
       AoTargets& t = ao_[i];
       t = AoTargets{};
@@ -136,6 +144,9 @@ void Renderer::post_targets() {
     if (cfg.gi > 0.0f) fx_target(fx_gi_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   }
   if (cfg.gi > 0.0f) fx_target(fx_gi_col_, fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  // Reflections at half the scene size: at 1/kFxScale they looked blurry (user 2026-11-13).
+  ssr_w_ = std::max<UINT>(rt_w_ / 2, 1), ssr_h_ = std::max<UINT>(rt_h_ / 2, 1);
+  if (cfg.reflections > 0.0f) fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
   if (cfg.post_fog) {
     td.Width = rt_w_;
     td.Height = rt_h_;
@@ -187,6 +198,7 @@ void Renderer::note_view(const View& v, bool matrix) {
     view_.far_d = v.far_d;
     view_.oow_scale = v.oow_scale;
     proj_valid_ = v.oow_scale > 0.0f && v.proj[0] != 0.0f && v.proj[1] != 0.0f;
+    dirty_ = true;  // The water mark depends on proj_valid_ (snapshot()).
   }
   if (matrix && !view_valid_) {
     std::memcpy(view_.m, v.m, sizeof(view_.m));
@@ -257,6 +269,15 @@ void Renderer::post_time_collect() {
               sv ? "view" : "no view", sky_captured_ ? 1 : 0);
       post_ms_[0] = post_ms_[1] = post_ms_[2] = 0;
       post_ms_n_ = 0;
+      U9R_LOG("post: water batches given depth write: %llu; caustic texture %s", static_cast<unsigned long long>(water_forced_),
+              water_look_srv_ ? "captured" : "none");
+      water_forced_ = 0;
+      for (const auto& [k, n] : water_states_)
+        U9R_LOG("post: water state x%llu: depth mode %u func %u mask %u ui %u pass %u blend %u/%u alpha test %u",
+                static_cast<unsigned long long>(n), unsigned(k & 15), unsigned((k >> 4) & 15), unsigned((k >> 8) & 1),
+                unsigned((k >> 9) & 1), unsigned((k >> 10) & 1), unsigned((k >> 16) & 255), unsigned((k >> 24) & 255),
+                unsigned((k >> 32) & 15));
+      water_states_.clear();
     }
   }
 }
@@ -376,9 +397,18 @@ bool Renderer::post_run() {
   const bool bloom = cfg.bloom > 0.0f && proj_valid_ && fx_b1_[0].rtv && fx_b1_[1].rtv && fx_b2_[0].rtv &&
                      fx_b2_[1].rtv && ps_bloom_bright_ && ps_bloom_bright_ms_ && ps_bloom_down_ && ps_bloom_h_ &&
                      ps_bloom_v_;
-  const bool gi = cfg.gi > 0.0f && proj_valid_ && targets && fx_gi_col_.rtv && fx_gi_[0].rtv && fx_gi_[1].rtv &&
+  // Off under water: per-face normals of the big terrain triangles showed as facets there.
+  const bool gi = cfg.gi > 0.0f && !underwater_ && proj_valid_ && targets && fx_gi_col_.rtv && fx_gi_[0].rtv && fx_gi_[1].rtv &&
                   ps_gi_color_ && ps_gi_color_ms_ && ps_gi_ && ps_gi_blur_;
-  if (!ssao && !rays && !bloom && !gi) return false;
+  const bool tone = cfg.tonemap && proj_valid_;
+  // Under water (camera below the water height, gpu_water): absorption, caustics and light shafts in
+  // place of the sky-based god rays, which need the sun on screen.
+  const bool uw = underwater_ && proj_valid_ && view_valid_ && cfg.underwater_look;
+  if (uw) rays = cfg.underwater_rays > 0.0f && targets && ps_godrays_ && fx_rays_.rtv;
+  // Reflections need the water mark (VoodooDepth) and the camera's world up (view matrix).
+  const bool ssr = cfg.reflections > 0.0f && cfg.voodoo_depth && proj_valid_ && view_valid_ && targets &&
+                   fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
+  if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !(tone && cfg.exposure != 1.0f)) return false;
   PostConstants c{};
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
   if (proj_valid_) std::memcpy(c.proj, view_.proj, sizeof(c.proj));
@@ -394,7 +424,9 @@ bool Renderer::post_run() {
   c.info[2] = ssao ? 1 : 0;
   c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ == 3 ? ssao_debug_ : 0;
   c.ao[0] = cfg.ssao_radius;
-  c.ao[1] = cfg.ssao_intensity;
+  // Under water the light is diffuse and the flat sand under the game's fog showed every crease
+  // between the big terrain triangles as dark polygon outlines (user 2026-11-14).
+  c.ao[1] = cfg.ssao_intensity * (underwater_ ? cfg.underwater_ssao : 1.0f);
   // Objects fade out by vertex alpha before the Middle clipping distance (0x5a0a2b) but keep writing
   // depth: past it their occlusion and bounce would show as dark ghosts, so both end there.
   float effect_end = 1e30f;
@@ -410,7 +442,7 @@ bool Renderer::post_run() {
   c.sun[0] = sun_px[0];
   c.sun[1] = sun_px[1];
   c.sun[2] = rays ? 1.0f : 0.0f;
-  c.sun[3] = cfg.god_rays * sun_strength();
+  c.sun[3] = (uw ? cfg.underwater_rays : cfg.god_rays) * sun_strength();
   for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
   c.sun_col[3] = std::log2(float(kFxScale)) + 1.0f;  // Ray mask: one mip under the ray resolution.
   c.fx[0] = float(kFxScale);
@@ -423,6 +455,38 @@ bool Renderer::post_run() {
   c.gi[3] = std::min(cfg.gi_distance, effect_end);
   c.gi2[0] = sky_captured_ ? cfg.gi_sky : 0.0f;
   c.gi2[1] = sky_mip_fog_;
+  c.tone[0] = tone ? 1.0f : 0.0f;
+  c.tone[1] = cfg.exposure;
+  c.tone[2] = cfg.tone_knee;
+  c.ssr[0] = ssr ? cfg.reflections : 0.0f;
+  c.ssr[1] = cfg.reflection_distance;
+  c.ssr[2] = sky_captured_ ? 2.0f : -1.0f;  // Sky mip: a little soft, as rippled water would blur it.
+  c.ssr[3] = cfg.sun_glint;
+  c.ssr2[0] = 2.0f;
+  c.ssr2[1] = float(ssr_w_), c.ssr2[2] = float(ssr_h_);
+  {
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    c.ssr2[3] = float(double(now.QuadPart % (freq.QuadPart * 3600)) / double(freq.QuadPart));
+  }
+  for (int i = 0; i < 3; ++i) c.cam[i] = view_.pos[i];
+  if (uw) {
+    c.uw[0] = 1.0f;
+    c.uw[1] = cfg.underwater_absorption;
+    c.uw[2] = cfg.underwater_caustics;
+    c.uw[3] = cfg.underwater_rays;
+    c.uw2[0] = water_height_;
+    const float len = std::sqrt(sun_world_[0] * sun_world_[0] + sun_world_[1] * sun_world_[1] +
+                                sun_world_[2] * sun_world_[2]);
+    if (sun_valid_ && len > 0.0f)
+      for (int i = 0; i < 3; ++i) c.uw2[1 + i] = sun_world_[i] / len;
+    else
+      c.uw2[3] = 1.0f;
+    c.uw3[0] = sun_valid_ ? sun_strength() : 0.0f;
+    c.uw3[1] = water_look_srv_ ? 1.0f : 0.0f;
+    c.uw3[2] = cfg.caustic_tile;
+  }
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
   std::memcpy(m.pData, &c, sizeof(c));
@@ -474,6 +538,14 @@ bool Renderer::post_run() {
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(11, 1, &none);
   };
+  ID3D11ShaderResourceView* ssr_srv = nullptr;
+  if (ssr) {
+    D3D11_VIEWPORT svp{0, 0, float(ssr_w_), float(ssr_h_), 0, 1};
+    ctx_->RSSetViewports(1, &svp);
+    post_pass(fx_ssr_.rtv.Get(), ms ? ps_ssr_ms_.Get() : ps_ssr_.Get(), nullptr);
+    ssr_srv = fx_ssr_.srv.Get();
+    ctx_->RSSetViewports(1, &fvp);
+  }
   ID3D11ShaderResourceView* gi_srv[2] = {};
   if (gi) {
     post_pass(fx_gi_col_.rtv.Get(), ms ? ps_gi_color_ms_.Get() : ps_gi_color_.Get(), nullptr);
@@ -505,10 +577,14 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(9, 1, &rays_srv);
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
   ctx_->PSSetShaderResources(15, 2, gi_srv);
+  ctx_->PSSetShaderResources(17, 1, &ssr_srv);
+  ID3D11ShaderResourceView* look = uw ? water_look_srv_.Get() : nullptr;
+  ctx_->PSSetShaderResources(18, 1, &look);
+  ctx_->PSSetSamplers(1, 1, linear_wrap_.GetAddressOf());
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(3);
-  ID3D11ShaderResourceView* none[12] = {};
-  ctx_->PSSetShaderResources(5, 12, none);
+  ID3D11ShaderResourceView* none[14] = {};
+  ctx_->PSSetShaderResources(5, 14, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -516,6 +592,10 @@ bool Renderer::post_run() {
 }
 
 void Renderer::post_frame_end() {
+  // The first batch of a frame reused the last snapshot of the previous one when its state matched
+  // (same water texture), keeping the water mark from before proj_valid_ was reset (F10 dump 2026-11-14).
+  dirty_ = true;
+  world_drawing_ = false;
   view_valid_ = false;
   proj_valid_ = false;
 }

@@ -352,9 +352,12 @@ void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
   } else {
     ++g_stat_engine;
     const int64_t e0 = now();
-    glide::renderer().water_pass(true);
+    // Mode 0x16 draws the cell's own per-face terrain textures: tagging them marked grass and sand as
+    // water wherever the same textures are used (TracePost 2026-11-13).
+    const bool own_tex = ((at<uint32_t>(obj, 0x170) >> 7) & 3) != 1;
+    glide::renderer().water_pass(own_tex ? 10 + int(why) : 0);
     orig_water(cam, edx, obj);
-    glide::renderer().water_pass(false);
+    glide::renderer().water_pass(0);
     const int64_t dt = now() - e0;
     g_why_q[why] += dt;
     g_frame_engine_q += dt;
@@ -425,7 +428,9 @@ void draw_queued(uint8_t* cam) {
     for (uint32_t k = 0; k < 64; ++k) ks[k] = k;
     draw(0x2b, 0xff, 0, uint32_t(g_lit.size()), int(g_bright.size()), ks, 64, 1);
   }
-  // Mode 0x16: one draw per cell and state; ks are single triangles here (bright = 2 in vs_water).
+  // Mode 0x16: one draw per cell and state; ks are single triangles here (bright = 2 in vs_water). Its
+  // textures are the terrain's (see hk_water): not marked as water.
+  glide::renderer().water_pass(0);
   const uint32_t tex_first = uint32_t(g_lit.size() + g_bright.size());
   for (size_t i = 0; i < g_tex.size(); ++i) {
     const std::vector<uint32_t>& keys = g_tex_keys[i];
@@ -482,11 +487,20 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
   g_tex.clear();
   g_tex_used = 0;
   if (g_on && glide::renderer().water_ready(kSlots) && refresh_wave()) glide::renderer().water_wave(g_wave);
+  if (uint8_t* ctl = camera_controller(); ctl && at<uint8_t*>(ctl, 0xcc)) {
+    const float* cp = reinterpret_cast<const float*>(static_cast<uint8_t*>(cam) + 0xc4);
+    const float h = kWaterHeight(at<uint8_t*>(ctl, 0xcc), nullptr, cp[0], cp[1]);
+    const bool under = cp[2] < h;
+    if (under != glide::renderer().underwater() && config().trace_post)
+      U9R_LOG("post: camera %s water (z %.1f, water height %.1f)", under ? "under" : "above", cp[2], h);
+    glide::renderer().set_underwater(under, h);
+  }
+  glide::renderer().world_begin();
   const uint64_t r = g_prev_draw_objects(cam, edx);
   const int64_t t0 = now();
-  glide::renderer().water_pass(true);
+  glide::renderer().water_pass(2);
   draw_queued(static_cast<uint8_t*>(cam));
-  glide::renderer().water_pass(false);
+  glide::renderer().water_pass(0);
   g_max_frame_engine_q = std::max(g_max_frame_engine_q, g_frame_engine_q);
   g_max_frame_interior = std::max(g_max_frame_interior, g_frame_interior);
   g_frame_engine_q = 0, g_frame_interior = 0;

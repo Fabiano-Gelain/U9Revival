@@ -191,6 +191,8 @@ bool Renderer::init_device() {
   device_->CreateSamplerState(&sd, &point_clamp_);
   sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
   device_->CreateSamplerState(&sd, &linear_clamp_);
+  sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+  device_->CreateSamplerState(&sd, &linear_wrap_);
 
   D3D11_BLEND_DESC bd{};
   bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -430,7 +432,8 @@ void Renderer::release_targets() {
   sky_tex_.Reset();
   sky_srv_.Reset();
   fx_rays_ = FxTarget{};
-  fx_gi_col_ = FxTarget{};
+  fx_gi_col_ = fx_ssr_ = FxTarget{};
+  water_look_srv_.Reset();
   for (int i = 0; i < 2; ++i) fx_b1_[i] = fx_b2_[i] = fx_gi_[i] = FxTarget{};
   readback_.Reset();
   lfb_pick_.Reset();
@@ -588,7 +591,20 @@ void Renderer::snapshot() {
   const Config& cfg = config();
   const Config::Filter filter = cur_ui_ ? cfg.ui_filter : cfg.world_filter;
   if (filter == Config::Filter::Sharp) c.flags[0] |= 256;  // SHARP in the shader
-  if (water_pass_ || (t0.sourced && water_tex_.count(t0.addr))) c.flags[0] |= 1024;  // WATER in the shader
+  // Not on the UI plane: under water the surface is drawn there (TracePost 2026-11-14, only while
+  // diving), and its forced depth write hid every later 3D draw, showing the sky drawn before it.
+  // Only once the engine draws the world (DrawObjects, world_drawing_): before it, with the sky dome
+  // ~60 units from the camera, it draws the distant sea with the water textures; marked, its forced
+  // depth write hid all later 3D as a hard sky triangle (F10 dumps 2026-11-14). That sea is a mesh
+  // itself, so "a mesh was drawn" (proj_valid_) did not exclude it.
+  if (!cur_ui_ && !underwater_ && world_drawing_ && (water_pass_ || (t0.sourced && water_tex_.count(t0.addr)))) {
+    c.flags[0] |= 1024;  // WATER in the shader
+    if (cfg.trace_post)
+      ++water_states_[uint64_t(st_.depth_mode) | uint64_t(st_.depth_func) << 4 | uint64_t(st_.depth_mask ? 1 : 0) << 8 |
+                      uint64_t(cur_ui_ ? 1 : 0) << 9 | uint64_t(water_pass_ ? 1 : 0) << 10 |
+                      uint64_t(st_.blend_rgb_src) << 16 | uint64_t(st_.blend_rgb_dst) << 24 |
+                      uint64_t(st_.alpha_test_func) << 32];
+  }
   for (int i = 0; i < kNumTmus; ++i) {
     const TmuState& t = st_.tmu[i];
     uint32_t min = t.min_filter, mag = t.mag_filter, aniso = 0, mip_blend = 0;
@@ -605,6 +621,7 @@ void Renderer::snapshot() {
     c.tex_scale[i * 2 + 0] = 8.0f / (256.0f * w);
     c.tex_scale[i * 2 + 1] = 8.0f / (256.0f * h);
     s.srv[i] = t.sourced ? texmem_.resolve(i, t.addr) : nullptr;
+    if (i == 0 && water_pass_ && water_ctx_ == 2 && s.srv[0] && !cur_ui_) water_look_srv_ = s.srv[0];
     s.sampler[i] = min | (mag << 1) | (t.clamp_s << 2) | (t.clamp_t << 3) | (aniso << 6) |
                    ((t.mipmap_mode != GR_MIPMAP_DISABLE) << 4) |
                    // NEAREST_DITHER dithers between two mip levels on the Voodoo; a linear mip blend is the
@@ -628,6 +645,13 @@ void Renderer::snapshot() {
     bool w_mode = st_.depth_mode == GR_DEPTHBUFFER_WBUFFER || st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS;
     int func = w_mode ? reverse_cmp(st_.depth_func) : st_.depth_func;
     s.depth = 1 | (uint32_t(func) << 1) | (st_.depth_mask ? 16 : 0);
+    // Near water is translucent: without depth write the buffer kept the seabed and its mark was
+    // lost, so reflections stopped at the engine/GPU water boundary (~1300 units, user 2026-11-13).
+    // Sorted back to front, what lies under it is drawn first.
+    if ((c.flags[0] & 1024) && !st_.depth_mask) {
+      s.depth |= 16;
+      ++water_forced_;
+    }
   }
 
   bool array = false;
@@ -829,12 +853,12 @@ void Renderer::flush_verts() {
     const auto& c = snap_.c;
     const auto& t = snap_info_.tex;
     dump_note("b%-4u ui=%u v=%-5zu dm=%d dk=%02x bl=%08x fog=%u at=%u/%.0f cc=%u/%u/%u/%u ac=%u/%u/%u/%u tc0=%u/%u "
-              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x t1=%x x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f c=%s",
+              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x t1=%x x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f water=%u c=%s",
               dump_batch_++, snap_.ui, verts_.size(), snap_info_.depth_mode, snap_.depth, snap_.blend, c.flags[2], c.flags[1],
               c.misc[0], c.cc[0], c.cc[1], c.cc[2], c.cc[3], c.ac[0], c.ac[1], c.ac[2], c.ac[3], c.tc0[0], c.tc0[2],
               t[0].addr, t[0].large_lod, t[0].small_lod, t[0].aspect, t[0].format, t[0].min_filter, snap_.sampler[0],
               t[1].addr, dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1], dump_a_[0], dump_a_[1],
-              dump_caller_);
+              (c.flags[0] >> 10) & 1, dump_caller_);
     dump_reset_bounds();
     dump_caller_[0] = 0;
   }
@@ -1250,6 +1274,8 @@ void Renderer::water_draw(WaterConstants& c, int count) {
   ensure_state(false);
   flush();  // Earlier triangles keep their place in the draw order.
   if (snap_.ui || snap_.backdrop) return;
+  if (dump_active_)
+    dump_note("gpu water count=%d dk=%02x bl=%08x water=%u", count, snap_.depth, snap_.blend, (snap_.c.flags[0] >> 10) & 1);
   bind_pipeline();
   ID3D11BlendState* blend = nullptr;
   ID3D11DepthStencilState* depth = nullptr;
@@ -1426,6 +1452,10 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
 
 void Renderer::flush_res() {
   if (res_list_.empty()) return;
+  if (dump_active_)
+    dump_note("res draws n=%zu dk=%02x bl=%08x water=%u t0=%x lod%d-%d asp%d fmt%d at=%u fog=%u", res_list_.size() / 2,
+              snap_.depth, snap_.blend, (snap_.c.flags[0] >> 10) & 1, st_.tmu[0].addr, st_.tmu[0].large_lod,
+              st_.tmu[0].small_lod, st_.tmu[0].aspect, st_.tmu[0].format, snap_.c.flags[1], snap_.c.flags[2]);
   if (scene_rtv_ && res_ok_ && !snap_.ui && !snap_.backdrop)
     draw_res_list(snap_, res_st_, res_list_.data(), res_list_.size() / 2);
   res_list_.clear();
@@ -1491,7 +1521,9 @@ void Renderer::tex_source(int tmu, uint32_t addr, const GrTexInfo& info) {
   t.format = info.format;
   t.sourced = true;
   // Near water is translucent and drawn later from the engine's sorted lists, with the same textures.
-  if (water_pass_ && tmu == 0) water_tex_.insert(addr);
+  if (water_pass_ && tmu == 0 && water_tex_.insert(addr).second && config().trace_post)
+    U9R_LOG("water tex: +%08x ctx %d format %d lod %d-%d aspect %d (%zu tagged)", addr, water_ctx_, info.format,
+            info.largeLod, info.smallLod, info.aspectRatio, water_tex_.size());
   dirty_ = true;
 }
 
@@ -1503,7 +1535,8 @@ void Renderer::tex_download(int tmu, uint32_t addr, const GrTexInfo& info) {
   flush();
   QueryPerformanceCounter(&t1);
   texmem_.download(tmu, addr, info);
-  if (!water_pass_ && tmu == 0) water_tex_.erase(addr);  // Something else replaced the water texture.
+  if (!water_pass_ && tmu == 0 && water_tex_.erase(addr) && config().trace_post)  // Replaced by something else.
+    U9R_LOG("water tex: -%08x (%zu tagged)", addr, water_tex_.size());
   QueryPerformanceCounter(&t2);
   if (pop_trace::enabled() && info.data)
     pop_trace::note_download(info.data, tex_mem_required(info.smallLod, info.largeLod, info.aspectRatio, info.format),
