@@ -59,6 +59,10 @@ struct Config {
   float shadow_distance = 2000.0f;
   float shadow_softness = 1.5f;
   int shadow_map_size = 2048;
+  // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
+  // actors; SceneShadowDistance: reach of the outer cascade from the camera.
+  bool scene_shadows = true;
+  float scene_shadow_distance = 5000.0f;
   float fog_edge = 0.85f;
   // [Post] SSAO: ambient occlusion from the depth buffer (u9.exe only has per-vertex lighting), over
   // SsaoRadius world units, faded out toward SsaoDistance; SsaoDebug shows the AO term alone.

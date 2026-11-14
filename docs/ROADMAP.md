@@ -133,6 +133,9 @@ Upgrades of effects already in place, by visual impact (user, 2026-11-14):
 - [ ] 5. Global illumination: world-space light probes from the GPU-resident meshes and real textures, sun visibility from the shadow maps (sees off-screen surfaces, no shimmer; user 2026-11-13); intermediate step: screen-space GI with a visibility bitmask (SSILVB, horizon-based like GTAO) to stop the current bounce's light leaks
 - [ ] 6. Underwater caustics from the water surface's own wave normals (current procedural/texture caustics look odd, M8)
 - [ ] 7. Bloom: dual-filter / 13-tap downsample chain (wider glow, no flicker on small highlights)
+- [ ] 8. Water interaction (user, 2026-11-14): expanding ripples and surface displacement where the Avatar and other actors move through water (actor positions are known per frame from the actor shadow casters; the GPU water vertex shader and the SSR ripples can take a small list of ripple sources)
+- [ ] 9. Bubbles under water (user, 2026-11-14): rising bubble particles around the Avatar while diving, so swimming does not read as flying (camera under water already detected via 0x4e1120)
+- [ ] Under water, looking up near the camera, a darker area follows the Avatar (user 2026-11-14, s333 + dump): A/B pending (post on/off). Hypothesis: the engine's near water (< ~1270 units) is translucent with alpha rising with distance (RE_NOTES M9), seen from below as a patch around the camera
 
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 

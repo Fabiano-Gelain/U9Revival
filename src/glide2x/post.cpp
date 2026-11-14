@@ -42,6 +42,7 @@ struct PostConstants {
   float sh_info[4];
   float sh_dir[4];
   float ao3[4];
+  float sh_casc[3][4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -352,6 +353,26 @@ void Renderer::read_sun() {
       sun_color_[i] = light[8 + i] / 255.0f;
     }
     sun_valid_ = true;
+    // The engine moves the sun light only when the clock (sky +0) has advanced 40 s (20 s around
+    // dawn/dusk, 0x5b93b2), so shadows jumped in steps. Its direction is (cos a, 0, sin a) with
+    // a = rad(t / 240 - 90) of the update time +4 (0x5b9f90); when that reproduces the light, the same
+    // formula on the running clock +0 gives the continuous sun.
+    const int32_t now = *reinterpret_cast<const int32_t*>(kSkyObject);
+    const int32_t updated = *reinterpret_cast<const int32_t*>(kSkyObject + 4);
+    auto dir_at = [](double t, double out[3]) {
+      const double a = (t / 240.0 - 90.0) * 3.14159265358979 / 180.0;
+      out[0] = std::cos(a), out[1] = 0.0, out[2] = std::sin(a);
+    };
+    double at_update[3], at_now[3];
+    dir_at(updated, at_update);
+    dir_at(now, at_now);
+    const double match = at_update[0] * sun_world_[0] + at_update[1] * sun_world_[1] + at_update[2] * sun_world_[2];
+    if (match > 0.9999) {
+      for (int i = 0; i < 3; ++i) sun_world_[i] = float(at_now[i]);
+      ++sun_smooth_frames_;
+    } else {
+      ++sun_mismatch_frames_;
+    }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     sun_valid_ = false;
   }
@@ -435,10 +456,9 @@ bool Renderer::post_run() {
                    fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
   PostConstants c{};
   c.ao3[0] = cfg.ssao_thickness;
-  float sh_texel = 0.0f;
   post_time_collect();
   post_time(kPmScene);
-  const bool shadow = !uw && shadow_render(c.sh, c.sh_dir, sh_texel);
+  const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
   post_time(kPmShadow);
   if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !shadow && !(tone && cfg.exposure != 1.0f)) return false;
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
@@ -520,9 +540,12 @@ bool Renderer::post_run() {
   if (shadow) {
     c.sh_info[0] = cfg.actor_shadows * sun_strength();
     c.sh_info[1] = 1.0f / float(shadow_size_);
-    c.sh_info[2] = sh_texel;
     c.sh_info[3] = cfg.shadow_softness;
-    c.sh_dir[3] = cfg.shadow_distance;
+    // Objects fading out by vertex alpha still write depth: a shadow computed there darkens the fog
+    // or sky showing through them and outlines the fading object (user 2026-11-14). End before it.
+    const float end = object_fade_start_ > 0.0f ? object_fade_start_ : effect_end;
+    c.sh_dir[3] = end;
+    c.sh_info[2] = end * 0.85f;
   }
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;

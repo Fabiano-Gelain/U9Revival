@@ -62,6 +62,9 @@ void load_post(Config& c, const wchar_t* path) {
   c.shadow_distance = std::clamp(float(_wtof(buf)), 200.0f, 8000.0f);
   GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"1.5", buf, MAX_PATH, path);
   c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
+  c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"SceneShadowDistance", L"5000", buf, MAX_PATH, path);
+  c.scene_shadow_distance = std::clamp(float(_wtof(buf)), 1000.0f, 20000.0f);
   GetPrivateProfileStringW(L"Post", L"Bloom", L"0.6", buf, MAX_PATH, path);
   c.bloom = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"BloomThreshold", L"0.65", buf, MAX_PATH, path);

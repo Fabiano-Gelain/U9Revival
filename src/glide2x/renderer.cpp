@@ -1367,6 +1367,7 @@ void Renderer::res_colors(uint32_t tri_base, const uint32_t* rgba, uint32_t ntri
 
 uint32_t Renderer::res_instance(const ResInstance& inst) {
   if (res_inst_cpu_.size() >= kResMaxInst) return ~0u;
+  if (inst.fade_on != 0.0f && inst.fade_start > 0.0f) object_fade_start_ = inst.fade_start;
   res_inst_cpu_.push_back(inst);
   return uint32_t(res_inst_cpu_.size() - 1);
 }

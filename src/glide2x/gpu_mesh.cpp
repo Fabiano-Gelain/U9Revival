@@ -34,6 +34,9 @@ struct Entry {
   uint32_t light_stamp = 0, light_flags = 0;
   uint32_t last = 0;
   bool colors_valid = false, second = false;
+  float bounds[4] = {};            // Bounding sphere of the positions (center, radius).
+  uint32_t last_cast = 0;          // Frame it was last drawn with casting groups (0 = never).
+  std::vector<uint32_t> ranges;    // Casting triangle ranges, first << 16 | count, merged.
   // terrain_order cache: group words it was sorted from, and the order.
   std::vector<uint8_t> group_words;
   std::vector<uint16_t> order;
@@ -58,6 +61,8 @@ Entry* find(const uint8_t* geo) {
 }
 Entry* g_last = nullptr;  // Entry of g_last_geo, the geometry last passed to prepare.
 const uint8_t* g_last_geo = nullptr;
+std::vector<detail::CasterView> g_caster_views;
+bool g_casters_dirty = false;  // An entry with casting groups was added or evicted.
 std::map<uint32_t, uint32_t> g_free;  // Pool offset -> size, coalesced.
 bool g_init = false;
 uint32_t g_frame = 0;
@@ -103,6 +108,7 @@ void evict(const uint8_t* geo) {
   release(it->second.base, it->second.nt);
   g_used_tris -= it->second.nt;
   if (g_last == &it->second) g_last = nullptr;
+  if (it->second.last_cast) g_casters_dirty = true;  // g_caster_views points into it.
   g_entries.erase(it);
 }
 
@@ -213,6 +219,20 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
     rd.res_upload(off, g_corners.data(), g_tris.data(), nt);
     Entry e;
     e.base = off, e.nt = nt, e.nv = nv, e.verts = verts, e.tris = tris, e.pos_hash = pos_hash;
+    {
+      float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+      for (const Renderer::ResCorner& c : g_corners) {
+        const float p[3] = {c.x, c.y, c.z};
+        for (int i = 0; i < 3; ++i) lo[i] = std::min(lo[i], p[i]), hi[i] = std::max(hi[i], p[i]);
+      }
+      float r2 = 0.0f;
+      for (int i = 0; i < 3; ++i) e.bounds[i] = (lo[i] + hi[i]) * 0.5f;
+      for (const Renderer::ResCorner& c : g_corners) {
+        const float dx = c.x - e.bounds[0], dy = c.y - e.bounds[1], dz = c.z - e.bounds[2];
+        r2 = std::max(r2, dx * dx + dy * dy + dz * dz);
+      }
+      e.bounds[3] = std::sqrt(r2);
+    }
     found = &g_entries.emplace(geo, e).first->second;
     g_used_tris += nt;
     ++g_uploads;
@@ -232,6 +252,35 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
   e.last = frame;
   return e.second ? kNone : e.base;
 }
+
+void note_caster(const uint8_t* geo, uint32_t first, uint32_t count, uint32_t frame) {
+  if (!count || first + count > 0xffff) return;
+  Entry* e = g_last_geo == geo ? g_last : find(geo);
+  if (!e) return;
+  if (e->last_cast == 0) g_casters_dirty = true;
+  e->last_cast = frame;
+  for (uint32_t& r : e->ranges) {
+    const uint32_t f = r >> 16, n = r & 0xffff;
+    if (first >= f && first + count <= f + n) return;  // Already noted.
+    if (f + n == first) {  // Contiguous with this range: extend it.
+      r = (f << 16) | (n + count);
+      return;
+    }
+  }
+  e->ranges.push_back((first << 16) | count);
+}
+
+namespace detail {
+const std::vector<CasterView>& casters() {
+  if (g_casters_dirty) {
+    g_caster_views.clear();
+    for (const auto& [geo, e] : g_entries)
+        if (e.last_cast) g_caster_views.push_back({&e.base, &e.last_cast, &e.ranges, e.bounds});
+    g_casters_dirty = false;
+  }
+  return g_caster_views;
+}
+}  // namespace detail
 
 const uint16_t* terrain_order(const uint8_t* geo, const uint8_t* groups, uint32_t count) {
   if (!g_last || g_last_geo != geo) return nullptr;

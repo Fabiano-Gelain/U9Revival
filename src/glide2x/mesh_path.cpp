@@ -159,6 +159,8 @@ enum MeshReason { kMeshOk, kMeshVtbl, kMeshMode, kMeshSkip, kMeshReasons };
 enum TriReason { kTriFast, kTriPlanes, kTriTranslucent, kTriSecond, kTriDepthMode, kTriNear, kTriFar, kTriUi, kTriReasons };
 uint64_t g_mesh_reason[kMeshReasons], g_tri_reason[kTriReasons];
 uint64_t g_casters = 0, g_blobs_hidden = 0;
+// Scene caster groups by shadow_state: casts, alpha test, chroma key, texture with alpha.
+uint64_t g_cast_state[4];
 // TraceShadows census per mesh class (scene-wide shadow study): which meshes are world-space (drawn
 // with the view matrix itself), which can be resident, and their triangle counts.
 enum CensusClass { kCTerrain, kCActor, kCBlob, kCScenery, kCOutside, kCensusClasses };
@@ -188,7 +190,10 @@ void stats_log() {
     std::memset(g_census, 0, sizeof(g_census));
   }
   if (config().actor_shadows > 0.0f) {
-    U9R_LOG("mesh path: actor shadow casters %llu, blob shadows hidden %llu", g_casters, g_blobs_hidden);
+    U9R_LOG("mesh path: actor shadow casters %llu, blob shadows hidden %llu; scene caster groups %llu, left out: alpha test %llu, "
+            "chroma %llu, alpha texture %llu",
+            g_casters, g_blobs_hidden, g_cast_state[0], g_cast_state[1], g_cast_state[2], g_cast_state[3]);
+    std::memset(g_cast_state, 0, sizeof(g_cast_state));
     g_casters = g_blobs_hidden = 0;
   }
   if (g_gpu_meshes) {
@@ -229,7 +234,8 @@ TriReason fast_reason(const uint8_t* r, const V13& v0) {
   return kTriFast;
 }
 
-void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
+// static_caster: the mesh may cast scene shadows (inside DrawObjects, not an actor or blob shadow).
+void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify, bool static_caster) {
   uint8_t* r = at<uint8_t*>(cam, 0x4);
   Renderer& rd = glide::renderer();
   const bool cam_space = (at<uint32_t>(mesh, 0xc4) >> 2) & 1;
@@ -343,6 +349,11 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
         const uint8_t* ti_info = at<uint8_t*>(r, kRTexInfo);
         const bool textured = at<uint32_t>(r, kRFlags) & kFlagTextured;
         const int64_t q0 = g_timing ? qpc() : 0;
+        if (static_caster) {
+          const int why = rd.shadow_state(textured);
+          ++g_cast_state[why];
+          if (why == 0) gpu_mesh::note_caster(geo, at<uint16_t>(group, 8), count, rd.frame_index());
+        }
         rd.res_push(res_base + at<uint16_t>(group, 8), count, res_inst,
                     textured ? float(at<uint32_t>(ti_info, 0x24)) : 0.0f, textured ? float(at<uint32_t>(ti_info, 0x28)) : 0.0f);
         if (g_timing) g_push_q += qpc() - q0;
@@ -447,16 +458,17 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
 // Actors are the objects whose entry type (obj +0x14 -> +10) is an NPC number (< 0x200, Avatar 0);
 // their blob shadow is its own object of type 4981 with flag 0x20 at +0x170 (RE_NOTES "Actors and
 // blob shadows"). Only actors within ShadowDistance of the camera cast.
-enum ObjectClass { kOther, kActor, kBlob };
+enum ObjectClass { kOther, kActor, kBlob, kStatic };
 ObjectClass classify(const uint8_t* cam, const uint8_t* mesh) {
   const auto* obj = static_cast<const uint8_t*>(object_fade::current_object());
   const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
   if (!obj || !geo || (at<uint32_t>(mesh, 0xc4) & 4)) return kOther;
   const uint8_t* entry = at<uint8_t*>(obj, 0x14);
-  if (!entry) return kOther;
+  if (!entry) return kStatic;  // Terrain cells have no entry.
   const uint16_t type = at<uint16_t>(entry, 10);
   if (type == 4981 && (at<uint32_t>(obj, 0x170) & 0x20)) return kBlob;
-  if (type >= 0x200 || config().actor_shadows <= 0.0f) return kOther;
+  if (type >= 0x200) return kStatic;
+  if (config().actor_shadows <= 0.0f) return kOther;
   const float dx = at<float>(obj, 0x1bc) - at<float>(cam, 0xc4), dy = at<float>(obj, 0x1c0) - at<float>(cam, 0xc8),
               dz = at<float>(obj, 0x1c4) - at<float>(cam, 0xcc);
   const float r = config().shadow_distance;
@@ -551,11 +563,11 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   } else if (cfg.verify_mesh_path) {
     Renderer& rd = glide::renderer();
     rd.capture_triangles(&g_verify.captured);
-    draw_mesh(cam, mesh, true);
+    draw_mesh(cam, mesh, true, false);
     rd.capture_triangles(nullptr);
     g_verify.captured.clear();
   } else {
-    draw_mesh(cam, mesh, false);
+    draw_mesh(cam, mesh, false, oc == kStatic && cfg.scene_shadows && cfg.actor_shadows > 0.0f);
   }
   if (probe) world_probe::mesh_end();
   stats_log();

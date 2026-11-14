@@ -182,6 +182,17 @@ class Renderer {
   void shadow_caster(uint32_t tri_base, uint32_t ntri, const float m[12]);
   // The shadow map replaces the game's blob shadows this frame (enabled, sun up, post running).
   bool shadows_on() const;
+  // Whether the current Glide state casts scene shadows: 0 yes, 1 alpha test, 2 chroma key, 3 texture
+  // format with alpha (cutouts such as leaves wait for a textured shadow pass).
+  int shadow_state(bool textured) const {
+    if (st_.alpha_test_func != GR_CMP_ALWAYS) return 1;
+    if (st_.chroma) return 2;
+    const int f = st_.tmu[0].format;
+    if (textured && !(f == GR_TEXFMT_RGB_332 || f == GR_TEXFMT_YIQ_422 || f == GR_TEXFMT_INTENSITY_8 || f == GR_TEXFMT_P_8 ||
+                      f == GR_TEXFMT_RGB_565))
+      return 3;
+    return 0;
+  }
   // Queues triangles tri_base .. +ntri of instance inst with the current Glide state (same rules as
   // push_fast_tri); s/t scale 0 = untextured.
   void res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale);
@@ -511,17 +522,22 @@ class Renderer {
   // Sun from the sky object (RE_NOTES "Sun and sky"), read once per frame.
   bool sun_valid_ = false;
   bool no_fx_ = false;
+  // Camera depth where the rasterizer's distance fade of objects starts (vertex alpha, still writing
+  // depth); 0 until a faded draw was seen. Sun shadows end before it.
+  float object_fade_start_ = 0.0f;
+  uint32_t sun_smooth_frames_ = 0, sun_mismatch_frames_ = 0;  // read_sun: continuous sun used / formula did not match.
   struct ShadowCaster {
     uint32_t base, ntri;
     float m[12];
   };
   std::vector<ShadowCaster> shadow_casters_;
-  Com<ID3D11Texture2D> shadow_tex_;
-  Com<ID3D11DepthStencilView> shadow_dsv_;
-  Com<ID3D11ShaderResourceView> shadow_srv_, shadow_inst_srv_;
+  static constexpr UINT kShadowCascades = 3;
+  Com<ID3D11Texture2D> shadow_tex_;  // Texture2DArray, one slice per cascade.
+  Com<ID3D11DepthStencilView> shadow_dsv_[kShadowCascades];
+  Com<ID3D11ShaderResourceView> shadow_srv_;
   Com<ID3D11VertexShader> vs_shadow_;
   Com<ID3D11InputLayout> shadow_layout_;
-  Com<ID3D11Buffer> shadow_inst_, shadow_list_;
+  Com<ID3D11Buffer> shadow_list_, cb_shadow_;
   Com<ID3D11RasterizerState> shadow_raster_;
   Com<ID3D11DepthStencilState> shadow_depth_;
   Com<ID3D11SamplerState> shadow_cmp_;
@@ -532,9 +548,10 @@ class Renderer {
   // through the mesh path (camera at the top of its arc) takes the view from the first caster.
   void shadow_view_fallback();
   uint32_t shadow_fallbacks_ = 0;
-  // Draws this frame's casters; rows = camera -> (light x, y in -1..1, depth 0..1), dir = sun
-  // direction in camera space, texel = shadow-map texel size in world units.
-  bool shadow_render(float rows[3][4], float dir[3], float& texel);
+  // Draws this frame's casters into the cascades. rows: camera -> (light x, y in world units, depth
+  // 0..1); casc[i]: cascade center x, y, 1 / half-size, texel size (world units); dir: sun direction
+  // in camera space.
+  bool shadow_render(float rows[3][4], float casc[kShadowCascades][4], float dir[3]);
   float sun_world_[3]{}, sun_color_[3]{};
   void read_sun();
   bool sun_view(float out[3]) const;

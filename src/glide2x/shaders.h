@@ -434,20 +434,19 @@ PSIn vs_res(uint2 e : LIST) {
   return o;
 }
 
-// Actor shadow map (shadows.cpp): resident triangles with an object -> light matrix per instance,
-// depth only, both faces. Never-drawn triangles (material 8) go outside the clip volume.
-struct SInst {
-  float4 m0, m1, m2;  // object -> (light x, y in -1..1, depth 0..1)
+// Sun shadow cascades (shadows.cpp): resident triangles, all world-space, drawn with one cascade's
+// world -> light matrix, depth only, both faces. Never-drawn triangles (material 8) go outside the
+// clip volume.
+cbuffer ShadowCascade : register(b6) {
+  float4 s_m0, s_m1, s_m2;  // world -> (light x, y in -1..1, depth 0..1)
 };
-StructuredBuffer<SInst> s_inst : register(t12);
 
 float4 vs_shadow(uint2 e : LIST) : SV_Position {
   uint tri = e.x >> 2;
   if (r_tris[tri].flags & 2) return float4(2, 2, 2, 1);
   RCorner c = r_corners[tri * 3 + (e.x & 3)];
-  SInst s = s_inst[e.y];
   float4 p = float4(c.x, c.y, c.z, 1.0);
-  return float4(dot(s.m0, p), dot(s.m1, p), dot(s.m2, p), 1.0);
+  return float4(dot(s_m0, p), dot(s_m1, p), dot(s_m2, p), 1.0);
 }
 
 )hlsl" R"hlsl(
@@ -589,10 +588,11 @@ cbuffer Post : register(b5) {
   float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
   float4 p_uw3;     // x: sun strength (0 at night), z: caustic texel size (world units)
-  float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in -1..1, depth 0..1)
-  float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: texel (world units), w: filter radius (texels)
-  float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade start (camera distance, world units)
+  float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in world units, depth 0..1)
+  float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: fade start (camera depth), w: filter radius (texels)
+  float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade end (camera depth, where objects start fading)
   float4 p_ao3;     // x: GTAO thin-occluder compensation (depth-axis stretch of the sample distance)
+  float4 p_casc[3]; // per cascade: light-space center x, y, 1 / half-size, texel size (world units)
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -614,7 +614,7 @@ Texture2D<float4> p_bloom2 : register(t14);
 Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
 Texture2D<float4> p_ssr_tex : register(t17);  // Water reflection at effect resolution, premultiplied.
 Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
-Texture2D<float> p_shadow_map : register(t18);  // Actor shadow map (shadows.cpp), depth from the sun.
+Texture2DArray<float> p_shadow_map : register(t18);  // Sun shadow cascades (shadows.cpp), depth from the sun.
 SamplerComparisonState p_shadow_cmp : register(s1);
 
 // Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
@@ -1245,7 +1245,7 @@ static const float2 kShadowTaps[12] = {
 float sun_shadow(int2 p, out float3 dbg) {
   dbg = 0;
   float d = view_depth(p);
-  if (d <= 0.0 || d > p_sh_dir.w * 1.25 || is_water(p) || is_no_fx(p)) return 0.0;
+  if (d <= 0.0 || d >= p_sh_dir.w || is_water(p) || is_no_fx(p)) return 0.0;
   float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
   float3 P = view_pos(p, d);
   float3 N = float3(0, 0, 1);
@@ -1253,20 +1253,36 @@ float sun_shadow(int2 p, out float3 dbg) {
     N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
     if (dot(N, P) > 0) N = -N;
   }
+  // u9.exe's daylight is a flat ambient with no sun direction term (RE_NOTES M11), so faces turned
+  // from the sun are as bright as lit ones: they get the shade here, ramping in over ~14 degrees of
+  // grazing light so the depth-derived normals do not draw a hard terminator.
   float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
   dbg.b = facing;
-  if (facing <= 0.0) return 0.0;
-  float4 Q = float4(P + N * (p_sh.z * 1.5), 1.0);
+  float dist_fade = 1.0 - smoothstep(p_sh.z, p_sh_dir.w, d);
+  if (facing <= 0.0) return dist_fade;
+  // Finest cascade whose square holds the pixel (with a margin for the filter and normal offset).
+  float2 lw = float2(dot(p_sh0, float4(P, 1.0)), dot(p_sh1, float4(P, 1.0)));
+  int ci = -1;
+  [unroll] for (int i = 2; i >= 0; --i) {
+    float2 c = (lw - p_casc[i].xy) * p_casc[i].z;
+    if (max(abs(c.x), abs(c.y)) < 0.95) ci = i;
+  }
+  if (ci < 0) return (1.0 - facing) * dist_fade;
+  float4 cs = p_casc[ci];
+  float4 Q = float4(P + N * (cs.w * 1.5), 1.0);
   float3 l = float3(dot(p_sh0, Q), dot(p_sh1, Q), dot(p_sh2, Q));
-  float2 suv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);
-  if (any(suv <= 0.0) || any(suv >= 1.0) || l.z >= 1.0) return 0.0;
-  dbg.g = 1.0;
+  float2 c = (l.xy - cs.xy) * cs.z;
+  if (l.z >= 1.0) return (1.0 - facing) * dist_fade;
+  float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  dbg.g = (ci + 1) / 3.0;
   float r = p_sh.y * p_sh.w;
   float lit = 0.0;
-  [unroll] for (int i = 0; i < 12; ++i) lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, suv + kShadowTaps[i] * r, l.z);
-  float fade = saturate((p_sh_dir.w * 1.25 - d) / (p_sh_dir.w * 0.25));
-  dbg.r = 1.0 - lit / 12.0;
-  return (1.0 - lit / 12.0) * facing * fade;
+  [unroll] for (int k = 0; k < 12; ++k)
+    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z);
+  // The outer cascade fades out toward its edge instead of ending in a line.
+  float cast = (1.0 - lit / 12.0) * (ci == 2 ? saturate((0.95 - max(abs(c.x), abs(c.y))) / 0.15) : 1.0);
+  dbg.r = cast;
+  return (1.0 - (1.0 - cast) * facing) * dist_fade;
 }
 
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
