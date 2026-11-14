@@ -870,6 +870,16 @@ void Renderer::flush_verts() {
       snap_.ui ? blend_state((snap_.blend & 0xffff) | (GR_BLEND_ONE << 16) | (GR_BLEND_ONE_MINUS_SRC_ALPHA << 24)) : nullptr;
   if (snap_.ui) ui_used_ = true;
   if (snap_.backdrop) backdrop_drawn_ = true;
+  // A translucent UI plate (the dialogue text's backing: untextured, alpha only from the vertices,
+  // <= 112, frame dump 2026-11-14) wrote the UI-plane depth over the world, so the post passes saw no
+  // geometry in its rectangle and left a lighter box without shadows/AO (user). Such plates keep out
+  // of the scene depth; letters, panels and the opaque HUD still write it.
+  bool ui_depth = snap_.ui;
+  if (snap_.ui && snap_.c.ac[0] == GR_COMBINE_FUNCTION_LOCAL && snap_.c.ac[2] == GR_COMBINE_LOCAL_ITERATED) {
+    float max_a = 0.0f;
+    for (const Vertex& v : verts_) max_a = std::max(max_a, v.color[3]);
+    ui_depth = max_a >= 0.5f;
+  }
 
   size_t done = 0;
   while (done < verts_.size()) {
@@ -891,9 +901,11 @@ void Renderer::flush_verts() {
       ctx_->Draw(chunk, first);
       // The HUD also writes depth (a 1/w = 0.0102 plane), which hides the translucent world geometry
       // and the Avatar's shadow that u9.exe draws after it; keep that by writing it into the scene.
-      bind_target(1);
-      set_om(depth_only_.Get(), depth);
-      ctx_->Draw(chunk, first);
+      if (ui_depth) {
+        bind_target(1);
+        set_om(depth_only_.Get(), depth);
+        ctx_->Draw(chunk, first);
+      }
     } else {
       bind_target(1);
       set_om(blend, depth);
