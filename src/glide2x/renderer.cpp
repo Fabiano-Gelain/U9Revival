@@ -1459,9 +1459,14 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
 void Renderer::flush_res() {
   if (res_list_.empty()) return;
   if (dump_active_)
-    dump_note("res draws n=%zu dk=%02x bl=%08x water=%u t0=%x lod%d-%d asp%d fmt%d at=%u fog=%u", res_list_.size() / 2,
-              snap_.depth, snap_.blend, (snap_.c.flags[0] >> 10) & 1, st_.tmu[0].addr, st_.tmu[0].large_lod,
-              st_.tmu[0].small_lod, st_.tmu[0].aspect, st_.tmu[0].format, snap_.c.flags[1], snap_.c.flags[2]);
+    dump_note("res draws n=%zu dk=%02x bl=%08x water=%u t0=%x lod%d-%d asp%d fmt%d at=%u/%.0f fog=%u cc=%u/%u/%u/%u "
+              "ac=%u/%u/%u/%u tc0=%u/%u tmu0 rgb %d/%d alpha %d/%d inv %d/%d chroma %d flags0 %x",
+              res_list_.size() / 2, snap_.depth, snap_.blend, (snap_.c.flags[0] >> 10) & 1, st_.tmu[0].addr,
+              st_.tmu[0].large_lod, st_.tmu[0].small_lod, st_.tmu[0].aspect, st_.tmu[0].format, snap_.c.flags[1],
+              snap_.c.misc[0], snap_.c.flags[2], snap_.c.cc[0], snap_.c.cc[1], snap_.c.cc[2], snap_.c.cc[3], snap_.c.ac[0],
+              snap_.c.ac[1], snap_.c.ac[2], snap_.c.ac[3], snap_.c.tc0[0], snap_.c.tc0[2], st_.tmu[0].rgb_func,
+              st_.tmu[0].rgb_factor, st_.tmu[0].alpha_func, st_.tmu[0].alpha_factor, st_.tmu[0].rgb_invert,
+              st_.tmu[0].alpha_invert, st_.chroma, snap_.c.flags[0]);
   if (scene_rtv_ && res_ok_ && !snap_.ui && !snap_.backdrop)
     draw_res_list(snap_, res_st_, res_list_.data(), res_list_.size() / 2);
   res_list_.clear();

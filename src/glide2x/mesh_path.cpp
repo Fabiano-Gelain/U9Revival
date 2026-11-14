@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/config.h"
@@ -161,6 +163,14 @@ uint64_t g_mesh_reason[kMeshReasons], g_tri_reason[kTriReasons];
 uint64_t g_casters = 0, g_blobs_hidden = 0;
 // Scene caster groups by shadow_state: casts, alpha test, chroma key, texture with alpha.
 uint64_t g_cast_state[4];
+// TraceShadows: translucent groups of static meshes by TMU0 format (16 = untextured) and cause.
+struct PlateStat {
+  uint32_t draws = 0, tris = 0;
+  float nz = 0.0f, size[3] = {};
+  int type = -1;
+};
+std::unordered_map<int16_t, PlateStat> g_plates;
+uint64_t g_tl_fmt[17], g_tl_group_alpha = 0, g_tl_vertex_alpha = 0, g_tl_alpha_test = 0, g_tl_tris = 0;
 // TraceShadows census per mesh class (scene-wide shadow study): which meshes are world-space (drawn
 // with the view matrix itself), which can be resident, and their triangle counts.
 enum CensusClass { kCTerrain, kCActor, kCBlob, kCScenery, kCOutside, kCensusClasses };
@@ -194,6 +204,27 @@ void stats_log() {
             "chroma %llu, alpha texture %llu",
             g_casters, g_blobs_hidden, g_cast_state[0], g_cast_state[1], g_cast_state[2], g_cast_state[3]);
     std::memset(g_cast_state, 0, sizeof(g_cast_state));
+    if (config().trace_shadows) {
+      std::string f;
+      for (int i = 0; i < 17; ++i)
+        if (g_tl_fmt[i]) f += (f.empty() ? "" : ", ") + std::string(i == 16 ? "untextured" : "fmt" + std::to_string(i)) + " " + std::to_string(g_tl_fmt[i]);
+      U9R_LOG("mesh path: translucent static groups: %s; group alpha < 255 %llu, per-vertex alpha %llu, alpha test %llu, tris %llu",
+              f.empty() ? "none" : f.c_str(), g_tl_group_alpha, g_tl_vertex_alpha, g_tl_alpha_test, g_tl_tris);
+      std::memset(g_tl_fmt, 0, sizeof(g_tl_fmt));
+      std::vector<std::pair<int16_t, PlateStat>> pl(g_plates.begin(), g_plates.end());
+      std::sort(pl.begin(), pl.end(), [](const auto& a, const auto& b) { return a.second.draws > b.second.draws; });
+      std::string line;
+      for (size_t i = 0; i < pl.size() && i < 16; ++i) {
+        char b[128];
+        std::snprintf(b, sizeof(b), " [tex %d type %d draws %u tris %u |nz| %.2f size %.0fx%.0fx%.0f]", pl[i].first,
+                      pl[i].second.type, pl[i].second.draws, pl[i].second.tris, pl[i].second.nz, pl[i].second.size[0],
+                      pl[i].second.size[1], pl[i].second.size[2]);
+        line += b;
+      }
+      if (!pl.empty()) U9R_LOG("mesh path: solid alpha-tested groups (%zu textures):%s", pl.size(), line.c_str());
+      g_plates.clear();
+      g_tl_group_alpha = g_tl_vertex_alpha = g_tl_alpha_test = g_tl_tris = 0;
+    }
     g_casters = g_blobs_hidden = 0;
   }
   if (g_gpu_meshes) {
@@ -341,7 +372,35 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify, bool static_caster) {
     g_stat_group_tris += count;
     if (res_base != gpu_mesh::kNone && count) {
       V13 probe{};  // Second pass flags were checked for the whole geometry (gpu_mesh::prepare).
-      if (fast_reason(r, probe) == kTriFast) {
+      const TriReason group_why = fast_reason(r, probe);
+      if (static_caster && group_why == kTriTranslucent) {
+        // Alpha-tested cutouts (ARGB_1555 leaf cards, TraceShadows census 2026-11-14) are drawn on the
+        // translucent path; they cast through a textured shadow pass that applies the same alpha test.
+        if (!at<uint8_t>(r, kRStateApplied)) {
+          vfunc<ApplyStateFn>(r, 0xc0)(r, nullptr, 0);
+          at<uint8_t>(r, kRStateApplied) = 1;
+        }
+        if (at<uint32_t>(r, kRFlags) & kFlagTextured) {
+          const uint8_t* ti_info = at<uint8_t*>(r, kRTexInfo);
+          const int key = rd.shadow_cutout_key(float(at<uint32_t>(ti_info, 0x24)), float(at<uint32_t>(ti_info, 0x28)));
+          if (key >= 0) gpu_mesh::note_cutout(geo, at<uint16_t>(group, 8), count, uint16_t(key), rd.frame_index());
+        }
+      }
+      if (static_caster && group_why == kTriTranslucent && config().trace_shadows) {
+        // Census of translucent static groups (leaf cards?): what makes them translucent.
+        if (!at<uint8_t>(r, kRStateApplied)) {
+          vfunc<ApplyStateFn>(r, 0xc0)(r, nullptr, 0);
+          at<uint8_t>(r, kRStateApplied) = 1;
+        }
+        const bool textured = at<uint32_t>(r, kRFlags) & kFlagTextured;
+        const int fmt = textured ? rd.tmu0_format() : 16;
+        ++g_tl_fmt[std::min(fmt, 16)];
+        g_tl_group_alpha += at<uint8_t>(group, 0xd) < 255;
+        g_tl_vertex_alpha += (at<uint32_t>(group, 4) >> 10) & 1;
+        g_tl_alpha_test += rd.shadow_state(textured) == 1;
+        g_tl_tris += count;
+      }
+      if (group_why == kTriFast) {
         if (!at<uint8_t>(r, kRStateApplied)) {  // 0x5a0840 applies the Glide state lazily.
           vfunc<ApplyStateFn>(r, 0xc0)(r, nullptr, 0);
           at<uint8_t>(r, kRStateApplied) = 1;
@@ -352,7 +411,40 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify, bool static_caster) {
         if (static_caster) {
           const int why = rd.shadow_state(textured);
           ++g_cast_state[why];
-          if (why == 0) gpu_mesh::note_caster(geo, at<uint16_t>(group, 8), count, rd.frame_index());
+          if (why == 0) {
+            gpu_mesh::note_caster(geo, at<uint16_t>(group, 8), count, rd.frame_index());
+          } else if (why == 1 && textured) {
+            const int key = rd.shadow_cutout_key(float(at<uint32_t>(ti_info, 0x24)), float(at<uint32_t>(ti_info, 0x28)));
+            if (key >= 0) {
+              gpu_mesh::note_cutout(geo, at<uint16_t>(group, 8), count, uint16_t(key), rd.frame_index());
+            } else if (config().tree_canopy_shadows) {
+              // RGB_565 + alpha test: in practice only tree crowns (RE_NOTES M11 census), solid in the
+              // image; cast as a dappled canopy instead of the plate's solid square.
+              gpu_mesh::note_cutout(geo, at<uint16_t>(group, 8), count, gpu_mesh::kCanopyKey, rd.frame_index());
+            }
+            if (key < 0 && config().trace_shadows) {
+              // Census of the solid alpha-tested groups (tree crown plates?): texture id, size,
+              // orientation, owner type, to tell crowns from other objects.
+              PlateStat& ps = g_plates[at<int16_t>(group, 0)];
+              ++ps.draws;
+              ps.tris = std::max<uint32_t>(ps.tris, count);
+              const uint8_t* tri0 = tris + uint32_t(at<uint16_t>(group, 8)) * 0x60;
+              float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, nz = 0.0f;
+              for (uint32_t ti = 0; ti < count; ++ti) {
+                const uint8_t* tri = tri0 + ti * 0x60;
+                if (const uint8_t* face = at<uint8_t*>(tri, 0x5c)) nz += std::fabs(at<float>(face, 0x64));
+                for (int k = 0; k < 3; ++k) {
+                  const float* pv = reinterpret_cast<const float*>(verts + at<int32_t>(tri, k * 0x1c) * 0x18);
+                  for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], pv[a]), hi[a] = std::max(hi[a], pv[a]);
+                }
+              }
+              ps.nz = count ? nz / float(count) : 0.0f;
+              for (int a = 0; a < 3; ++a) ps.size[a] = hi[a] - lo[a];
+              const auto* obj = static_cast<const uint8_t*>(object_fade::current_object());
+              const uint8_t* entry = obj ? at<uint8_t*>(obj, 0x14) : nullptr;
+              ps.type = entry ? at<uint16_t>(entry, 10) : -1;
+            }
+          }
         }
         rd.res_push(res_base + at<uint16_t>(group, 8), count, res_inst,
                     textured ? float(at<uint32_t>(ti_info, 0x24)) : 0.0f, textured ? float(at<uint32_t>(ti_info, 0x28)) : 0.0f);

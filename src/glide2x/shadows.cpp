@@ -78,6 +78,33 @@ void Renderer::shadow_view_fallback() {
   ++shadow_fallbacks_;
 }
 
+int Renderer::shadow_cutout_key(float s_scale, float t_scale) {
+  const TmuState& t = st_.tmu[0];
+  if (st_.alpha_test_func == GR_CMP_ALWAYS || st_.alpha_test_func == GR_CMP_NEVER || !t.sourced ||
+      !format_has_alpha(t.format) || !(s_scale > 0.0f) || !(t_scale > 0.0f))
+    return -1;
+  ID3D11ShaderResourceView* srv = texmem_.resolve(0, t.addr);
+  if (!srv) return -1;
+  // Same mapping as the scene: Glide s/t (= engine u/v x texture info scale) span 0..256 along the
+  // texture's longer side (snapshot's tex_scale).
+  const int w = t.aspect <= 3 ? 8 : 8 >> (t.aspect - 3), h = t.aspect >= 3 ? 8 : 8 >> (3 - t.aspect);
+  const float uv[2] = {s_scale * 8.0f / (256.0f * float(w)), t_scale * 8.0f / (256.0f * float(h))};
+  const float ref = float(st_.alpha_ref) / 255.0f;
+  for (size_t i = 0; i < shadow_cutouts_.size(); ++i) {
+    const ShadowCutout& c = shadow_cutouts_[i];
+    if (c.srv.Get() == srv && c.uv[0] == uv[0] && c.uv[1] == uv[1] && c.ref == ref) return int(i);
+  }
+  if (shadow_cutouts_.size() >= 4096) return -1;
+  ShadowCutout c;
+  c.srv = srv;
+  c.uv[0] = uv[0], c.uv[1] = uv[1], c.ref = ref;
+  shadow_cutouts_.push_back(c);
+  if (config().trace_shadows)
+    U9R_LOG("shadows: cutout texture %zu: format %d, aspect %d, alpha test func %d ref %d, uv scale %.4f %.4f",
+            shadow_cutouts_.size() - 1, t.format, t.aspect, st_.alpha_test_func, st_.alpha_ref, uv[0], uv[1]);
+  return int(shadow_cutouts_.size() - 1);
+}
+
 bool Renderer::shadow_ready() {
   if (shadow_ok_) return true;
   if (shadow_failed_ || !device_ || !res_ok_) return false;
@@ -103,7 +130,7 @@ bool Renderer::shadow_ready() {
   sv.Texture2DArray.MipLevels = 1;
   sv.Texture2DArray.ArraySize = kShadowCascades;
   D3D11_BUFFER_DESC lb{kMaxListVerts * 8, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
-  D3D11_BUFFER_DESC cb{48, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  D3D11_BUFFER_DESC cb{64, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
   // Both faces: actor parts are thin and open, and walls are seen from either side by the sun. The
   // slope bias keeps grazing faces off themselves.
   D3D11_RASTERIZER_DESC rd{};
@@ -121,7 +148,25 @@ bool Renderer::shadow_ready() {
   sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = sd.BorderColor[3] = 1.0f;
   sd.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
   sd.MaxLOD = D3D11_FLOAT32_MAX;
-  bool ok = SUCCEEDED(device_->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs_shadow_)) &&
+  Com<ID3DBlob> vcut, pcut, pcan;
+  if (FAILED(D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_shadow", nullptr, nullptr, "vs_shadow_cut", "vs_5_0",
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vcut, &errors)) ||
+      FAILED(D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_shadow", nullptr, nullptr, "ps_shadow_cut", "ps_5_0",
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &pcut, &errors)) ||
+      FAILED(D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_shadow", nullptr, nullptr, "ps_shadow_canopy", "ps_5_0",
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &pcan, &errors))) {
+    U9R_LOG("shadows: cutout shaders failed: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    return false;
+  }
+  D3D11_SAMPLER_DESC wd{};
+  wd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  wd.AddressU = wd.AddressV = wd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+  wd.MaxLOD = D3D11_FLOAT32_MAX;
+  bool ok = SUCCEEDED(device_->CreateVertexShader(vcut->GetBufferPointer(), vcut->GetBufferSize(), nullptr, &vs_shadow_cut_)) &&
+            SUCCEEDED(device_->CreatePixelShader(pcut->GetBufferPointer(), pcut->GetBufferSize(), nullptr, &ps_shadow_cut_)) &&
+            SUCCEEDED(device_->CreatePixelShader(pcan->GetBufferPointer(), pcan->GetBufferSize(), nullptr, &ps_shadow_canopy_)) &&
+            SUCCEEDED(device_->CreateSamplerState(&wd, &shadow_wrap_)) &&
+            SUCCEEDED(device_->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs_shadow_)) &&
             SUCCEEDED(device_->CreateInputLayout(le, 1, code->GetBufferPointer(), code->GetBufferSize(), &shadow_layout_)) &&
             SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &shadow_tex_)) &&
             SUCCEEDED(device_->CreateShaderResourceView(shadow_tex_.Get(), &sv, &shadow_srv_)) &&
@@ -199,8 +244,13 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   if (dl > 0.0f) dir[0] /= dl, dir[1] /= dl, dir[2] /= dl;
 
   // Cascade half-sizes: near detail, mid range, then the configured reach (actors only: their range).
-  const float outer = scene ? cfg.scene_shadow_distance : cfg.shadow_distance + 300.0f;
-  const float half[kShadowCascades] = {std::min(600.0f, outer), std::min(1800.0f, outer), outer};
+  // The outer cascade ends where the shadows themselves end (they fade out before the object fade-in,
+  // post.cpp): beyond it a 5000-unit cascade only spread its texels thin, and distant shadows were
+  // blurry (user 2026-11-14). The middle one splits the range logarithmically.
+  float outer = scene ? cfg.scene_shadow_distance : cfg.shadow_distance + 300.0f;
+  if (object_fade_start_ > 0.0f) outer = std::min(outer, std::max(object_fade_start_ * 1.05f, 1200.0f));
+  const float near_half = std::min(600.0f, outer);
+  const float half[kShadowCascades] = {near_half, std::min(std::sqrt(near_half * outer), outer), outer};
   float light_cascade[kShadowCascades][12];
   for (UINT i = 0; i < kShadowCascades; ++i) {
     // The center moves in whole texels so a still caster keeps its rasterization while the camera
@@ -231,6 +281,9 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   for (const ShadowCaster& c : shadow_casters_) add(c.base, c.ntri);
   const UINT actor_corners = n;
   uint32_t statics = 0;
+  // Cutout groups, collected as (texture entry, first pool triangle, count) and written after the
+  // opaque ones grouped by entry: one textured draw per entry.
+  cut_scratch_.clear();
   if (scene) {
     // Reach of the outer cascade around the camera: its square's corner plus the caster's own size.
     const float reach = outer * 1.42f;
@@ -239,13 +292,26 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
       if (std::sqrt(dx * dx + dy * dy) - c.radius > reach) return;
       ++statics;
       for (uint32_t r = 0; r < c.nranges; ++r) add(c.base + (c.ranges[r] >> 16), c.ranges[r] & 0xffff);
+      for (uint32_t r = 0; r < c.ncut; ++r)
+        if (c.cut_keys[r] < shadow_cutouts_.size() || c.cut_keys[r] == gpu_mesh::kCanopyKey)
+          cut_scratch_.push_back({c.cut_keys[r], c.base + (c.cut_ranges[r] >> 16), c.cut_ranges[r] & 0xffff});
     });
+  }
+  const UINT opaque_n = n;
+  std::sort(cut_scratch_.begin(), cut_scratch_.end(), [](const CutRange& x, const CutRange& y) { return x.key < y.key; });
+  cut_segments_.clear();
+  for (const CutRange& c : cut_scratch_) {
+    if (cut_segments_.empty() || cut_segments_.back().key != c.key) cut_segments_.push_back({c.key, n, 0});
+    const UINT before = n;
+    add(c.first, c.count);
+    cut_segments_.back().count += n - before;
   }
   ctx_->Unmap(shadow_list_.Get(), 0);
   if (trace)
-    U9R_LOG("shadows: actor meshes %zu (%u corners), static casters %u (%u corners), list %s, cascades %.0f/%.0f/%.0f, "
-            "view fallbacks %u, sun continuous %u / formula mismatch %u frames",
-            shadow_casters_.size(), actor_corners, statics, n - actor_corners, full ? "FULL" : "ok",
+    U9R_LOG("shadows: actor meshes %zu (%u corners), static casters %u (%u corners, cutout %u corners in %zu textures of %zu), "
+            "list %s, cascades %.0f/%.0f/%.0f, view fallbacks %u, sun continuous %u / formula mismatch %u frames",
+            shadow_casters_.size(), actor_corners, statics, opaque_n - actor_corners, n - opaque_n, cut_segments_.size(),
+            shadow_cutouts_.size(), full ? "FULL" : "ok",
             half[0], half[1], half[2], shadow_fallbacks_, sun_smooth_frames_, sun_mismatch_frames_);
   if (!n) return false;
 
@@ -264,15 +330,50 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   ctx_->RSSetState(shadow_raster_.Get());
   D3D11_VIEWPORT vp{0, 0, float(shadow_size_), float(shadow_size_), 0, 1};
   ctx_->RSSetViewports(1, &vp);
-  for (UINT i = 0; i < kShadowCascades; ++i) {
+  auto set_cb = [&](UINT cascade, const ShadowCutout* cut) {
     D3D11_MAPPED_SUBRESOURCE mc;
     if (FAILED(ctx_->Map(cb_shadow_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mc))) return false;
-    std::memcpy(mc.pData, light_cascade[i], sizeof(light_cascade[i]));
+    float data[16] = {};
+    std::memcpy(data, light_cascade[cascade], sizeof(light_cascade[cascade]));
+    if (cut) data[12] = cut->uv[0], data[13] = cut->uv[1], data[14] = cut->ref;
+    std::memcpy(mc.pData, data, sizeof(data));
     ctx_->Unmap(cb_shadow_.Get(), 0);
+    return true;
+  };
+  ctx_->PSSetSamplers(0, 1, shadow_wrap_.GetAddressOf());
+  ctx_->PSSetConstantBuffers(6, 1, cb_shadow_.GetAddressOf());
+  for (UINT i = 0; i < kShadowCascades; ++i) {
     ctx_->OMSetRenderTargets(0, nullptr, shadow_dsv_[i].Get());
     ctx_->ClearDepthStencilView(shadow_dsv_[i].Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-    ctx_->Draw(n, 0);
+    if (opaque_n) {
+      ctx_->VSSetShader(vs_shadow_.Get(), nullptr, 0);
+      ctx_->PSSetShader(nullptr, nullptr, 0);
+      if (!set_cb(i, nullptr)) return false;
+      ctx_->Draw(opaque_n, 0);
+    }
+    if (!cut_segments_.empty()) {
+      ctx_->VSSetShader(vs_shadow_cut_.Get(), nullptr, 0);
+      ctx_->PSSetShader(ps_shadow_cut_.Get(), nullptr, 0);
+      for (const CutSegment& seg : cut_segments_) {
+        if (seg.key == gpu_mesh::kCanopyKey) {
+          ShadowCutout canopy;
+          canopy.uv[0] = canopy.uv[1] = 0.0f;
+          canopy.ref = config().tree_canopy_density;
+          if (!set_cb(i, &canopy)) return false;
+          ctx_->PSSetShader(ps_shadow_canopy_.Get(), nullptr, 0);
+          ctx_->Draw(seg.count, seg.start);
+          ctx_->PSSetShader(ps_shadow_cut_.Get(), nullptr, 0);
+          continue;
+        }
+        const ShadowCutout& cut = shadow_cutouts_[seg.key];
+        if (!set_cb(i, &cut)) return false;
+        ctx_->PSSetShaderResources(0, 1, cut.srv.GetAddressOf());
+        ctx_->Draw(seg.count, seg.start);
+      }
+    }
   }
+  ctx_->PSSetShaderResources(0, 1, &none);
+  ctx_->PSSetShader(nullptr, nullptr, 0);
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);
   pipeline_bound_ = false;
   res_bound_ = false;

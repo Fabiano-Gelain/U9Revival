@@ -37,6 +37,8 @@ struct Entry {
   float bounds[4] = {};            // Bounding sphere of the positions (center, radius).
   uint32_t last_cast = 0;          // Frame it was last drawn with casting groups (0 = never).
   std::vector<uint32_t> ranges;    // Casting triangle ranges, first << 16 | count, merged.
+  std::vector<uint32_t> cut_ranges;  // Cutout groups (first << 16 | count) and their texture entries.
+  std::vector<uint16_t> cut_keys;
   // terrain_order cache: group words it was sorted from, and the order.
   std::vector<uint8_t> group_words;
   std::vector<uint16_t> order;
@@ -270,12 +272,28 @@ void note_caster(const uint8_t* geo, uint32_t first, uint32_t count, uint32_t fr
   e->ranges.push_back((first << 16) | count);
 }
 
+void note_cutout(const uint8_t* geo, uint32_t first, uint32_t count, uint16_t key, uint32_t frame) {
+  if (!count || first + count > 0xffff) return;
+  Entry* e = g_last_geo == geo ? g_last : find(geo);
+  if (!e) return;
+  if (e->last_cast == 0) g_casters_dirty = true;
+  e->last_cast = frame;
+  const uint32_t r = (first << 16) | count;
+  for (size_t i = 0; i < e->cut_ranges.size(); ++i)
+    if (e->cut_ranges[i] == r) {
+      e->cut_keys[i] = key;  // The group's texture may have been reloaded under another entry.
+      return;
+    }
+  e->cut_ranges.push_back(r);
+  e->cut_keys.push_back(key);
+}
+
 namespace detail {
 const std::vector<CasterView>& casters() {
   if (g_casters_dirty) {
     g_caster_views.clear();
     for (const auto& [geo, e] : g_entries)
-        if (e.last_cast) g_caster_views.push_back({&e.base, &e.last_cast, &e.ranges, e.bounds});
+        if (e.last_cast) g_caster_views.push_back({&e.base, &e.last_cast, &e.ranges, &e.cut_ranges, &e.cut_keys, e.bounds});
     g_casters_dirty = false;
   }
   return g_caster_views;

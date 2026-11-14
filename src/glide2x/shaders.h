@@ -439,6 +439,7 @@ PSIn vs_res(uint2 e : LIST) {
 // clip volume.
 cbuffer ShadowCascade : register(b6) {
   float4 s_m0, s_m1, s_m2;  // world -> (light x, y in -1..1, depth 0..1)
+  float4 s_cut;             // cutouts: xy engine u/v -> texture uv, z alpha test reference (0..1); canopy: z density
 };
 
 float4 vs_shadow(uint2 e : LIST) : SV_Position {
@@ -447,6 +448,76 @@ float4 vs_shadow(uint2 e : LIST) : SV_Position {
   RCorner c = r_corners[tri * 3 + (e.x & 3)];
   float4 p = float4(c.x, c.y, c.z, 1.0);
   return float4(dot(s_m0, p), dot(s_m1, p), dot(s_m2, p), 1.0);
+}
+
+// Cutouts (alpha-tested leaf cards and the like): the same transform plus the texture coordinate,
+// and the scene's alpha test on the texture alpha. The leaf textures are ARGB_1555 (1-bit alpha):
+// filtered or from a small mip, the alpha averages to fractions that pass a near-zero reference
+// everywhere and each card cast a solid square (user 2026-11-14), so the top mip is read unfiltered
+// and cut at max(reference, 0.5), which is the scene's own test for 1-bit alpha.
+struct SCutIn {
+  float4 pos : SV_Position;
+  float2 uv : TEXCOORD0;
+  float3 w : TEXCOORD1;  // World position (canopy pattern).
+  nointerpolation float4 plate : TEXCOORD2;  // Canopy: center and radius of the corner's plate.
+};
+SCutIn vs_shadow_cut(uint2 e : LIST) {
+  SCutIn o;
+  uint tri = e.x >> 2;
+  RCorner c = r_corners[tri * 3 + (e.x & 3)];
+  float4 p = float4(c.x, c.y, c.z, 1.0);
+  o.pos = (r_tris[tri].flags & 2) ? float4(2, 2, 2, 1) : float4(dot(s_m0, p), dot(s_m1, p), dot(s_m2, p), 1.0);
+  o.uv = float2(c.u, c.v) * s_cut.xy;
+  o.w = p.xyz;
+  // Tree crowns are groups of many small plates (one group spans the whole tree, RE_NOTES M11 census);
+  // a plate is a quad made of two consecutive triangles sharing an edge. Its center and radius round
+  // the canopy pattern per plate; a triangle without such a partner is its own plate.
+  float3 q[6];
+  [unroll] for (uint k = 0; k < 3; ++k) {
+    RCorner a = r_corners[tri * 3 + k], b = r_corners[(tri ^ 1) * 3 + k];
+    q[k] = float3(a.x, a.y, a.z);
+    q[k + 3] = float3(b.x, b.y, b.z);
+  }
+  uint common = 0;
+  [unroll] for (uint i = 0; i < 3; ++i)
+    [unroll] for (uint j = 3; j < 6; ++j) common += all(abs(q[i] - q[j]) < 0.01) ? 1 : 0;
+  uint n = common == 2 ? 6 : 3;
+  float3 center = 0;
+  for (uint m = 0; m < n; ++m) center += q[m];
+  center /= n;
+  float radius = 0;
+  for (uint m2 = 0; m2 < n; ++m2) radius = max(radius, length(q[m2] - center));
+  o.plate = float4(center, radius);
+  return o;
+}
+Texture2D s_cut_tex : register(t0);
+// Tree crowns are solid leaf-painted plates in u9.exe (RGB_565, alpha only from the vertices), so
+// their faithful shadow is a solid square (user 2026-11-14). They cast a generic canopy instead:
+// world-space leaf clusters (~40 units, two octaves of value noise) with gaps, so the shade is dappled
+// for every tree model; s_cut.z is the share of the plate that casts.
+float canopy_hash(float3 p) { return frac(sin(dot(p, float3(127.1, 311.7, 74.7))) * 43758.5453); }
+float canopy_noise(float3 p) {
+  float3 i = floor(p), f = frac(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = canopy_hash(i), n100 = canopy_hash(i + float3(1, 0, 0)), n010 = canopy_hash(i + float3(0, 1, 0));
+  float n110 = canopy_hash(i + float3(1, 1, 0)), n001 = canopy_hash(i + float3(0, 0, 1)), n101 = canopy_hash(i + float3(1, 0, 1));
+  float n011 = canopy_hash(i + float3(0, 1, 1)), n111 = canopy_hash(i + float3(1, 1, 1));
+  return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y), lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
+}
+void ps_shadow_canopy(SCutIn i) {
+  float n = canopy_noise(i.w / 40.0) * 0.65 + canopy_noise(i.w / 13.0 + 17.0) * 0.35;
+  // Density falls off inside the circle inscribed in the plate (its corners lie at the radius, its edge
+  // midpoints at ~0.7 of it), with a noisy edge, so no plate shows its square outline.
+  float r = length(i.w - i.plate.xyz) / max(i.plate.w, 1e-3) + (canopy_noise(i.w / 60.0 + 5.0) - 0.5) * 0.3;
+  float edge = saturate((0.68 - r) / 0.3);
+  clip(s_cut.z * edge - n);
+}
+
+void ps_shadow_cut(SCutIn i) {
+  uint w, h, levels;
+  s_cut_tex.GetDimensions(0, w, h, levels);
+  int2 t = int2(floor(frac(i.uv) * float2(w, h)));
+  clip(s_cut_tex.Load(int3(t, 0)).a - max(s_cut.z, 0.5));
 }
 
 )hlsl" R"hlsl(
@@ -1283,7 +1354,8 @@ float sun_shadow(int2 p, out float3 dbg) {
   if (l.z >= 1.0) return (1.0 - facing) * dist_fade;
   float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
   dbg.g = (ci + 1) / 3.0;
-  float r = p_sh.y * p_sh.w;
+  // The same blur in world units in every cascade (the near cascade's), at least 0.75 texel.
+  float r = p_sh.y * max(p_sh.w * p_casc[0].w / cs.w, 0.75);
   float lit = 0.0;
   [unroll] for (int k = 0; k < 12; ++k)
     lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z);

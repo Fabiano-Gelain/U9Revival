@@ -19,10 +19,17 @@ const uint16_t* terrain_order(const uint8_t* geo, const uint8_t* groups, uint32_
 // geometry noted within max_age frames, with its pool base, merged triangle ranges (first << 16 | count)
 // and bounding sphere (world units; all meshes are world-space, RE_NOTES M11 mesh census).
 void note_caster(const uint8_t* geo, uint32_t first, uint32_t count, uint32_t frame);
+// Same for an alpha-tested (cutout) group; key: the renderer's shadow cutout texture entry, or
+// kCanopyKey for a solid alpha-tested group (tree crowns), cast with a generic leaf pattern.
+constexpr uint16_t kCanopyKey = 0xffff;
+void note_cutout(const uint8_t* geo, uint32_t first, uint32_t count, uint16_t key, uint32_t frame);
 struct Caster {
   uint32_t base;
   const uint32_t* ranges;
   uint32_t nranges;
+  const uint32_t* cut_ranges;  // first << 16 | count, with cut_keys[i] the texture entry
+  const uint16_t* cut_keys;
+  uint32_t ncut;
   float center[3], radius;
 };
 template <class F>
@@ -34,6 +41,8 @@ struct CasterView {  // Points into the live entry (unordered_map elements do no
   const uint32_t* base;
   const uint32_t* last_cast;
   const std::vector<uint32_t>* ranges;
+  const std::vector<uint32_t>* cut_ranges;
+  const std::vector<uint16_t>* cut_keys;
   const float* bounds;
 };
 // Snapshot of the caster entries (rebuilt on demand, invalid after the next prepare).
@@ -44,7 +53,8 @@ template <class F>
 void for_each_caster(uint32_t frame, uint32_t max_age, F&& f) {
   for (const detail::CasterView& c : detail::casters()) {
     if (frame - *c.last_cast > max_age) continue;
-    f(Caster{*c.base, c.ranges->data(), uint32_t(c.ranges->size()), {c.bounds[0], c.bounds[1], c.bounds[2]}, c.bounds[3]});
+    f(Caster{*c.base, c.ranges->data(), uint32_t(c.ranges->size()), c.cut_ranges->data(), c.cut_keys->data(),
+             uint32_t(c.cut_ranges->size()), {c.bounds[0], c.bounds[1], c.bounds[2]}, c.bounds[3]});
   }
 }
 

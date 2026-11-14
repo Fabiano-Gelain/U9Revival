@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/config.h"
 #include "glide2x/glide_types.h"
 #include "glide2x/overlay.h"
 #include "glide2x/textures.h"
@@ -184,15 +185,22 @@ class Renderer {
   bool shadows_on() const;
   // Whether the current Glide state casts scene shadows: 0 yes, 1 alpha test, 2 chroma key, 3 texture
   // format with alpha (cutouts such as leaves wait for a textured shadow pass).
-  int shadow_state(bool textured) const {
-    if (st_.alpha_test_func != GR_CMP_ALWAYS) return 1;
-    if (st_.chroma) return 2;
-    const int f = st_.tmu[0].format;
-    if (textured && !(f == GR_TEXFMT_RGB_332 || f == GR_TEXFMT_YIQ_422 || f == GR_TEXFMT_INTENSITY_8 || f == GR_TEXFMT_P_8 ||
-                      f == GR_TEXFMT_RGB_565))
-      return 3;
-    return 0;
+  int tmu0_format() const { return st_.tmu[0].format; }
+  static bool format_has_alpha(int f) {
+    return !(f == GR_TEXFMT_RGB_332 || f == GR_TEXFMT_YIQ_422 || f == GR_TEXFMT_INTENSITY_8 || f == GR_TEXFMT_P_8 ||
+             f == GR_TEXFMT_RGB_565);
   }
+  int shadow_state(bool textured) const {
+    if (st_.chroma) return 2;
+    const bool tex_alpha = textured && format_has_alpha(st_.tmu[0].format);
+    // Alpha test over a texture without alpha: tree crown parts (RGB_565, tree dump 2026-11-14); cast
+    // as opaque only with [Post] ShadowAlphaTestOpaque (A/B: suspected of the square crown shadows).
+    if (st_.alpha_test_func != GR_CMP_ALWAYS) return tex_alpha ? 1 : (config().shadow_alpha_test_opaque ? 0 : 1);
+    return tex_alpha ? 3 : 0;
+  }
+  // Cutout shadow casters: entry for the current Glide state's TMU0 texture and alpha test (s/t
+  // scale: the group's texture info +0x24/+0x28), or -1 when the state is not a textured cutout.
+  int shadow_cutout_key(float s_scale, float t_scale);
   // Queues triangles tri_base .. +ntri of instance inst with the current Glide state (same rules as
   // push_fast_tri); s/t scale 0 = untextured.
   void res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale);
@@ -538,6 +546,24 @@ class Renderer {
   Com<ID3D11VertexShader> vs_shadow_;
   Com<ID3D11InputLayout> shadow_layout_;
   Com<ID3D11Buffer> shadow_list_, cb_shadow_;
+  Com<ID3D11VertexShader> vs_shadow_cut_;
+  Com<ID3D11PixelShader> ps_shadow_cut_, ps_shadow_canopy_;
+  Com<ID3D11SamplerState> shadow_wrap_;
+  struct ShadowCutout {
+    Com<ID3D11ShaderResourceView> srv;  // Held: the texture memory slot may be reused meanwhile.
+    float uv[2], ref;
+  };
+  std::vector<ShadowCutout> shadow_cutouts_;
+  struct CutRange {
+    uint16_t key;
+    uint32_t first, count;
+  };
+  struct CutSegment {
+    uint16_t key;
+    UINT start, count;  // In list corners.
+  };
+  std::vector<CutRange> cut_scratch_;
+  std::vector<CutSegment> cut_segments_;
   Com<ID3D11RasterizerState> shadow_raster_;
   Com<ID3D11DepthStencilState> shadow_depth_;
   Com<ID3D11SamplerState> shadow_cmp_;

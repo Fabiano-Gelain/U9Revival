@@ -62,6 +62,11 @@ struct Config {
   // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
   // actors; SceneShadowDistance: reach of the outer cascade from the camera.
   bool scene_shadows = true;
+  bool shadow_alpha_test_opaque = false;
+  // [Post] TreeCanopyShadows: tree crowns (solid alpha-tested plates) cast a dappled generic canopy;
+  // TreeCanopyDensity: share of the crown that casts (0..1).
+  bool tree_canopy_shadows = true;
+  float tree_canopy_density = 0.55f;  // [Post] ShadowAlphaTestOpaque (A/B, see renderer.h shadow_state).
   float scene_shadow_distance = 5000.0f;
   float fog_edge = 0.85f;
   // [Post] SSAO: ambient occlusion from the depth buffer (u9.exe only has per-vertex lighting), over
