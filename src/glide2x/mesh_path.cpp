@@ -159,6 +159,13 @@ enum MeshReason { kMeshOk, kMeshVtbl, kMeshMode, kMeshSkip, kMeshReasons };
 enum TriReason { kTriFast, kTriPlanes, kTriTranslucent, kTriSecond, kTriDepthMode, kTriNear, kTriFar, kTriUi, kTriReasons };
 uint64_t g_mesh_reason[kMeshReasons], g_tri_reason[kTriReasons];
 uint64_t g_casters = 0, g_blobs_hidden = 0;
+// TraceShadows census per mesh class (scene-wide shadow study): which meshes are world-space (drawn
+// with the view matrix itself), which can be resident, and their triangle counts.
+enum CensusClass { kCTerrain, kCActor, kCBlob, kCScenery, kCOutside, kCensusClasses };
+struct Census {
+  uint64_t meshes, world, other_matrix, no_view, cam_space, resident, tris, resident_tris;
+};
+Census g_census[kCensusClasses];
 
 void stats_log() {
   const DWORD t = GetTickCount();
@@ -170,6 +177,16 @@ void stats_log() {
           "second %llu depthmode %llu near %llu far %llu ui %llu",
           m[kMeshOk], m[kMeshVtbl], m[kMeshMode], m[kMeshSkip], tr[kTriFast], tr[kTriPlanes],
           tr[kTriTranslucent], tr[kTriSecond], tr[kTriDepthMode], tr[kTriNear], tr[kTriFar], tr[kTriUi]);
+  if (config().trace_shadows) {
+    static const char* const kNames[] = {"terrain", "actor", "blob", "scenery", "outside loop"};
+    for (int i = 0; i < kCensusClasses; ++i) {
+      const Census& c = g_census[i];
+      U9R_LOG("mesh census %s: meshes %llu, world-space %llu, other matrix %llu, before view %llu, camera-space %llu, "
+              "resident %llu, tris %llu (resident %llu)",
+              kNames[i], c.meshes, c.world, c.other_matrix, c.no_view, c.cam_space, c.resident, c.tris, c.resident_tris);
+    }
+    std::memset(g_census, 0, sizeof(g_census));
+  }
   if (config().actor_shadows > 0.0f) {
     U9R_LOG("mesh path: actor shadow casters %llu, blob shadows hidden %llu", g_casters, g_blobs_hidden);
     g_casters = g_blobs_hidden = 0;
@@ -487,6 +504,34 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
         geo ? at<uint32_t>(geo, 0x10) : 0, geo ? at<uint32_t>(geo, 0x18) : 0, texs);
   }
   const ObjectClass oc = classify(cam, mesh);
+  if (cfg.trace_shadows && cfg.use_d3d11 && at<uint8_t*>(mesh, 0xa8)) {
+    Renderer& rd = glide::renderer();
+    const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
+    const auto* obj = static_cast<const uint8_t*>(object_fade::current_object());
+    const uint8_t* const* rslot = at<const uint8_t* const*>(geo, 0x30);
+    const uint8_t* res = rslot ? *rslot : nullptr;
+    const bool terrain = res && (at<uint32_t>(res + at<uint32_t>(geo, 0x34), 0) & 0x300) == 0x300;
+    const uint8_t* entry = obj ? at<uint8_t*>(obj, 0x14) : nullptr;
+    const int type = entry ? at<uint16_t>(entry, 10) : -1;
+    const CensusClass k = terrain ? kCTerrain : !obj ? kCOutside : type == 4981 ? kCBlob : type >= 0 && type < 0x200 ? kCActor : kCScenery;
+    Census& c = g_census[k];
+    const uint32_t nt = at<uint32_t>(geo, 8);
+    ++c.meshes;
+    c.tris += nt;
+    if (at<uint32_t>(mesh, 0xc4) & 4) {
+      ++c.cam_space;
+    } else if (const float* v = rd.view_matrix()) {
+      float e = 0.0f;
+      for (int i = 0; i < 12; ++i) e = std::max(e, std::fabs(at<float>(cam, 0x44 + i * 4) - v[i]) / (i % 4 == 3 ? 1000.0f : 1.0f));
+      ++(e < 1e-4f ? c.world : c.other_matrix);
+    } else {
+      ++c.no_view;
+    }
+    if (!(at<uint32_t>(mesh, 0xc4) & 4) && gpu_mesh::prepare(geo, rd.frame_index()) != gpu_mesh::kNone) {
+      ++c.resident;
+      c.resident_tris += nt;
+    }
+  }
   if (oc == kActor && cfg.use_d3d11) {
     // Shadow caster: its triangles in the resident pool (uploaded here even when the draw below takes
     // the CPU path) with the object -> camera matrix of this draw, as vs_res uses it.

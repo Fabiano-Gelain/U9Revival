@@ -1297,6 +1297,14 @@ void Renderer::water_draw(WaterConstants& c, int count) {
 
 namespace {
 int64_t qpc_now();
+double qpc_ms() {  // Milliseconds per QueryPerformanceCounter tick.
+  static const double k = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return 1000.0 / double(f.QuadPart);
+  }();
+  return k;
+}
 // Instances per frame; list ring in corners (8 bytes each: pool triangle << 2 | corner, instance).
 constexpr UINT kResMaxInst = 1u << 15, kResListVerts = 3u << 20;
 
@@ -1578,6 +1586,7 @@ void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
   if (!scene_rtv_) return;
   flush();
   if (dump_active_) dump_note("clear color=%08x alpha=%u depth=%04x mask=%d", color, alpha, depth, st_.depth_mask);
+  post_time(kPmFrame);
   float c[4];
   unpack_color(color, c);
   c[3] = alpha / 255.0f;
@@ -1617,7 +1626,13 @@ void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader*
 // final_ = scene (MSAA resolved, SSAA box-filtered to output size) + UI layer on top.
 void Renderer::compose() {
   flush();
+  if (config().trace_post) {
+    // u9.exe CPU time of this frame: from the last Present's return to the frame being composed.
+    const int64_t now = qpc_now();
+    cpu_ms_ = cpu_frame_start_ ? float(double(now - cpu_frame_start_) * qpc_ms()) : 0.0f;
+  }
   const bool post = post_run();
+  post_time(kPmComposite);  // Closes the frame's marks when post_run returned early.
   shadow_casters_.clear();  // Recorded by mesh_path for this frame only.
   if (!post && msaa_ > 1) ctx_->ResolveSubresource(scene_resolve_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
   float params[4] = {1.0f / gamma_, float(scale_), 0, 0};
@@ -1760,6 +1775,11 @@ void Renderer::swap() {
   const bool vsync = config().vsync;
   HRESULT hr = swapchain_->Present(vsync ? 1 : 0, !vsync && allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
   if (FAILED(hr)) U9R_LOG("d3d11: Present failed (0x%08lx)", hr);
+  if (config().trace_post) {
+    const int64_t now = qpc_now();
+    interval_ms_ = last_present_ ? float(double(now - last_present_) * qpc_ms()) : 0.0f;
+    last_present_ = cpu_frame_start_ = now;
+  }
   if (trace) {
     const int64_t t_done = qpc_now();
     if (!g_ptrace.freq.QuadPart) {

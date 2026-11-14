@@ -221,12 +221,13 @@ void Renderer::post_pass(ID3D11RenderTargetView* rtv, ID3D11PixelShader* ps, ID3
   ctx_->PSSetShaderResources(7, 1, &none);
 }
 
-// GPU timestamps around the post passes ([Debug] TracePost), read back a few frames later.
+// GPU timestamps per frame stage ([Debug] TracePost), read back a few frames later. Marks a frame
+// skips (stage not running) are ended together with the next one, so they measure 0.
 void Renderer::post_time(int mark) {
-  if (!config().trace_post) return;
+  if (!config().trace_post || !device_) return;
   PostTimer& t = post_timers_[post_timer_next_ % std::size(post_timers_)];
-  if (mark == 0) {
-    if (t.pending) return;
+  if (mark == kPmFrame) {
+    if (post_timer_open_ || t.pending) return;
     if (!t.disjoint) {
       D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
       device_->CreateQuery(&d, &t.disjoint);
@@ -234,13 +235,17 @@ void Renderer::post_time(int mark) {
       for (auto& q : t.ts) device_->CreateQuery(&d, &q);
     }
     ctx_->Begin(t.disjoint.Get());
-  } else if (t.pending || !t.disjoint) {
-    return;
+    post_timer_open_ = true;
+    t.last = -1;
   }
-  ctx_->End(t.ts[mark].Get());
-  if (mark == 3) {
+  if (!post_timer_open_) return;
+  for (int m = t.last + 1; m <= mark; ++m) ctx_->End(t.ts[m].Get());
+  t.last = std::max(t.last, mark);
+  if (mark == kPmComposite) {
     ctx_->End(t.disjoint.Get());
+    t.cpu_ms = cpu_ms_, t.interval_ms = interval_ms_;
     t.pending = true;
+    post_timer_open_ = false;
     ++post_timer_next_;
   }
 }
@@ -250,21 +255,35 @@ void Renderer::post_time_collect() {
   for (PostTimer& t : post_timers_) {
     if (!t.pending) continue;
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
-    uint64_t v[4];
+    uint64_t v[kPostMarks];
     if (ctx_->GetData(t.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
     bool ok = true;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < kPostMarks; ++i)
       ok = ok && ctx_->GetData(t.ts[i].Get(), &v[i], sizeof(v[i]), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
     if (!ok) continue;
     t.pending = false;
     if (dj.Disjoint) continue;
-    for (int i = 0; i < 3; ++i) post_ms_[i] += 1000.0 * double(v[i + 1] - v[i]) / double(dj.Frequency);
-    if (++post_ms_n_ == 300) {
+    auto ms = [&](int a, int b) { return float(1000.0 * double(int64_t(v[b] - v[a])) / double(dj.Frequency)); };
+    for (int i = 0; i + 1 < kPostMarks; ++i) post_samples_[i].push_back(ms(i, i + 1));
+    post_samples_[kPostMarks - 1].push_back(ms(kPmFrame, kPmComposite));
+    post_samples_[kPostMarks].push_back(t.cpu_ms);
+    post_samples_[kPostMarks + 1].push_back(t.interval_ms);
+    if (post_samples_[0].size() == 300) {
       const Config& cfg = config();
-      U9R_LOG("post: gpu ms/frame over 300 frames: ssao %.3f, blur+rays %.3f, composite %.3f (SSAO %d half %d radius %g, "
-              "fog %d, %ux%u, MSAA %d)",
-              post_ms_[0] / 300, post_ms_[1] / 300, post_ms_[2] / 300, cfg.ssao ? 1 : 0, cfg.ssao_half_res ? 1 : 0,
-              cfg.ssao_radius, cfg.post_fog ? 1 : 0, rt_w_, rt_h_, msaa_);
+      static const char* const kNames[] = {"scene", "shadow", "ao", "rays", "ssr", "gi", "bloom", "composite",
+                                           "gpu total", "cpu u9", "interval"};
+      std::string line;
+      for (int i = 0; i < kPostMarks + 2; ++i) {
+        std::vector<float>& s = post_samples_[i];
+        std::sort(s.begin(), s.end());
+        char b[64];
+        std::snprintf(b, sizeof(b), "%s%s %.2f/%.2f", i ? ", " : "", kNames[i], s[s.size() / 2], s[s.size() * 95 / 100]);
+        line += b;
+        s.clear();
+      }
+      U9R_LOG("post: ms p50/p95 over 300 frames: %s (%ux%u MSAA %d, AO %s half %d, GI %.1f, SSR %.1f, shadows %.2f)",
+              line.c_str(), rt_w_, rt_h_, msaa_, cfg.ssao ? (cfg.ssao_mode ? "gtao" : "classic") : "off",
+              cfg.ssao_half_res || scale_ >= 2 ? 1 : 0, cfg.gi, cfg.reflections, cfg.actor_shadows);
       float sc[3]{};
       const bool sv = sun_view(sc);
       U9R_LOG("post: sun %d world (%.3f %.3f %.3f) color (%.2f %.2f %.2f) time %d s, camera (%.3f %.3f %.3f) %s, sky "
@@ -272,8 +291,6 @@ void Renderer::post_time_collect() {
               sun_valid_ ? 1 : 0, sun_world_[0], sun_world_[1], sun_world_[2], sun_color_[0], sun_color_[1],
               sun_color_[2], *reinterpret_cast<const int32_t*>(kSkyObject), sc[0], sc[1], sc[2],
               sv ? "view" : "no view", sky_captured_ ? 1 : 0);
-      post_ms_[0] = post_ms_[1] = post_ms_[2] = 0;
-      post_ms_n_ = 0;
       U9R_LOG("post: water batches given depth write: %llu", static_cast<unsigned long long>(water_forced_));
       water_forced_ = 0;
       for (const auto& [k, n] : water_states_)
@@ -380,7 +397,10 @@ bool Renderer::post_run() {
   if (!post_active()) return false;
   shadow_view_fallback();
   const Config& cfg = config();
-  const AoTargets& at = ao_[cfg.ssao_half_res ? 1 : 0];
+  // AO never above the output resolution: with InternalScale >= 2 half the scene is the screen size
+  // itself, and full-resolution GTAO cost ~10.7 ms of a ~20 ms GPU frame (TracePost 2026-11-14).
+  const bool ao_half = cfg.ssao_half_res || scale_ >= 2;
+  const AoTargets& at = ao_[ao_half ? 1 : 0];
   const bool targets = at.ao_rtv && at.lin_rtv && at.raw_rtv && ps_ssao_depth_ && ps_ssao_depth_ms_;
   const bool ssao = cfg.ssao && proj_valid_ && targets && ps_ssao_ && ps_ssao_blur_;
   // God rays: the sun in front of the camera and above the horizon, and the sky captured this frame
@@ -416,7 +436,10 @@ bool Renderer::post_run() {
   PostConstants c{};
   c.ao3[0] = cfg.ssao_thickness;
   float sh_texel = 0.0f;
+  post_time_collect();
+  post_time(kPmScene);
   const bool shadow = !uw && shadow_render(c.sh, c.sh_dir, sh_texel);
+  post_time(kPmShadow);
   if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !shadow && !(tone && cfg.exposure != 1.0f)) return false;
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
   if (proj_valid_) std::memcpy(c.proj, view_.proj, sizeof(c.proj));
@@ -443,7 +466,7 @@ bool Renderer::post_run() {
   const float ao_end = std::min(cfg.ssao_distance, effect_end);
   c.ao[2] = ao_end * 0.5f;
   c.ao[3] = ao_end;
-  c.ao2[0] = cfg.ssao_half_res ? 2.0f : 1.0f;
+  c.ao2[0] = ao_half ? 2.0f : 1.0f;
   c.ao2[1] = cfg.ssao_max_screen * float(at.h);
   c.ao2[2] = float(at.w);
   c.ao2[3] = float(at.h);
@@ -507,8 +530,6 @@ bool Renderer::post_run() {
   ctx_->Unmap(cb_post_.Get(), 0);
 
   const bool ms = msaa_ > 1;
-  post_time_collect();
-  post_time(0);
   ctx_->IASetInputLayout(nullptr);
   ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
@@ -533,11 +554,9 @@ bool Renderer::post_run() {
   }
   if (ssao) {
     post_pass(at.raw_rtv.Get(), cfg.ssao_mode == 1 && ps_gtao_ ? ps_gtao_.Get() : ps_ssao_.Get(), nullptr);
-    post_time(1);
     post_pass(at.ao_rtv.Get(), ps_ssao_blur_.Get(), at.raw_srv.Get());
-  } else {
-    post_time(1);
   }
+  post_time(kPmAo);
   D3D11_VIEWPORT fvp{0, 0, float(fx_w_), float(fx_h_), 0, 1};
   ctx_->RSSetViewports(1, &fvp);
   ID3D11ShaderResourceView* rays_srv = nullptr;
@@ -545,6 +564,7 @@ bool Renderer::post_run() {
     post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
     rays_srv = fx_rays_.srv.Get();
   }
+  post_time(kPmRays);
   auto blur_from = [&](FxTarget& src, FxTarget& dst, ID3D11PixelShader* ps) {
     ctx_->OMSetRenderTargets(1, dst.rtv.GetAddressOf(), nullptr);
     ctx_->PSSetShaderResources(11, 1, src.srv.GetAddressOf());
@@ -560,6 +580,7 @@ bool Renderer::post_run() {
     ssr_srv = fx_ssr_.srv.Get();
     ctx_->RSSetViewports(1, &fvp);
   }
+  post_time(kPmSsr);
   ID3D11ShaderResourceView* gi_srv[2] = {};
   if (gi) {
     post_pass(fx_gi_col_.rtv.Get(), ms ? ps_gi_color_ms_.Get() : ps_gi_color_.Get(), nullptr);
@@ -570,6 +591,7 @@ bool Renderer::post_run() {
     gi_srv[0] = fx_gi_col_.srv.Get();
     gi_srv[1] = fx_gi_[1].srv.Get();
   }
+  post_time(kPmGi);
   ID3D11ShaderResourceView* bloom_srv[2] = {};
   if (bloom) {
     // bright -> b1[0], blur h -> b1[1], v -> b1[0]; down -> b2[0], blur h -> b2[1], v -> b2[0].
@@ -584,7 +606,7 @@ bool Renderer::post_run() {
     bloom_srv[0] = fx_b1_[0].srv.Get();
     bloom_srv[1] = fx_b2_[0].srv.Get();
   }
-  post_time(2);
+  post_time(kPmBloom);
   D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
   ctx_->RSSetViewports(1, &vp);
   ctx_->OMSetRenderTargets(1, post_rtv_.GetAddressOf(), nullptr);
@@ -597,7 +619,7 @@ bool Renderer::post_run() {
     ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
   }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
-  post_time(3);
+  post_time(kPmComposite);
   ID3D11ShaderResourceView* none[14] = {};
   ctx_->PSSetShaderResources(5, 14, none);
   pipeline_bound_ = false;

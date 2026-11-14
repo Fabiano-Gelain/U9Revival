@@ -98,6 +98,7 @@ class Renderer {
   };
   void note_view(const View& v, bool matrix);
   bool view_noted() const { return view_valid_; }
+  const float* view_matrix() const { return view_valid_ ? view_.m : nullptr; }  // World -> camera, 3x4.
 
   // GPU water (gpu_water.cpp, vs_water in shaders.h): terrain cell geometry in fixed-size slots,
   // drawn with the current Glide state like fast-path triangles. Layouts mirror the HLSL structs.
@@ -472,13 +473,20 @@ class Renderer {
     Com<ID3D11ShaderResourceView> lin_srv, raw_srv, ao_srv;
     UINT w = 0, h = 0;
   } ao_[2];
+  // [Debug] TracePost GPU marks per frame: start (first buffer clear), scene done (post entry), then
+  // after each post stage; stages that do not run take the previous mark's time.
+  enum PostMark { kPmFrame, kPmScene, kPmShadow, kPmAo, kPmRays, kPmSsr, kPmGi, kPmBloom, kPmComposite, kPostMarks };
   struct PostTimer {
-    Com<ID3D11Query> disjoint, ts[4];
+    Com<ID3D11Query> disjoint, ts[kPostMarks];
     bool pending = false;
-  } post_timers_[4];
+    int last = -1;
+    float cpu_ms = 0, interval_ms = 0;
+  } post_timers_[6];
   uint32_t post_timer_next_ = 0;
-  double post_ms_[3]{};
-  uint32_t post_ms_n_ = 0;
+  bool post_timer_open_ = false;
+  std::vector<float> post_samples_[kPostMarks + 2];  // Stage times, GPU total, u9.exe CPU time, interval.
+  int64_t cpu_frame_start_ = 0, last_present_ = 0;
+  float cpu_ms_ = 0, interval_ms_ = 0;
   void post_time(int mark);
   void post_time_collect();
   Com<ID3D11Buffer> cb_post_;
