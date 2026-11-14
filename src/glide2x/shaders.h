@@ -26,7 +26,13 @@ cbuffer Fog : register(b1) {
   float4 fog_inv2;    // camera -> world row giving world height per camera-space vector
   float4 fog_proj;    // camera +8, +0xc, +0xa4, +0xa8
   float4 fog_screen;  // game px per scene px (x, y), game height when the origin is lower left
+  float4 fog_sun;     // xyz: camera-space direction to the sun (sky +0x14 light), w: strength (0 = night)
+  float4 fog_sun_col; // rgb: sun light color x [Post] Scattering, w: sky texture mip
+  float4 fog_sky;     // x: sky captured this frame, y: [Post] SkyFog, zw: 1 / scene size
 };
+// The sky as drawn before the world this frame (Renderer::sky_capture), mipmapped.
+Texture2D sky_tex : register(t12);
+SamplerState sky_smp : register(s3);
 
 Texture2D tex0 : register(t0);
 Texture2D tex1 : register(t1);
@@ -232,6 +238,48 @@ float fog_extended(float oow, float2 px) {
   return f;
 }
 
+// Fog color for a fragment: toward the sky behind the far terrain (the sky row at the horizon when
+// the fragment is below it, a blurred mip, so distant geometry dissolves into the actual sky instead of
+// a flat band).
+float3 fog_tint(float3 base, float f, float2 px) {
+  float3 col = base;
+  if (fog_params.y != 0 && fog_view.w != 0) {
+    float2 g = px * fog_screen.xy;
+    if (fog_screen.z != 0) g.y = fog_screen.z - g.y;
+    float3 dc = float3((g.x - fog_proj.z) / fog_proj.x, 1.0, (fog_proj.w - g.y) / fog_proj.y);
+    if (fog_sky.x != 0 && fog_sky.y > 0) {
+      float2 sp = px;
+      if (dot(fog_inv2.xyz, dc) < 0 && abs(fog_inv2.z) > 1e-4) {
+        // Screen row where world height stops changing along the ray (dot(inv2, dc) = 0) at this column.
+        float b = -(fog_inv2.x * (g.x - fog_proj.z) / fog_proj.x + fog_inv2.y) / fog_inv2.z;
+        float gh = fog_proj.w - fog_proj.y * b;
+        // A little above the horizon: the sky dome may not extend below it (clear color there).
+        sp.y = (fog_screen.z != 0 ? fog_screen.z - gh : gh) / fog_screen.y - 0.03 / fog_sky.w;
+      }
+      float3 sky = sky_tex.SampleLevel(sky_smp, saturate(sp * fog_sky.zw), fog_sun_col.w).rgb;
+      col = lerp(col, sky, fog_sky.y * smoothstep(0.3, 1.0, f));
+    }
+  }
+  return col;
+}
+
+// Sunlight scattered toward the eye along the view ray (added after the fog blend): an aerial haze
+// that builds up over a few thousand units on its own (the game's table fog is near zero before
+// ~2000), with a broad forward lobe so it shows away from the sun too and peaks toward it.
+float3 sun_inscatter(float oow, float f, float2 px) {
+  float3 add = 0;
+  if (fog_params.y != 0 && fog_view.w != 0 && fog_sun.w > 0) {
+    float2 g = px * fog_screen.xy;
+    if (fog_screen.z != 0) g.y = fog_screen.z - g.y;
+    float3 dc = float3((g.x - fog_proj.z) / fog_proj.x, 1.0, (fog_proj.w - g.y) / fog_proj.y);
+    float cs = saturate(dot(normalize(dc), fog_sun.xyz));
+    float phase = 0.15 + 0.5 * pow(cs, 4.0) + 0.35 * pow(cs, 32.0);
+    float aerial = 1.0 - exp(-(fog_view.y / max(oow, 1e-9)) / 2500.0);
+    add = fog_sun_col.rgb * phase * max(aerial, f) * fog_sun.w;
+  }
+  return add;
+}
+
 // Journal backdrop: the output-resolution copy of the frame taken when the game captured it,
 // sampled by screen position instead of the game's 640x480 capture texture.
 float4 ps_backdrop(PSIn i) : SV_Target {
@@ -292,7 +340,12 @@ PSOut ps_main(PSIn i) {
 
   uint fog_mode = flags.z & 0xff;
   if (fog_mode == 1) c.rgb = lerp(c.rgb, fog_color.rgb, i.color.a);
-  else if (fog_mode == 2) c.rgb = lerp(c.rgb, fog_color.rgb, fog_extended(i.oow, i.pos.xy));
+  else if (fog_mode == 2) {
+    float f = fog_extended(i.oow, i.pos.xy);
+    c.rgb = lerp(c.rgb, fog_tint(fog_color.rgb, f, i.pos.xy), f);
+    // Screen blend: added light never clips (8-bit scene), bright areas gain little.
+    c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(sun_inscatter(i.oow, f, i.pos.xy)));
+  }
   PSOut o;
   o.color = c;
   o.depth = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
@@ -501,7 +554,11 @@ cbuffer Post : register(b5) {
   float4 p_color;
   uint4 p_info;     // x: VoodooDepth, y: fog, z: SSAO, w: SSAO debug view
   float4 p_ao;      // x: radius (world units), y: intensity, z: fade start, w: fade end (camera depth)
-  float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels
+  float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels, zw: AO size
+  float4 p_sun;     // xy: sun position in target pixels, z: 1 = god rays, w: intensity
+  float4 p_sun_col; // rgb: sun color, w: sky mip for the ray mask
+  float4 p_fx;      // x: target px per effect px (rays, bloom level 1), y: bloom intensity, z: bloom threshold
+  float4 p_fx_size; // xy: rays / bloom level 1 size, zw: bloom level 2 size
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -514,6 +571,12 @@ float depth_at(int2 p) { return p_depth.Load(int3(p, 0)); }
 #endif
 Texture2D<float> p_ao_tex : register(t7);
 Texture2D<float> p_lin : register(t8);  // Camera depth at AO resolution (ps_ssao_depth), 0 = none.
+Texture2D<float> p_rays : register(t9);
+Texture2D<float4> p_sky : register(t10);  // sky_tex (captured sky, mipmapped)
+SamplerState p_lin_smp : register(s0);
+Texture2D<float4> p_src : register(t11);  // Input of the bloom blur / downsample passes.
+Texture2D<float4> p_bloom1 : register(t13);
+Texture2D<float4> p_bloom2 : register(t14);
 
 // Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
 float oow_from_depth(float v) {
@@ -644,10 +707,82 @@ float ao_at(int2 p) {
   return r;
 }
 
-// Composite: the scene (multisample-resolved) darkened by the occlusion.
+// God rays at 1/p_fx.x of the target: radial march from the pixel toward the sun's screen position
+// over what is sky in the final depth (occluders cut the shafts), weighted by the captured sky's
+// brightness and by closeness to the sun.
+float ps_godrays(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float2 p = pos.xy;
+  float2 sun = p_sun.xy / p_fx.x;
+  const int N = 48;
+  float2 delta = (sun - p) * (0.9 / N);
+  int2 ip = int2(p);
+  float jitter = BAYER4[(ip.y & 3) * 4 + (ip.x & 3)] / 16.0;
+  float reach = 0.8 * p_fx_size.y;
+  float to_ao = p_fx.x / p_ao2.x;
+  float sum = 0.0, decay = 1.0;
+  [loop] for (int i = 0; i < N; ++i) {
+    float2 q = p + delta * (i + jitter);
+    if (all(q >= 0) && all(q < p_fx_size.xy) && p_lin.Load(int3(q * to_ao, 0)) <= 0.0) {
+      float3 sky = p_sky.SampleLevel(p_lin_smp, (q + 0.5) / p_fx_size.xy, p_sun_col.w).rgb;
+      // Plain blue sky is ~0.6: only the sun and sunlit cloud edges cast shafts.
+      float lum = saturate((dot(sky, float3(0.299, 0.587, 0.114)) - 0.6) / 0.4);
+      float near_sun = saturate(1.0 - length(q - sun) / reach);
+      sum += lum * near_sun * near_sun * near_sun * decay;
+    }
+    decay *= 0.975;
+  }
+  return saturate(sum * (3.0 / N));
+}
+
+// Bloom: bright parts of the scene at 1/p_fx.x (multisample 0, 2x2 taps per texel), blurred at two
+// sizes and added in the composite.
+float4 ps_bloom_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 base = int2(pos.xy * p_fx.x);
+  int o = max(int(p_fx.x * 0.25), 1);
+  float3 c = 0;
+  [unroll] for (int k = 0; k < 4; ++k) {
+    int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
+#ifdef POST_MS
+    c += p_scene.Load(q, 0).rgb;
+#else
+    c += p_scene.Load(int3(q, 0)).rgb;
+#endif
+  }
+  c *= 0.25;
+  float lum = dot(c, float3(0.299, 0.587, 0.114));
+  float w = saturate((lum - p_fx.z) / max(1.0 - p_fx.z, 1e-3));
+  return float4(c * w, 1);
+}
+
+float4 ps_bloom_down(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float w, h;
+  p_src.GetDimensions(w, h);
+  float2 t = 1.0 / float2(w, h);
+  return 0.25 * (p_src.SampleLevel(p_lin_smp, uv + t * float2(-0.5, -0.5), 0) +
+                 p_src.SampleLevel(p_lin_smp, uv + t * float2(0.5, -0.5), 0) +
+                 p_src.SampleLevel(p_lin_smp, uv + t * float2(-0.5, 0.5), 0) +
+                 p_src.SampleLevel(p_lin_smp, uv + t * float2(0.5, 0.5), 0));
+}
+
+// 9-tap Gaussian with linear-filtered taps (5 fetches), horizontal, or vertical with BLOOM_V.
+float4 ps_bloom_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float w, h;
+  p_src.GetDimensions(w, h);
+#ifdef BLOOM_V
+  float2 d = float2(0, 1.0 / h);
+#else
+  float2 d = float2(1.0 / w, 0);
+#endif
+  float4 c = p_src.SampleLevel(p_lin_smp, uv, 0) * 0.2270270;
+  c += (p_src.SampleLevel(p_lin_smp, uv + d * 1.3846154, 0) + p_src.SampleLevel(p_lin_smp, uv - d * 1.3846154, 0)) * 0.3162162;
+  c += (p_src.SampleLevel(p_lin_smp, uv + d * 3.2307692, 0) + p_src.SampleLevel(p_lin_smp, uv - d * 3.2307692, 0)) * 0.0702703;
+  return c;
+}
+
+// Composite: the scene (multisample-resolved) darkened by the occlusion, plus god rays and bloom.
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
-  float ao = lerp(1.0, ao_at(p), p_ao.y);
+  float ao = p_info.z != 0 ? lerp(1.0, ao_at(p), p_ao.y) : 1.0;
   if (p_info.w != 0) return float4(ao.xxx, 1);
 #ifdef POST_MS
   uint w, h, n;
@@ -659,6 +794,18 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   float4 c = p_scene.Load(int3(p, 0));
 #endif
   c.rgb *= ao;
+  float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
+  float3 add = 0;
+  if (p_sun.z != 0) {
+    // Over the sky itself the march only adds a halo around the sun (a white blob looking at it);
+    // the shafts that read as rays are the ones over geometry between occluders.
+    float over = view_depth(p) > 0.0 ? 1.0 : 0.35;
+    add += p_rays.SampleLevel(p_lin_smp, tuv, 0) * p_sun_col.rgb * p_sun.w * over;
+  }
+  if (p_fx.y > 0)
+    add += (p_bloom1.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.6 + p_bloom2.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.8) * p_fx.y;
+  // Screen blend: the 8-bit scene has no headroom, plain addition clipped sunlit sand and sky to white.
+  c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(add));
   return c;
 }
 )hlsl";

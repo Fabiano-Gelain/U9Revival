@@ -170,7 +170,7 @@ bool Renderer::init_device() {
   tex_arrays_on_ = config().texture_arrays;
   if (!make_buffer(kVbBytes, D3D11_BIND_VERTEX_BUFFER, vb_) ||
       !make_buffer(sizeof(DrawConstants), D3D11_BIND_CONSTANT_BUFFER, cb_draw_) ||
-      !make_buffer(21 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
+      !make_buffer(24 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_lfb_pick_)) {
@@ -427,6 +427,10 @@ void Renderer::release_targets() {
   post_srv_.Reset();
   ao_[0] = AoTargets{};
   ao_[1] = AoTargets{};
+  sky_tex_.Reset();
+  sky_srv_.Reset();
+  fx_rays_ = FxTarget{};
+  for (int i = 0; i < 2; ++i) fx_b1_[i] = fx_b2_[i] = FxTarget{};
   readback_.Reset();
   lfb_pick_.Reset();
   lfb_pick_rtv_.Reset();
@@ -497,6 +501,8 @@ void Renderer::bind_pipeline() {
   ID3D11Buffer* cbs[] = {cb_draw_.Get(), cb_fog_.Get()};
   ctx_->PSSetConstantBuffers(0, 2, cbs);
   ctx_->PSSetSamplers(2, 1, point_clamp_.GetAddressOf());
+  ctx_->PSSetSamplers(3, 1, linear_clamp_.GetAddressOf());
+  ctx_->PSSetShaderResources(12, 1, sky_srv_.GetAddressOf());
   ctx_->RSSetState(raster_.Get());
   bound_target_ = 0;
   pipeline_bound_ = true;
@@ -877,6 +883,7 @@ void Renderer::flush_verts() {
 }
 
 void Renderer::bind_snapshot(const Snapshot& s, ID3D11BlendState** blend, ID3D11DepthStencilState** depth) {
+  sky_note(s);
   if (!constants_valid_ || std::memcmp(&uploaded_.c, &s.c, sizeof(DrawConstants)) != 0) {
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ctx_->Map(cb_draw_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -1515,8 +1522,13 @@ void Renderer::fog_table(const uint8_t* table) {
   flush();
   std::memcpy(fog_table_, table, sizeof(fog_table_));
   if (dump_active_) dump_fog_table("fog table set");
-  float f[84] = {};
-  for (int i = 0; i < 64; ++i) f[i] = table[i] / 255.0f;
+  upload_fog();
+}
+
+void Renderer::upload_fog() {
+  if (!cb_fog_) return;
+  float f[68 + kFogExt] = {};
+  for (int i = 0; i < 64; ++i) f[i] = fog_table_[i] / 255.0f;
   f[64] = config().fog_scale;
   f[65] = post_fog_active() ? 1.0f : 0.0f;
   std::memcpy(f + 68, fog_ext_, sizeof(fog_ext_));

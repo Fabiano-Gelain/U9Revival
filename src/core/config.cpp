@@ -27,6 +27,16 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"SsaoDistance", L"3000", buf, MAX_PATH, path);
   c.ssao_distance = std::max(float(_wtof(buf)), 1.0f);
   c.ssao_half_res = GetPrivateProfileIntW(L"Post", L"SsaoHalfRes", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"SkyFog", L"1", buf, MAX_PATH, path);
+  c.sky_fog = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"Scattering", L"0.4", buf, MAX_PATH, path);
+  c.scattering = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
+  GetPrivateProfileStringW(L"Post", L"GodRays", L"0.6", buf, MAX_PATH, path);
+  c.god_rays = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
+  GetPrivateProfileStringW(L"Post", L"Bloom", L"0.6", buf, MAX_PATH, path);
+  c.bloom = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
+  GetPrivateProfileStringW(L"Post", L"BloomThreshold", L"0.65", buf, MAX_PATH, path);
+  c.bloom_threshold = std::clamp(float(_wtof(buf)), 0.0f, 0.99f);
   GetPrivateProfileStringW(L"Post", L"SsaoMaxScreen", L"0.5", buf, MAX_PATH, path);
   c.ssao_max_screen = std::clamp(float(_wtof(buf)), 0.01f, 1.0f);
 }

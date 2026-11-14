@@ -43,6 +43,14 @@ struct Config {
   // halves every FogHeight world units above the camera, 0 = flat) and fades geometry fully into fog
   // from FogEdge x far, hiding the far-plane edge.
   bool post_fog = true;
+  // [Post] SkyFog: distant fogged geometry takes the color of the sky behind it (0..1); Scattering:
+  // sunlit aerial haze, strongest toward the sun (0..2); GodRays: light shafts from the sun (0..2);
+  // Bloom: glow around bright parts of the scene (0..2) above BloomThreshold (0..1).
+  float sky_fog = 1.0f;
+  float scattering = 0.4f;
+  float god_rays = 0.6f;
+  float bloom = 0.6f;
+  float bloom_threshold = 0.65f;
   float fog_height = 3000.0f;
   float fog_edge = 0.85f;
   // [Post] SSAO: ambient occlusion from the depth buffer (u9.exe only has per-vertex lighting), over
@@ -57,8 +65,8 @@ struct Config {
   bool ssao_half_res = true;
   float ssao_max_screen = 0.5f;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
-  int post_key = 0x74;
-  int ssao_debug_key = 0x73;  // VK_F4: toggle the SSAO debug view in game.  // VK_F5: toggle post-processing in game (A/B comparisons).
+  int post_key = 0x74;        // VK_F5: toggle post-processing in game (A/B comparisons).
+  int ssao_debug_key = 0x73;  // VK_F4: toggle the SSAO debug view in game.
 
   // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
   int draw_distance = 0;

@@ -425,7 +425,8 @@ class Renderer {
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
-  Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_;
+  Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_,
+      ps_godrays_;
   struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
     Com<ID3D11Texture2D> lin, raw, ao;
     Com<ID3D11RenderTargetView> lin_rtv, raw_rtv, ao_rtv;
@@ -447,7 +448,37 @@ class Renderer {
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
   bool ssao_debug_ = false, ssao_debug_key_down_ = false;
-  float fog_ext_[16]{};  // fog_view, fog_inv2, fog_proj, fog_screen (shaders.h cbuffer Fog)
+  // fog_view, fog_inv2, fog_proj, fog_screen, fog_sun, fog_sun_col, fog_sky (shaders.h cbuffer Fog).
+  static constexpr int kFogExt = 28, kFogSkyValid = 24;
+  float fog_ext_[kFogExt]{};
+  void upload_fog();  // cb_fog_ from fog_table_ / fog_ext_, without ending the pending batch.
+  // Sky captured as drawn before the first depth-writing world batch (u9.exe draws the sky first,
+  // RE_NOTES M1), mipmapped for the fog color and the god-ray mask.
+  Com<ID3D11Texture2D> sky_tex_;
+  Com<ID3D11ShaderResourceView> sky_srv_;
+  float sky_mip_fog_ = 0;
+  int sky_batches_ = 0;
+  bool sky_done_ = false, sky_captured_ = false;
+  void sky_note(const Snapshot& s);
+  // Sun from the sky object (RE_NOTES "Sun and sky"), read once per frame.
+  bool sun_valid_ = false;
+  float sun_world_[3]{}, sun_color_[3]{};
+  void read_sun();
+  bool sun_view(float out[3]) const;
+  float sun_strength() const;
+  static constexpr uintptr_t kSkyObject = 0x13206d8;
+  // God rays and bloom at a fixed 1/kFxScale of the scene target (independent of SsaoHalfRes: at
+  // full resolution the ray march cost up to 5.5 ms at 5120x2880), bloom level 2 at half of that.
+  static constexpr UINT kFxScale = 4;
+  struct FxTarget {
+    Com<ID3D11Texture2D> tex;
+    Com<ID3D11RenderTargetView> rtv;
+    Com<ID3D11ShaderResourceView> srv;
+  };
+  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2];
+  UINT fx_w_ = 0, fx_h_ = 0, fx2_w_ = 0, fx2_h_ = 0;
+  Com<ID3D11PixelShader> ps_bloom_bright_, ps_bloom_bright_ms_, ps_bloom_down_, ps_bloom_h_, ps_bloom_v_;
+  bool fx_target(FxTarget& t, UINT w, UINT h, DXGI_FORMAT f);
   void dump_reset_bounds() {
     dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;
     dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;

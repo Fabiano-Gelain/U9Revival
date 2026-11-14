@@ -25,6 +25,10 @@ struct PostConstants {
   uint32_t info[4];
   float ao[4];
   float ao2[4];
+  float sun[4];
+  float sun_col[4];
+  float fx[4];
+  float fx_size[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -59,13 +63,17 @@ bool Renderer::post_init() {
   post_on_ = true;
   ssao_debug_ = config().ssao_debug;
   const D3D_SHADER_MACRO ms[] = {{"POST_MS", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO vert[] = {{"BLOOM_V", "1"}, {nullptr, nullptr}};
   struct {
     const char* entry;
     const D3D_SHADER_MACRO* defines;
     Com<ID3D11PixelShader>* out;
-  } list[] = {{"ps_post_fog", nullptr, &ps_post_fog_},   {"ps_post_fog", ms, &ps_post_fog_ms_},
-              {"ps_ssao_depth", nullptr, &ps_ssao_depth_}, {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
-              {"ps_ssao", nullptr, &ps_ssao_},             {"ps_ssao_blur", nullptr, &ps_ssao_blur_}};
+  } list[] = {{"ps_post_fog", nullptr, &ps_post_fog_},         {"ps_post_fog", ms, &ps_post_fog_ms_},
+              {"ps_ssao_depth", nullptr, &ps_ssao_depth_},     {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
+              {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
+              {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
+              {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
+              {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_}};
   for (auto& e : list) {
     auto code = compile_post(e.entry, e.defines);
     if (!code) return false;
@@ -93,7 +101,7 @@ void Renderer::post_targets() {
   if (FAILED(device_->CreateTexture2D(&td, nullptr, &post_))) return;
   device_->CreateRenderTargetView(post_.Get(), nullptr, &post_rtv_);
   device_->CreateShaderResourceView(post_.Get(), nullptr, &post_srv_);
-  if (cfg.ssao) {
+  if (cfg.ssao || (cfg.post_fog && cfg.god_rays > 0.0f)) {
     for (int i = 0; i < 2; ++i) {
       AoTargets& t = ao_[i];
       t = AoTargets{};
@@ -115,7 +123,41 @@ void Renderer::post_targets() {
       device_->CreateShaderResourceView(ao.Get(), nullptr, &t.ao_srv);
     }
   }
+  fx_w_ = std::max<UINT>(rt_w_ / kFxScale, 1), fx_h_ = std::max<UINT>(rt_h_ / kFxScale, 1);
+  fx2_w_ = std::max<UINT>(fx_w_ / 2, 1), fx2_h_ = std::max<UINT>(fx_h_ / 2, 1);
+  fx_target(fx_rays_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
+  for (int i = 0; i < 2; ++i) {
+    fx_target(fx_b1_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+    fx_target(fx_b2_[i], fx2_w_, fx2_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  }
+  if (cfg.post_fog) {
+    td.Width = rt_w_;
+    td.Height = rt_h_;
+    td.MipLevels = 0;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    if (SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &sky_tex_)))
+      device_->CreateShaderResourceView(sky_tex_.Get(), nullptr, &sky_srv_);
+    // Fog color from a ~160 px wide copy of the sky: smooth, no cloud detail on distant terrain.
+    sky_mip_fog_ = std::max(0.0f, std::log2(float(rt_w_) / 160.0f));
+  }
   post_sync_fog();
+}
+
+bool Renderer::fx_target(FxTarget& t, UINT w, UINT h, DXGI_FORMAT f) {
+  t = FxTarget{};
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = w;
+  td.Height = h;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = f;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  if (FAILED(device_->CreateTexture2D(&td, nullptr, &t.tex))) return false;
+  device_->CreateRenderTargetView(t.tex.Get(), nullptr, &t.rtv);
+  device_->CreateShaderResourceView(t.tex.Get(), nullptr, &t.srv);
+  return t.rtv && t.srv;
 }
 
 // ps_main leaves table fog to the post pass only while it runs (fog_params.y).
@@ -196,10 +238,17 @@ void Renderer::post_time_collect() {
     for (int i = 0; i < 3; ++i) post_ms_[i] += 1000.0 * double(v[i + 1] - v[i]) / double(dj.Frequency);
     if (++post_ms_n_ == 300) {
       const Config& cfg = config();
-      U9R_LOG("post: gpu ms/frame over 300 frames: ssao %.3f, blur %.3f, composite %.3f (SSAO %d half %d radius %g, "
+      U9R_LOG("post: gpu ms/frame over 300 frames: ssao %.3f, blur+rays %.3f, composite %.3f (SSAO %d half %d radius %g, "
               "fog %d, %ux%u, MSAA %d)",
               post_ms_[0] / 300, post_ms_[1] / 300, post_ms_[2] / 300, cfg.ssao ? 1 : 0, cfg.ssao_half_res ? 1 : 0,
               cfg.ssao_radius, cfg.post_fog ? 1 : 0, rt_w_, rt_h_, msaa_);
+      float sc[3]{};
+      const bool sv = sun_view(sc);
+      U9R_LOG("post: sun %d world (%.3f %.3f %.3f) color (%.2f %.2f %.2f) time %d s, camera (%.3f %.3f %.3f) %s, sky "
+              "captured %d",
+              sun_valid_ ? 1 : 0, sun_world_[0], sun_world_[1], sun_world_[2], sun_color_[0], sun_color_[1],
+              sun_color_[2], *reinterpret_cast<const int32_t*>(kSkyObject), sc[0], sc[1], sc[2],
+              sv ? "view" : "no view", sky_captured_ ? 1 : 0);
       post_ms_[0] = post_ms_[1] = post_ms_[2] = 0;
       post_ms_n_ = 0;
     }
@@ -208,7 +257,8 @@ void Renderer::post_time_collect() {
 
 void Renderer::fog_view_update() {
   const Config& cfg = config();
-  float e[16] = {};
+  read_sun();
+  float e[kFogExt] = {};
   float inv[3][4];
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, inv);
   e[0] = cfg.fog_height > 0.0f ? 0.693147f / cfg.fog_height : 0.0f;
@@ -222,18 +272,105 @@ void Renderer::fog_view_update() {
   e[12] = float(game_w_) / float(rt_w_ ? rt_w_ : 1);
   e[13] = float(game_h_) / float(rt_h_ ? rt_h_ : 1);
   e[14] = origin_ == GR_ORIGIN_LOWER_LEFT ? float(game_h_) : 0.0f;
+  float sun_cam[3];
+  if (view && sun_view(sun_cam)) {
+    std::memcpy(e + 16, sun_cam, sizeof(sun_cam));
+    e[19] = sun_strength();
+    for (int i = 0; i < 3; ++i) e[20 + i] = sun_color_[i] * cfg.scattering;
+  }
+  e[23] = sky_mip_fog_;
+  // e[24] (sky valid) stays 0 until sky_capture runs in the next frame.
+  e[25] = cfg.sky_fog;
+  e[26] = 1.0f / float(rt_w_ ? rt_w_ : 1);
+  e[27] = 1.0f / float(rt_h_ ? rt_h_ : 1);
+  sky_done_ = sky_captured_ = false;
+  sky_batches_ = 0;
   if (std::memcmp(e, fog_ext_, sizeof(e)) == 0) return;
   std::memcpy(fog_ext_, e, sizeof(e));
   post_sync_fog();
+}
+
+// The sun light of the sky object (RE_NOTES "Sun and sky"): position 1e8 x direction, color bytes.
+void Renderer::read_sun() {
+  sun_valid_ = false;
+  __try {
+    const uint8_t* light = *reinterpret_cast<uint8_t* const*>(uintptr_t(kSkyObject + 0x14));
+    if (!light) return;
+    const float* p = reinterpret_cast<const float*>(light + 0xc);
+    const double len = std::sqrt(double(p[0]) * p[0] + double(p[1]) * p[1] + double(p[2]) * p[2]);
+    if (!(len > 1.0)) return;
+    for (int i = 0; i < 3; ++i) {
+      sun_world_[i] = float(p[i] / len);
+      sun_color_[i] = light[8 + i] / 255.0f;
+    }
+    sun_valid_ = true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    sun_valid_ = false;
+  }
+}
+
+// Sun direction in camera space (x right, y depth, z up) from this frame's view matrix.
+bool Renderer::sun_view(float out[3]) const {
+  if (!sun_valid_ || !view_valid_) return false;
+  double v[3];
+  for (int r = 0; r < 3; ++r)
+    v[r] = double(view_.m[r * 4]) * sun_world_[0] + double(view_.m[r * 4 + 1]) * sun_world_[1] +
+           double(view_.m[r * 4 + 2]) * sun_world_[2];
+  const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  if (!(len > 1e-9)) return false;
+  for (int i = 0; i < 3; ++i) out[i] = float(v[i] / len);
+  return true;
+}
+
+// Fades scattering and rays out as the sun sets (sin of its elevation from -0.1 to +0.1).
+float Renderer::sun_strength() const {
+  return sun_valid_ ? std::clamp((sun_world_[2] + 0.1f) * 5.0f, 0.0f, 1.0f) : 0.0f;
+}
+
+void Renderer::sky_note(const Snapshot& s) {
+  if (sky_done_ || !sky_srv_ || s.ui || s.backdrop || !post_fog_active()) return;
+  if (!(s.depth & 16)) {
+    ++sky_batches_;
+    return;
+  }
+  sky_done_ = true;
+  if (!sky_batches_) return;
+  // The batches before the first depth-writing one have been submitted: the scene holds the sky alone.
+  if (msaa_ > 1) ctx_->ResolveSubresource(sky_tex_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+  else ctx_->CopySubresourceRegion(sky_tex_.Get(), 0, 0, 0, 0, scene_.Get(), 0, nullptr);
+  ctx_->GenerateMips(sky_srv_.Get());
+  ctx_->PSSetShaderResources(12, 1, sky_srv_.GetAddressOf());  // In case mip generation unbound it.
+  sky_captured_ = true;
+  fog_ext_[kFogSkyValid] = 1.0f;
+  upload_fog();
 }
 
 bool Renderer::post_run() {
   if (!post_active()) return false;
   const Config& cfg = config();
   const AoTargets& at = ao_[cfg.ssao_half_res ? 1 : 0];
-  const bool ssao = cfg.ssao && proj_valid_ && at.ao_rtv && at.lin_rtv && ps_ssao_ && ps_ssao_blur_ &&
-                    ps_ssao_depth_ && ps_ssao_depth_ms_;
-  if (!ssao) return false;
+  const bool targets = at.ao_rtv && at.lin_rtv && at.raw_rtv && ps_ssao_depth_ && ps_ssao_depth_ms_;
+  const bool ssao = cfg.ssao && proj_valid_ && targets && ps_ssao_ && ps_ssao_blur_;
+  // God rays: the sun in front of the camera and above the horizon, and the sky captured this frame
+  // (the ray mask is the sky's brightness where the final depth is still sky).
+  float sun_cam[3]{}, sun_px[2]{};
+  bool rays = cfg.god_rays > 0.0f && cfg.post_fog && targets && ps_godrays_ && fx_rays_.rtv && sky_captured_ &&
+              proj_valid_ && sun_view(sun_cam) && sun_cam[1] > 0.05f && sun_strength() > 0.0f;
+  if (rays) {
+    const float gx = view_.proj[0] * sun_cam[0] / sun_cam[1] + view_.proj[2];
+    float gy = view_.proj[3] - view_.proj[1] * sun_cam[2] / sun_cam[1];
+    if (origin_ == GR_ORIGIN_LOWER_LEFT) gy = float(game_h_) - gy;
+    sun_px[0] = gx * float(rt_w_) / float(game_w_);
+    sun_px[1] = gy * float(rt_h_) / float(game_h_);
+    // Shafts only while the sun is on screen or just off it.
+    const float mx = 0.5f * float(rt_w_), my = 0.5f * float(rt_h_);
+    rays = std::fabs(sun_px[0] - mx) < 2.0f * mx && std::fabs(sun_px[1] - my) < 2.0f * my;
+  }
+  // Bloom only over a frame with world geometry (not menus, movies or the journal capture).
+  const bool bloom = cfg.bloom > 0.0f && proj_valid_ && fx_b1_[0].rtv && fx_b1_[1].rtv && fx_b2_[0].rtv &&
+                     fx_b2_[1].rtv && ps_bloom_bright_ && ps_bloom_bright_ms_ && ps_bloom_down_ && ps_bloom_h_ &&
+                     ps_bloom_v_;
+  if (!ssao && !rays && !bloom) return false;
   PostConstants c{};
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
   if (proj_valid_) std::memcpy(c.proj, view_.proj, sizeof(c.proj));
@@ -246,14 +383,26 @@ bool Renderer::post_run() {
   c.fog[1] = proj_valid_ ? view_.oow_scale : 0.0f;
   c.fog[2] = cfg.fog_edge;
   c.info[0] = cfg.voodoo_depth ? 1 : 0;
-  c.info[2] = 1;
-  c.info[3] = ssao_debug_ ? 1 : 0;
+  c.info[2] = ssao ? 1 : 0;
+  c.info[3] = ssao && ssao_debug_ ? 1 : 0;
   c.ao[0] = cfg.ssao_radius;
   c.ao[1] = cfg.ssao_intensity;
   c.ao[2] = cfg.ssao_distance * 0.5f;
   c.ao[3] = cfg.ssao_distance;
   c.ao2[0] = cfg.ssao_half_res ? 2.0f : 1.0f;
   c.ao2[1] = cfg.ssao_max_screen * float(at.h);
+  c.ao2[2] = float(at.w);
+  c.ao2[3] = float(at.h);
+  c.sun[0] = sun_px[0];
+  c.sun[1] = sun_px[1];
+  c.sun[2] = rays ? 1.0f : 0.0f;
+  c.sun[3] = cfg.god_rays * sun_strength();
+  for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
+  c.sun_col[3] = std::log2(float(kFxScale)) + 1.0f;  // Ray mask: one mip under the ray resolution.
+  c.fx[0] = float(kFxScale);
+  c.fx[1] = bloom ? cfg.bloom : 0.0f;
+  c.fx[2] = cfg.bloom_threshold;
+  c.fx_size[0] = float(fx_w_), c.fx_size[1] = float(fx_h_), c.fx_size[2] = float(fx2_w_), c.fx_size[3] = float(fx2_h_);
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
   std::memcpy(m.pData, &c, sizeof(c));
@@ -268,30 +417,67 @@ bool Renderer::post_run() {
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);  // The depth must not stay bound as DSV while read.
   ID3D11ShaderResourceView* srv[2] = {ms ? scene_ms_srv_.Get() : scene_srv_.Get(), depth_srv_.Get()};
   ctx_->PSSetShaderResources(5, 2, srv);
+  ctx_->PSSetShaderResources(10, 1, sky_srv_.GetAddressOf());
+  ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
   ctx_->PSSetConstantBuffers(1, 1, cb_fog_.GetAddressOf());
   ctx_->PSSetConstantBuffers(5, 1, cb_post_.GetAddressOf());
   ctx_->OMSetBlendState(opaque_.Get(), nullptr, 0xffffffff);
   ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
   ctx_->RSSetState(raster_.Get());
-  {
-    D3D11_VIEWPORT avp{0, 0, float(at.w), float(at.h), 0, 1};
-    ctx_->RSSetViewports(1, &avp);
+  D3D11_VIEWPORT avp{0, 0, float(at.w), float(at.h), 0, 1};
+  ctx_->RSSetViewports(1, &avp);
+  if (targets) {
     post_pass(at.lin_rtv.Get(), ms ? ps_ssao_depth_ms_.Get() : ps_ssao_depth_.Get(), nullptr);
     // Still bound as the render target here: D3D11 would silently drop the SRV binding (all AO = 1).
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     ID3D11ShaderResourceView* lin = at.lin_srv.Get();
     ctx_->PSSetShaderResources(8, 1, &lin);
+  }
+  if (ssao) {
     post_pass(at.raw_rtv.Get(), ps_ssao_.Get(), nullptr);
     post_time(1);
     post_pass(at.ao_rtv.Get(), ps_ssao_blur_.Get(), at.raw_srv.Get());
+  } else {
+    post_time(1);
+  }
+  D3D11_VIEWPORT fvp{0, 0, float(fx_w_), float(fx_h_), 0, 1};
+  ctx_->RSSetViewports(1, &fvp);
+  ID3D11ShaderResourceView* rays_srv = nullptr;
+  if (rays) {
+    post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
+    rays_srv = fx_rays_.srv.Get();
+  }
+  ID3D11ShaderResourceView* bloom_srv[2] = {};
+  if (bloom) {
+    // bright -> b1[0], blur h -> b1[1], v -> b1[0]; down -> b2[0], blur h -> b2[1], v -> b2[0].
+    auto blur_from = [&](FxTarget& src, FxTarget& dst, ID3D11PixelShader* ps) {
+      ctx_->OMSetRenderTargets(1, dst.rtv.GetAddressOf(), nullptr);
+      ctx_->PSSetShaderResources(11, 1, src.srv.GetAddressOf());
+      post_pass(dst.rtv.Get(), ps, nullptr);
+      ID3D11ShaderResourceView* none = nullptr;
+      ctx_->PSSetShaderResources(11, 1, &none);
+    };
+    post_pass(fx_b1_[0].rtv.Get(), ms ? ps_bloom_bright_ms_.Get() : ps_bloom_bright_.Get(), nullptr);
+    blur_from(fx_b1_[0], fx_b1_[1], ps_bloom_h_.Get());
+    blur_from(fx_b1_[1], fx_b1_[0], ps_bloom_v_.Get());
+    D3D11_VIEWPORT v2{0, 0, float(fx2_w_), float(fx2_h_), 0, 1};
+    ctx_->RSSetViewports(1, &v2);
+    blur_from(fx_b1_[0], fx_b2_[0], ps_bloom_down_.Get());
+    blur_from(fx_b2_[0], fx_b2_[1], ps_bloom_h_.Get());
+    blur_from(fx_b2_[1], fx_b2_[0], ps_bloom_v_.Get());
+    bloom_srv[0] = fx_b1_[0].srv.Get();
+    bloom_srv[1] = fx_b2_[0].srv.Get();
   }
   post_time(2);
   D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
   ctx_->RSSetViewports(1, &vp);
-  post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), at.ao_srv.Get());
+  ctx_->OMSetRenderTargets(1, post_rtv_.GetAddressOf(), nullptr);
+  ctx_->PSSetShaderResources(9, 1, &rays_srv);
+  ctx_->PSSetShaderResources(13, 2, bloom_srv);
+  post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(3);
-  ID3D11ShaderResourceView* none[4] = {};
-  ctx_->PSSetShaderResources(5, 4, none);
+  ID3D11ShaderResourceView* none[10] = {};
+  ctx_->PSSetShaderResources(5, 10, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
