@@ -51,6 +51,7 @@ add_library(glide2x SHARED
   src/glide2x/glide_api.cpp
   src/glide2x/renderer.cpp
   src/glide2x/post.cpp
+  src/glide2x/shadows.cpp
   src/glide2x/textures.cpp
   src/glide2x/world_probe.cpp
   src/glide2x/gpu_water.cpp

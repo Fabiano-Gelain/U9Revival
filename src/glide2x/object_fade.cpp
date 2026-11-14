@@ -136,7 +136,11 @@ bool draw_lod(uint8_t* cam, uint8_t* obj, int lod) {
   return true;
 }
 
+const void* g_current = nullptr;
+
 void __stdcall on_object(const uint8_t* cam, const uint8_t* obj) {
+  g_current = obj;
+  if (g_duration_ms <= 0) return;  // Hook kept only to name the current object (actor shadows).
   const uint32_t frame = glide::renderer().frame_index();
   if (frame != g_frame) begin_frame(cam, frame);
   Entry& e = g_objects[obj];
@@ -206,13 +210,15 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
   // Through the entry address, so hooks installed on 0x55fb40 (frame/pop trace) still run.
   const uint64_t r = reinterpret_cast<DrawObjectsFn>(uintptr_t(kDrawObjects))(cam, edx);
   glide::renderer().set_object_fade(1.0f);
+  g_current = nullptr;
   return r;
 }
 
 }  // namespace
 
+const void* current_object() { return g_current; }
+
 void install() {
-  if (config().fade_in_ms <= 0) return;
   if (*reinterpret_cast<const uint32_t*>(uintptr_t(kDrawObjectsSlot)) != kDrawObjects) {
     U9R_LOG("object fade: unexpected camera vtable, off");
     return;
@@ -229,7 +235,7 @@ void install() {
   g_qpc_to_ms = 1000.0 / double(f.QuadPart);
   g_duration_ms = float(config().fade_in_ms);
   g_objects.reserve(16384);
-  U9R_LOG("object fade: %d ms", config().fade_in_ms);
+  U9R_LOG("object fade: %d ms (object tracking on)", config().fade_in_ms);
 }
 
 }  // namespace u9r::object_fade

@@ -1617,6 +1617,7 @@ void Renderer::draw_fullscreen(ID3D11ShaderResourceView* srv, ID3D11PixelShader*
 void Renderer::compose() {
   flush();
   const bool post = post_run();
+  shadow_casters_.clear();  // Recorded by mesh_path for this frame only.
   if (!post && msaa_ > 1) ctx_->ResolveSubresource(scene_resolve_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
   float params[4] = {1.0f / gamma_, float(scale_), 0, 0};
   D3D11_MAPPED_SUBRESOURCE m;

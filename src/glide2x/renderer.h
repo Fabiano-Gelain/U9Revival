@@ -81,6 +81,8 @@ class Renderer {
   // False (nothing queued) when push_tri would classify the triangle as UI plane.
   bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
   float object_fade() const { return object_fade_; }
+  bool dump_active() const { return dump_active_; }
+  void dump_note(const char* fmt, ...);  // Appends a line to the running frame dump.
 
   // Camera of this frame for post-processing (post.cpp): projection from the first mesh drawn, view
   // matrix from the first terrain cell (world-coordinate vertices, so camera +0x44 is world -> camera).
@@ -170,6 +172,11 @@ class Renderer {
   void res_upload(uint32_t tri_base, const ResCorner* c, const ResTri* t, uint32_t ntri);
   void res_colors(uint32_t tri_base, const uint32_t* rgba, uint32_t ntri);  // 3 per triangle
   uint32_t res_instance(const ResInstance& inst);  // Index for res_push, valid until swap.
+  // Sun shadow map of the actors (shadows.cpp): resident triangles tri_base .. +ntri drawn with the
+  // object -> camera matrix m (camera +0x44 at their draw) into this frame's shadow map.
+  void shadow_caster(uint32_t tri_base, uint32_t ntri, const float m[12]);
+  // The shadow map replaces the game's blob shadows this frame (enabled, sun up, post running).
+  bool shadows_on() const;
   // Queues triangles tri_base .. +ntri of instance inst with the current Glide state (same rules as
   // push_fast_tri); s/t scale 0 = untextured.
   void res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale);
@@ -273,7 +280,6 @@ class Renderer {
   void post_sync_fog();  // Re-uploads the fog constants after post_active() changed.
   void fog_view_update();  // Extended fog constants from this frame's camera, for the next frame.
   void bind_target(int target);
-  void dump_note(const char* fmt, ...);
   void dump_poll();
 
   template <class T>
@@ -475,7 +481,7 @@ class Renderer {
   bool view_valid_ = false;  // View matrix noted this frame.
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
-  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals.
+  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 actor shadows.
   bool ssao_debug_key_down_ = false;
   // fog_view, fog_inv2, fog_proj, fog_screen, fog_sun, fog_sun_col, fog_sky (shaders.h cbuffer Fog).
   static constexpr int kFogExt = 28, kFogSkyValid = 24;
@@ -491,6 +497,30 @@ class Renderer {
   void sky_note(const Snapshot& s);
   // Sun from the sky object (RE_NOTES "Sun and sky"), read once per frame.
   bool sun_valid_ = false;
+  struct ShadowCaster {
+    uint32_t base, ntri;
+    float m[12];
+  };
+  std::vector<ShadowCaster> shadow_casters_;
+  Com<ID3D11Texture2D> shadow_tex_;
+  Com<ID3D11DepthStencilView> shadow_dsv_;
+  Com<ID3D11ShaderResourceView> shadow_srv_, shadow_inst_srv_;
+  Com<ID3D11VertexShader> vs_shadow_;
+  Com<ID3D11InputLayout> shadow_layout_;
+  Com<ID3D11Buffer> shadow_inst_, shadow_list_;
+  Com<ID3D11RasterizerState> shadow_raster_;
+  Com<ID3D11DepthStencilState> shadow_depth_;
+  Com<ID3D11SamplerState> shadow_cmp_;
+  bool shadow_ok_ = false, shadow_failed_ = false;
+  int shadow_size_ = 0;
+  bool shadow_ready();
+  // Actor meshes are world-space (their matrix is the view itself), so a frame with no terrain cell
+  // through the mesh path (camera at the top of its arc) takes the view from the first caster.
+  void shadow_view_fallback();
+  uint32_t shadow_fallbacks_ = 0;
+  // Draws this frame's casters; rows = camera -> (light x, y in -1..1, depth 0..1), dir = sun
+  // direction in camera space, texel = shadow-map texel size in world units.
+  bool shadow_render(float rows[3][4], float dir[3], float& texel);
   float sun_world_[3]{}, sun_color_[3]{};
   void read_sun();
   bool sun_view(float out[3]) const;

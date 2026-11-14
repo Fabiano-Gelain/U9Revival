@@ -38,6 +38,9 @@ struct PostConstants {
   float uw[4];
   float uw2[4];
   float uw3[4];
+  float sh[3][4];
+  float sh_info[4];
+  float sh_dir[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -373,6 +376,7 @@ void Renderer::sky_note(const Snapshot& s) {
 
 bool Renderer::post_run() {
   if (!post_active()) return false;
+  shadow_view_fallback();
   const Config& cfg = config();
   const AoTargets& at = ao_[cfg.ssao_half_res ? 1 : 0];
   const bool targets = at.ao_rtv && at.lin_rtv && at.raw_rtv && ps_ssao_depth_ && ps_ssao_depth_ms_;
@@ -407,8 +411,10 @@ bool Renderer::post_run() {
   // Reflections need the water mark (VoodooDepth) and the camera's world up (view matrix).
   const bool ssr = cfg.reflections > 0.0f && cfg.voodoo_depth && proj_valid_ && view_valid_ && targets &&
                    fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
-  if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !(tone && cfg.exposure != 1.0f)) return false;
   PostConstants c{};
+  float sh_texel = 0.0f;
+  const bool shadow = !uw && shadow_render(c.sh, c.sh_dir, sh_texel);
+  if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !shadow && !(tone && cfg.exposure != 1.0f)) return false;
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
   if (proj_valid_) std::memcpy(c.proj, view_.proj, sizeof(c.proj));
   else c.proj[0] = c.proj[1] = 1.0f;
@@ -421,7 +427,7 @@ bool Renderer::post_run() {
   c.fog[2] = cfg.fog_edge;
   c.info[0] = cfg.voodoo_depth ? 1 : 0;
   c.info[2] = ssao ? 1 : 0;
-  c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ == 3 ? ssao_debug_ : 0;
+  c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ >= 3 ? ssao_debug_ : 0;
   c.ao[0] = cfg.ssao_radius;
   // Under water the light is diffuse and the flat sand under the game's fog showed every crease
   // between the big terrain triangles as dark polygon outlines (user 2026-11-14).
@@ -484,6 +490,13 @@ bool Renderer::post_run() {
       c.uw2[3] = 1.0f;
     c.uw3[0] = sun_valid_ ? sun_strength() : 0.0f;
     c.uw3[2] = cfg.caustic_texel;
+  }
+  if (shadow) {
+    c.sh_info[0] = cfg.actor_shadows * sun_strength();
+    c.sh_info[1] = 1.0f / float(shadow_size_);
+    c.sh_info[2] = sh_texel;
+    c.sh_info[3] = cfg.shadow_softness;
+    c.sh_dir[3] = cfg.shadow_distance;
   }
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
@@ -576,10 +589,14 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
   ctx_->PSSetShaderResources(15, 2, gi_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
+  if (shadow) {
+    ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
+    ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
+  }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(3);
-  ID3D11ShaderResourceView* none[13] = {};
-  ctx_->PSSetShaderResources(5, 13, none);
+  ID3D11ShaderResourceView* none[14] = {};
+  ctx_->PSSetShaderResources(5, 14, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -599,8 +616,8 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 4;
-      static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals"};
+      ssao_debug_ = (ssao_debug_ + 1) % 5;
+      static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "actor shadows"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;

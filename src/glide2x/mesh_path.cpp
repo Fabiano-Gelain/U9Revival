@@ -1,10 +1,12 @@
 #include "glide2x/mesh_path.h"
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -13,6 +15,7 @@
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/gpu_mesh.h"
+#include "glide2x/object_fade.h"
 #include "glide2x/renderer.h"
 #include "glide2x/world_probe.h"
 
@@ -155,6 +158,7 @@ void verify_compare(const Renderer::FastVertex* f, const GrVertex* g, bool textu
 enum MeshReason { kMeshOk, kMeshVtbl, kMeshMode, kMeshSkip, kMeshReasons };
 enum TriReason { kTriFast, kTriPlanes, kTriTranslucent, kTriSecond, kTriDepthMode, kTriNear, kTriFar, kTriUi, kTriReasons };
 uint64_t g_mesh_reason[kMeshReasons], g_tri_reason[kTriReasons];
+uint64_t g_casters = 0, g_blobs_hidden = 0;
 
 void stats_log() {
   const DWORD t = GetTickCount();
@@ -166,6 +170,10 @@ void stats_log() {
           "second %llu depthmode %llu near %llu far %llu ui %llu",
           m[kMeshOk], m[kMeshVtbl], m[kMeshMode], m[kMeshSkip], tr[kTriFast], tr[kTriPlanes],
           tr[kTriTranslucent], tr[kTriSecond], tr[kTriDepthMode], tr[kTriNear], tr[kTriFar], tr[kTriUi]);
+  if (config().actor_shadows > 0.0f) {
+    U9R_LOG("mesh path: actor shadow casters %llu, blob shadows hidden %llu", g_casters, g_blobs_hidden);
+    g_casters = g_blobs_hidden = 0;
+  }
   if (g_gpu_meshes) {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
@@ -419,6 +427,25 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
   }
 }
 
+// Actors are the objects whose entry type (obj +0x14 -> +10) is an NPC number (< 0x200, Avatar 0);
+// their blob shadow is its own object of type 4981 with flag 0x20 at +0x170 (RE_NOTES "Actors and
+// blob shadows"). Only actors within ShadowDistance of the camera cast.
+enum ObjectClass { kOther, kActor, kBlob };
+ObjectClass classify(const uint8_t* cam, const uint8_t* mesh) {
+  const auto* obj = static_cast<const uint8_t*>(object_fade::current_object());
+  const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
+  if (!obj || !geo || (at<uint32_t>(mesh, 0xc4) & 4)) return kOther;
+  const uint8_t* entry = at<uint8_t*>(obj, 0x14);
+  if (!entry) return kOther;
+  const uint16_t type = at<uint16_t>(entry, 10);
+  if (type == 4981 && (at<uint32_t>(obj, 0x170) & 0x20)) return kBlob;
+  if (type >= 0x200 || config().actor_shadows <= 0.0f) return kOther;
+  const float dx = at<float>(obj, 0x1bc) - at<float>(cam, 0xc4), dy = at<float>(obj, 0x1c0) - at<float>(cam, 0xc8),
+              dz = at<float>(obj, 0x1c4) - at<float>(cam, 0xcc);
+  const float r = config().shadow_distance;
+  return dx * dx + dy * dy + dz * dz < r * r ? kActor : kOther;
+}
+
 void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   const bool trace = frame_trace::enabled();
   if (trace) {
@@ -440,8 +467,40 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   else if (at<uint8_t>(r, kRSkipAll)) why = kMeshSkip;
   ++g_mesh_reason[why];
   poll_toggle_key();
+  if (cfg.trace_set_group && glide::renderer().dump_active()) {
+    const uint8_t* obj = static_cast<const uint8_t*>(object_fade::current_object());
+    const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
+    const uint8_t* entry = obj ? at<uint8_t*>(obj, 0x14) : nullptr;
+    char texs[64] = "-";
+    if (geo) {
+      int len = 0;
+      const uint32_t ng = std::min<uint32_t>(at<uint32_t>(geo, 0x18), 4);
+      for (uint32_t i = 0; i < ng; ++i)
+        len += std::snprintf(texs + len, sizeof(texs) - len, i ? ",%d" : "%d", at<int16_t>(at<uint8_t*>(geo, 0x2c), i * 0x18));
+    }
+    glide::renderer().dump_note(
+        "mesh %p obj %p vt=%06x type=%d of=%08x pos=%.0f,%.0f,%.0f r=%.0f root=%d mf=%08x nv=%u ng=%u tex=%s", mesh, obj,
+        obj ? at<uint32_t>(obj, 0) : 0, entry ? at<uint16_t>(entry, 10) : -1, obj ? at<uint32_t>(obj, 0x170) : 0,
+        obj ? at<float>(obj, 0x1bc) : 0.f, obj ? at<float>(obj, 0x1c0) : 0.f, obj ? at<float>(obj, 0x1c4) : 0.f,
+        obj ? at<float>(obj, 0xdc) : 0.f, obj && at<uint8_t*>(obj, 0x174) == mesh, at<uint32_t>(mesh, 0xc4),
+        geo ? at<uint32_t>(geo, 0x10) : 0, geo ? at<uint32_t>(geo, 0x18) : 0, texs);
+  }
+  const ObjectClass oc = classify(cam, mesh);
+  if (oc == kActor && cfg.use_d3d11) {
+    // Shadow caster: its triangles in the resident pool (uploaded here even when the draw below takes
+    // the CPU path) with the object -> camera matrix of this draw, as vs_res uses it.
+    Renderer& rd = glide::renderer();
+    const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
+    const uint32_t base = gpu_mesh::prepare(geo, rd.frame_index());
+    if (base != gpu_mesh::kNone) {
+      rd.shadow_caster(base, at<uint32_t>(geo, 8), &at<float>(cam, 0x44));
+      ++g_casters;
+    }
+  }
   const bool eligible = (g_fast_on || cfg.verify_mesh_path) && cfg.use_d3d11 && why == kMeshOk;
-  if (!eligible) {
+  if (oc == kBlob && glide::renderer().shadows_on()) {
+    ++g_blobs_hidden;
+  } else if (!eligible) {
     orig_mesh(cam, edx, mesh);
   } else if (cfg.verify_mesh_path) {
     Renderer& rd = glide::renderer();
@@ -459,8 +518,46 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
 
 }  // namespace
 
+// Frame-dump diagnostic: the rasterizer's set_group (vtable +0x2c, 0x59f980) is called by every
+// drawer with its group, so its return address names the engine code behind batches whose stack walk
+// ends in the translucent-list flush (e.g. the actors' blob shadows, one untextured batch at alpha 191).
+using SetGroupOrig = void(__fastcall*)(void*, void*, const void*);
+const auto kSetGroup = reinterpret_cast<SetGroupOrig>(0x59f980);
+struct GroupCaller {
+  uint32_t ret, word4;
+  int16_t tex;
+  uint8_t alpha;
+  uint32_t count;
+};
+std::vector<GroupCaller> g_group_callers;
+
+void __fastcall hk_set_group(void* r, void* edx, const void* group) {
+  Renderer& rd = glide::renderer();
+  if (rd.dump_active()) {
+    const auto ret = uint32_t(uintptr_t(_ReturnAddress()));
+    const int16_t tex = at<int16_t>(group, 0);
+    const uint32_t w4 = at<uint32_t>(group, 4);
+    const uint8_t alpha = at<uint8_t>(group, 0xd);
+    auto it = std::find_if(g_group_callers.begin(), g_group_callers.end(), [&](const GroupCaller& c) {
+      return c.ret == ret && c.tex == tex && c.word4 == w4 && c.alpha == alpha;
+    });
+    if (it == g_group_callers.end()) g_group_callers.push_back({ret, w4, tex, alpha, 1});
+    else ++it->count;
+  } else if (!g_group_callers.empty()) {
+    for (const GroupCaller& c : g_group_callers)
+      U9R_LOG("set_group caller %06x tex=%d word4=%08x alpha=%u calls=%u", c.ret, c.tex, c.word4, c.alpha, c.count);
+    g_group_callers.clear();
+  }
+  kSetGroup(r, edx, group);
+}
+
 void install() {
   const Config& cfg = config();
+  if (cfg.trace_set_group) {
+    const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&hk_set_group));
+    hook::write(kGlideRasterizerVtbl + 0x2c, &wrapper, 4);
+    U9R_LOG("mesh path: set_group callers logged in frame dumps");
+  }
   if (!cfg.mesh_fast_path && !cfg.verify_mesh_path && !cfg.trace_frames && !cfg.mesh_path_key && !cfg.trace_world_gpu) return;
   g_fast_on = cfg.mesh_fast_path;
   g_gpu_meshes = cfg.gpu_meshes;

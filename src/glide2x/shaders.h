@@ -432,6 +432,22 @@ PSIn vs_res(uint2 e : LIST) {
   return o;
 }
 
+// Actor shadow map (shadows.cpp): resident triangles with an object -> light matrix per instance,
+// depth only, both faces. Never-drawn triangles (material 8) go outside the clip volume.
+struct SInst {
+  float4 m0, m1, m2;  // object -> (light x, y in -1..1, depth 0..1)
+};
+StructuredBuffer<SInst> s_inst : register(t12);
+
+float4 vs_shadow(uint2 e : LIST) : SV_Position {
+  uint tri = e.x >> 2;
+  if (r_tris[tri].flags & 2) return float4(2, 2, 2, 1);
+  RCorner c = r_corners[tri * 3 + (e.x & 3)];
+  SInst s = s_inst[e.y];
+  float4 p = float4(c.x, c.y, c.z, 1.0);
+  return float4(dot(s.m0, p), dot(s.m1, p), dot(s.m2, p), 1.0);
+}
+
 )hlsl" R"hlsl(
 // GPU water (gpu_water.cpp): the vertex math of u9.exe's water pass 0x560680 over terrain cell
 // geometry kept on the GPU, then the same screen mapping as Renderer::push_fast_tri. One instance =
@@ -571,6 +587,9 @@ cbuffer Post : register(b5) {
   float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
   float4 p_uw3;     // x: sun strength (0 at night), z: caustic texel size (world units)
+  float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in -1..1, depth 0..1)
+  float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: texel (world units), w: filter radius (texels)
+  float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade start (camera distance, world units)
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -592,6 +611,8 @@ Texture2D<float4> p_bloom2 : register(t14);
 Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
 Texture2D<float4> p_ssr_tex : register(t17);  // Water reflection at effect resolution, premultiplied.
 Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
+Texture2D<float> p_shadow_map : register(t18);  // Actor shadow map (shadows.cpp), depth from the sun.
+SamplerComparisonState p_shadow_cmp : register(s1);
 
 // Inverse of voodoo_w_depth (exact up to its 12-bit mantissa); 0 = nothing drawn (sky).
 float oow_from_depth(float v) {
@@ -1121,6 +1142,41 @@ float3 tone_inv(float3 y, float k) {
 
 // Composite: the scene (multisample-resolved) plus bounce light, darkened by the occlusion, plus
 // god rays and bloom.
+)hlsl" R"hlsl(
+// Fraction of sunlight an actor's shadow takes from this pixel (0 = lit). The receiver is moved off
+// its surface along the depth-derived normal by a texel so it does not shadow itself (acne), and
+// surfaces turned away from the sun are left alone: the engine's vertex lighting already darkened them.
+static const float2 kShadowTaps[12] = {
+  float2(-0.326, -0.406), float2(-0.840, -0.074), float2(-0.696, 0.457), float2(-0.203, 0.621),
+  float2(0.962, -0.195), float2(0.473, -0.480), float2(0.519, 0.767), float2(0.185, -0.893),
+  float2(0.507, 0.064), float2(0.896, 0.412), float2(-0.322, -0.933), float2(-0.792, -0.598)};
+float sun_shadow(int2 p, out float3 dbg) {
+  dbg = 0;
+  float d = view_depth(p);
+  if (d <= 0.0 || d > p_sh_dir.w * 1.25 || is_water(p)) return 0.0;
+  float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
+  float3 P = view_pos(p, d);
+  float3 N = float3(0, 0, 1);
+  if (dr > 0.0 && dd > 0.0) {
+    N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
+    if (dot(N, P) > 0) N = -N;
+  }
+  float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
+  dbg.b = facing;
+  if (facing <= 0.0) return 0.0;
+  float4 Q = float4(P + N * (p_sh.z * 1.5), 1.0);
+  float3 l = float3(dot(p_sh0, Q), dot(p_sh1, Q), dot(p_sh2, Q));
+  float2 suv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);
+  if (any(suv <= 0.0) || any(suv >= 1.0) || l.z >= 1.0) return 0.0;
+  dbg.g = 1.0;
+  float r = p_sh.y * p_sh.w;
+  float lit = 0.0;
+  [unroll] for (int i = 0; i < 12; ++i) lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, suv + kShadowTaps[i] * r, l.z);
+  float fade = saturate((p_sh_dir.w * 1.25 - d) / (p_sh_dir.w * 0.25));
+  dbg.r = 1.0 - lit / 12.0;
+  return (1.0 - lit / 12.0) * facing * fade;
+}
+
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
   // The scene is already fogged per fragment (ps_main): occlusion and bounce only on what the fog
@@ -1158,6 +1214,10 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   } else if (p_info.w == 2) {
     return float4(0, 0, 0, 1);
   }
+  float3 sh_dbg;
+  float sh = p_sh.x > 0 ? sun_shadow(p, sh_dbg) : 0.0;
+  if (p_info.w == 4) return float4(p_sh.x > 0 ? sh_dbg : float3(0.2, 0, 0.2), 1);
+  c.rgb *= 1.0 - sh * p_sh.x * vis;
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
   float4 refl = 0;

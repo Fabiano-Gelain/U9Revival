@@ -52,6 +52,13 @@ struct Config {
   float bloom = 0.6f;
   float bloom_threshold = 0.65f;
   float fog_height = 3000.0f;
+  // [Post] ActorShadows: sun shadows of characters from a shadow map (0..1 darkening, 0 = off and the
+  // game's blob shadow stays); ShadowDistance: actors within this distance of the camera cast them;
+  // ShadowSoftness: filter radius in shadow-map texels; ShadowMapSize: 1024..8192 (read at startup).
+  float actor_shadows = 0.55f;
+  float shadow_distance = 2000.0f;
+  float shadow_softness = 1.5f;
+  int shadow_map_size = 2048;
   float fog_edge = 0.85f;
   // [Post] SSAO: ambient occlusion from the depth buffer (u9.exe only has per-vertex lighting), over
   // SsaoRadius world units, faded out toward SsaoDistance; SsaoDebug shows the AO term alone.
@@ -227,6 +234,8 @@ struct Config {
   int benchmark = 0;  // [Debug] Benchmark: unattended camera route, then exit (bench.cpp); forces TraceFrames.
   bool trace_follow = false;  // [Debug] TraceFollow: follow camera state per frame to u9r_follow.csv (follow_trace.cpp).
   bool trace_world_gpu = false;  // [Debug] TraceWorldGpu: geometry residency and water/draw cost (world_probe.cpp).
+  bool trace_shadows = false;  // [Debug] TraceShadows: actor shadow map state every 2 s (shadows.cpp).
+  bool trace_set_group = false;  // [Debug] TraceSetGroup: engine callers of the rasterizer set_group in frame dumps.
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;

@@ -52,6 +52,12 @@ void load_post(Config& c, const wchar_t* path) {
   c.scattering = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"GodRays", L"0.6", buf, MAX_PATH, path);
   c.god_rays = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
+  GetPrivateProfileStringW(L"Post", L"ActorShadows", L"0.55", buf, MAX_PATH, path);
+  c.actor_shadows = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"ShadowDistance", L"2000", buf, MAX_PATH, path);
+  c.shadow_distance = std::clamp(float(_wtof(buf)), 200.0f, 8000.0f);
+  GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"1.5", buf, MAX_PATH, path);
+  c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
   GetPrivateProfileStringW(L"Post", L"Bloom", L"0.6", buf, MAX_PATH, path);
   c.bloom = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"BloomThreshold", L"0.65", buf, MAX_PATH, path);
@@ -155,6 +161,7 @@ Config load() {
   c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
   c.sound_pump_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"SoundPumpMs", c.sound_pump_ms, path)));
   c.cell_radius = std::clamp<int>(GetPrivateProfileIntW(L"World", L"CellRadius", c.cell_radius, path), 0, 64);
+  c.shadow_map_size = std::clamp<int>(GetPrivateProfileIntW(L"Post", L"ShadowMapSize", c.shadow_map_size, path), 1024, 8192);
   c.fade_in_ms = std::clamp<int>(GetPrivateProfileIntW(L"World", L"FadeInMs", c.fade_in_ms, path), 0, 5000);
   c.cell_stream_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellStreamUs", c.cell_stream_us, path)));
   c.activation_budget_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ActivationBudgetMs", c.activation_budget_ms, path)));
@@ -162,6 +169,8 @@ Config load() {
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   c.trace_pops = GetPrivateProfileIntW(L"Debug", L"TracePops", c.trace_pops, path) != 0;
   c.trace_world_gpu = GetPrivateProfileIntW(L"Debug", L"TraceWorldGpu", c.trace_world_gpu, path) != 0;
+  c.trace_shadows = GetPrivateProfileIntW(L"Debug", L"TraceShadows", c.trace_shadows, path) != 0;
+  c.trace_set_group = GetPrivateProfileIntW(L"Debug", L"TraceSetGroup", c.trace_set_group, path) != 0;
   c.far_shake_fix = GetPrivateProfileIntW(L"World", L"FarShakeFix", c.far_shake_fix, path) != 0;
   c.trace_follow =GetPrivateProfileIntW(L"Debug", L"TraceFollow", c.trace_follow, path) != 0;
   c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path);
