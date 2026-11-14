@@ -93,8 +93,10 @@ struct Config {
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
   int preset = 0;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
-  int post_key = 0x74;        // VK_F5: toggle post-processing in game (A/B comparisons).
-  int ssao_debug_key = 0x73;  // VK_F4: toggle the SSAO debug view in game.
+  // Hotkeys stay off F1-F12 (the HUD item slots) and off everything bound in the game's keymaps
+  // (Default.kmp, KEYMAP.NEW): keypad * / -, Scroll Lock, Insert, Home, End are free.
+  int post_key = 0x6a;        // VK_MULTIPLY (keypad *): toggle post-processing in game (A/B comparisons).
+  int ssao_debug_key = 0x6f;  // VK_DIVIDE (keypad /): cycle the post debug views in game.
 
   // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
   int draw_distance = 0;
@@ -201,13 +203,13 @@ struct Config {
   int overlay_key = 0x2d;
   int preset_prev_key = 0x24;  // VK_HOME, while the preset line is shown.
   int preset_next_key = 0x23;  // VK_END.
-  int screenshot_key = 0x78;  // VK_F9: full-monitor capture to u9r_shots (parity checks).
-  int frame_dump_key = 0x79;  // VK_F10: log every draw batch of the next frame (d3d11 renderer).
+  int screenshot_key = 0x91;  // VK_SCROLL: full-monitor capture to u9r_shots (parity checks).
+  int frame_dump_key = 0x6d;  // VK_SUBTRACT (keypad -): log every draw batch of the next frame.
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
   bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
-  int mesh_path_key = 0x76;   // VK_F7: toggle MeshFastPath in game (A/B comparisons).
-  int gpu_water_key = 0x75;   // VK_F6: toggle GpuWater in game.
-  int texture_array_key = 0x77;  // VK_F8: toggle TextureArrays in game (A/B: the image must not change).
+  int mesh_path_key = 0;      // Toggle MeshFastPath in game (A/B comparisons); 0 = none.
+  int gpu_water_key = 0;      // Toggle GpuWater in game; 0 = none.
+  int texture_array_key = 0;  // Toggle TextureArrays in game (A/B: the image must not change); 0 = none.
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.
   double mouse_scale = 0.33;  // Virtual cursor pixels (game resolution) per raw mouse count.
