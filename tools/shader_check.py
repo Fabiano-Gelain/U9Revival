@@ -13,7 +13,7 @@ import sys
 SRC = os.path.join(os.path.dirname(__file__), '..', 'src', 'glide2x', 'shaders.h')
 DEFAULT = ['vs_main:vs_5_0', 'vs_res:vs_5_0', 'vs_water:vs_5_0', 'vs_shadow:vs_5_0', 'vs_shadow_cut:vs_5_0', 'ps_shadow_cut', 'ps_shadow_canopy', 'ps_main', 'ps_main::PER_SAMPLE',
            'ps_backdrop', 'ps_post_fog', 'ps_post_fog::POST_MS', 'ps_ssao_depth', 'ps_ssao_depth::POST_MS', 'ps_ssao',
-           'ps_gtao', 'ps_ssao_blur', 'ps_godrays', 'ps_bloom_bright', 'ps_bloom_down', 'ps_bloom_blur',
+           'ps_gtao', 'ps_contact', 'ps_ssao_blur', 'ps_godrays', 'ps_bloom_bright', 'ps_bloom_down', 'ps_bloom_blur',
            'ps_bloom_blur::BLOOM_V', 'ps_gi_color', 'ps_gi', 'ps_gi_blur', 'ps_ssr', 'ps_ssr::POST_MS']
 
 

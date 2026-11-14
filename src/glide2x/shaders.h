@@ -662,7 +662,7 @@ cbuffer Post : register(b5) {
   float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in world units, depth 0..1)
   float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: fade start (camera depth), w: filter radius (texels)
   float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade end (camera depth, where objects start fading)
-  float4 p_ao3;     // x: GTAO thin-occluder compensation (depth-axis stretch of the sample distance)
+  float4 p_ao3;     // x: GTAO thin-occluder compensation, y: contact ray length (world), z: contact shadows on, w: their end (camera depth)
   float4 p_casc[3]; // per cascade: light-space center x, y, 1 / half-size, texel size (world units)
 };
 #ifdef POST_MS
@@ -685,6 +685,7 @@ Texture2D<float4> p_bloom2 : register(t14);
 Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
 Texture2D<float4> p_ssr_tex : register(t17);  // Water reflection at effect resolution, premultiplied.
 Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
+Texture2D<float> p_contact : register(t19);  // Contact shadows at AO resolution (ps_contact), 1 = shadowed.
 Texture2DArray<float> p_shadow_map : register(t18);  // Sun shadow cascades (shadows.cpp), depth from the sun.
 SamplerComparisonState p_shadow_cmp : register(s1);
 
@@ -873,6 +874,51 @@ float ps_gtao(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   }
   float ao = saturate(vis / SLICES);
   return lerp(1.0, ao, 1.0 - smoothstep(p_ao.z, p_ao.w, d));
+}
+
+// Contact shadows: a short ray from the pixel toward the sun through the linear depth, for the small
+// contacts the shadow cascades are too coarse for (feet on the ground, props, folds). A hit is a
+// sample in front of the ray by less than a thickness proportional to the ray, so walls far in front
+// do not count; occlusion weakens along the ray for a soft end.
+float ps_contact(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  if (p_ao3.z == 0.0) return 0.0;
+  int2 p = int2(pos.xy);
+  float d = ao_depth(p);
+  if (d <= 0.0 || d >= p_ao3.w) return 0.0;
+  float3 P = ao_pos(p, d);
+  float dr = ao_depth(p + int2(1, 0)), dl = ao_depth(p - int2(1, 0));
+  float du = ao_depth(p - int2(0, 1)), dd = ao_depth(p + int2(0, 1));
+  bool use_r = dr > 0 && (dl <= 0 || abs(dr - d) < abs(d - dl));
+  bool use_d = dd > 0 && (du <= 0 || abs(dd - d) < abs(d - du));
+  if ((!use_r && dl <= 0) || (!use_d && du <= 0)) return 0.0;
+  float3 tx = use_r ? ao_pos(p + int2(1, 0), dr) - P : P - ao_pos(p - int2(1, 0), dl);
+  float3 ty = use_d ? ao_pos(p + int2(0, 1), dd) - P : P - ao_pos(p - int2(0, 1), du);
+  float3 N = normalize(cross(tx, ty));
+  if (dot(N, P) > 0) N = -N;
+  float3 L = p_sh_dir.xyz;
+  if (dot(N, L) <= 0.05) return 0.0;  // Turned from the sun: the attached shade covers it.
+  float focal = p_proj.y / (p_screen.y * p_ao2.x);
+  float len = min(p_ao3.y, 48.0 * d / focal);  // At most ~48 AO pixels on screen.
+  float3 S0 = P + N * (0.003 * d);
+  float thickness = max(len * 0.5, 0.004 * d);
+  float2 to_ao = 1.0 / (p_screen.xy * p_ao2.x);
+  float jitter = BAYER4[(p.y & 3) * 4 + (p.x & 3)] / 16.0;
+  float occ = 0.0;
+  const int STEPS = 12;
+  [loop] for (int i = 0; i < STEPS; ++i) {
+    float t = (i + jitter + 0.5) / STEPS;
+    float3 S = S0 + L * (len * t);
+    if (S.y <= 1.0) break;
+    float2 g = float2(p_proj.x * S.x / S.y + p_proj.z, p_proj.w - p_proj.y * S.z / S.y);
+    if (p_screen.z != 0) g.y = p_screen.z - g.y;
+    float dq = ao_depth(int2(g * to_ao));
+    float gap = S.y - dq;
+    if (dq > 0.0 && gap > 0.002 * S.y && gap < thickness) {
+      occ = 1.0 - t * 0.6;
+      break;
+    }
+  }
+  return occ * (1.0 - smoothstep(p_ao3.w * 0.6, p_ao3.w, d));
 }
 
 // 4x4 depth-aware box over the BAYER4 tile, which removes the rotation pattern exactly.
@@ -1321,6 +1367,27 @@ static const float2 kShadowTaps[12] = {
   float2(-0.326, -0.406), float2(-0.840, -0.074), float2(-0.696, 0.457), float2(-0.203, 0.621),
   float2(0.962, -0.195), float2(0.473, -0.480), float2(0.519, 0.767), float2(0.185, -0.893),
   float2(0.507, 0.064), float2(0.896, 0.412), float2(-0.322, -0.933), float2(-0.792, -0.598)};
+// Contact shadow at a target pixel: like ao_at, the nearest AO texels weighted by depth agreement.
+float contact_at(int2 p) {
+  if (p_ao3.z == 0.0) return 0.0;
+  float d = view_depth(p);
+  if (d <= 0.0) return 0.0;
+  if (p_ao2.x <= 1.0) return p_contact.Load(int3(p, 0));
+  float2 c = (float2(p) + 0.5) / p_ao2.x - 0.5;
+  int2 q = int2(floor(c));
+  float2 f = c - q;
+  float sum = 0.0, wsum = 0.0;
+  [unroll] for (int k = 0; k < 4; ++k) {
+    int2 o = int2(k & 1, k >> 1);
+    float dq = ao_depth(q + o);
+    float wb = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) + 1e-3;
+    float w = dq > 0.0 ? wb * saturate(1.0 - abs(dq - d) / (0.02 * d)) : 0.0;
+    sum += p_contact.Load(int3(q + o, 0)) * w;
+    wsum += w;
+  }
+  return wsum > 0.0 ? sum / wsum : 0.0;
+}
+
 float sun_shadow(int2 p, out float3 dbg) {
   dbg = 0;
   float d = view_depth(p);
@@ -1361,6 +1428,7 @@ float sun_shadow(int2 p, out float3 dbg) {
     lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z);
   // The outer cascade fades out toward its edge instead of ending in a line.
   float cast = (1.0 - lit / 12.0) * (ci == 2 ? saturate((0.95 - max(abs(c.x), abs(c.y))) / 0.15) : 1.0);
+  cast = max(cast, contact_at(p));
   dbg.r = cast;
   return (1.0 - (1.0 - cast) * facing) * dist_fade;
 }
@@ -1405,6 +1473,7 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   float3 sh_dbg;
   float sh = p_sh.x > 0 ? sun_shadow(p, sh_dbg) : 0.0;
   if (p_info.w == 4) return float4(p_sh.x > 0 ? sh_dbg : float3(0.2, 0, 0.2), 1);
+  if (p_info.w == 5) return float4(p_sh.x > 0 && p_ao3.z != 0 ? contact_at(p).xxx : float3(0.2, 0, 0.2), 1);
   c.rgb *= 1.0 - sh * p_sh.x * vis;
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;

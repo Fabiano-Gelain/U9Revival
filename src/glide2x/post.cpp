@@ -85,7 +85,7 @@ bool Renderer::post_init() {
   } list[] = {{"ps_post_fog", nullptr, &ps_post_fog_},         {"ps_post_fog", ms, &ps_post_fog_ms_},
               {"ps_ssao_depth", nullptr, &ps_ssao_depth_},     {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
-              {"ps_gtao", nullptr, &ps_gtao_},
+              {"ps_gtao", nullptr, &ps_gtao_},                 {"ps_contact", nullptr, &ps_contact_},
               {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
@@ -126,12 +126,15 @@ void Renderer::post_targets() {
       td.Width = std::max<UINT>(rt_w_ >> i, 1);
       td.Height = std::max<UINT>(rt_h_ >> i, 1);
       td.Format = DXGI_FORMAT_R32_FLOAT;
-      Com<ID3D11Texture2D> lin, raw, ao;
+      Com<ID3D11Texture2D> lin, raw, ao, contact;
       if (FAILED(device_->CreateTexture2D(&td, nullptr, &lin))) continue;
       td.Format = DXGI_FORMAT_R8_UNORM;
-      if (FAILED(device_->CreateTexture2D(&td, nullptr, &raw)) || FAILED(device_->CreateTexture2D(&td, nullptr, &ao)))
+      if (FAILED(device_->CreateTexture2D(&td, nullptr, &raw)) || FAILED(device_->CreateTexture2D(&td, nullptr, &ao)) ||
+          FAILED(device_->CreateTexture2D(&td, nullptr, &contact)))
         continue;
-      t.lin = lin, t.raw = raw, t.ao = ao;
+      t.lin = lin, t.raw = raw, t.ao = ao, t.contact = contact;
+      device_->CreateRenderTargetView(contact.Get(), nullptr, &t.contact_rtv);
+      device_->CreateShaderResourceView(contact.Get(), nullptr, &t.contact_srv);
       t.w = td.Width, t.h = td.Height;
       device_->CreateRenderTargetView(lin.Get(), nullptr, &t.lin_rtv);
       device_->CreateShaderResourceView(lin.Get(), nullptr, &t.lin_srv);
@@ -456,6 +459,7 @@ bool Renderer::post_run() {
                    fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
   PostConstants c{};
   c.ao3[0] = cfg.ssao_thickness;
+  c.ao3[1] = cfg.contact_shadow_length;
   post_time_collect();
   post_time(kPmScene);
   const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
@@ -546,6 +550,9 @@ bool Renderer::post_run() {
     const float end = object_fade_start_ > 0.0f ? object_fade_start_ : effect_end;
     c.sh_dir[3] = end;
     c.sh_info[2] = end * 0.85f;
+    // Contact shadows: small-scale detail near the camera, ending well inside the shadow range.
+    c.ao3[2] = cfg.contact_shadows && targets && ps_contact_ ? 1.0f : 0.0f;
+    c.ao3[3] = std::min(end, 2000.0f);
   }
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
@@ -578,6 +585,12 @@ bool Renderer::post_run() {
   if (ssao) {
     post_pass(at.raw_rtv.Get(), cfg.ssao_mode == 1 && ps_gtao_ ? ps_gtao_.Get() : ps_ssao_.Get(), nullptr);
     post_pass(at.ao_rtv.Get(), ps_ssao_blur_.Get(), at.raw_srv.Get());
+  }
+  // Contact shadows from the linear depth (the AO targets' resolution), read by the composite.
+  ID3D11ShaderResourceView* contact_srv = nullptr;
+  if (shadow && c.ao3[2] != 0.0f && at.contact_rtv) {
+    post_pass(at.contact_rtv.Get(), ps_contact_.Get(), nullptr);
+    contact_srv = at.contact_srv.Get();
   }
   post_time(kPmAo);
   D3D11_VIEWPORT fvp{0, 0, float(fx_w_), float(fx_h_), 0, 1};
@@ -638,13 +651,14 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(15, 2, gi_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
   if (shadow) {
+    ctx_->PSSetShaderResources(19, 1, &contact_srv);
     ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
     ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
   }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(kPmComposite);
-  ID3D11ShaderResourceView* none[14] = {};
-  ctx_->PSSetShaderResources(5, 14, none);
+  ID3D11ShaderResourceView* none[15] = {};
+  ctx_->PSSetShaderResources(5, 15, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -664,8 +678,9 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 5;
-      static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "actor shadows"};
+      ssao_debug_ = (ssao_debug_ + 1) % 6;
+      static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "sun shadows",
+                                           "contact shadows"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;

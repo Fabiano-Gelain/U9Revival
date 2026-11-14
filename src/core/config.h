@@ -66,6 +66,10 @@ struct Config {
   // [Post] TreeCanopyShadows: tree crowns (solid alpha-tested plates) cast a dappled generic canopy;
   // TreeCanopyDensity: share of the crown that casts (0..1).
   bool tree_canopy_shadows = true;
+  // [Post] ContactShadows: short screen-space rays toward the sun for detail the shadow map misses
+  // (feet, props, folds); ContactShadowLength: ray length in world units.
+  bool contact_shadows = false;  // Off: no visible gain over the 600-unit cascade (RE_NOTES M11).
+  float contact_shadow_length = 40.0f;
   float tree_canopy_density = 0.55f;  // [Post] ShadowAlphaTestOpaque (A/B, see renderer.h shadow_state).
   float scene_shadow_distance = 5000.0f;
   float fog_edge = 0.85f;

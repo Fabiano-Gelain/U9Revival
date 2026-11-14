@@ -65,6 +65,9 @@ void load_post(Config& c, const wchar_t* path) {
   c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 1, path) != 0;
   c.shadow_alpha_test_opaque = GetPrivateProfileIntW(L"Post", L"ShadowAlphaTestOpaque", 0, path) != 0;
   c.tree_canopy_shadows = GetPrivateProfileIntW(L"Post", L"TreeCanopyShadows", 1, path) != 0;
+  c.contact_shadows = GetPrivateProfileIntW(L"Post", L"ContactShadows", 0, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"ContactShadowLength", L"40", buf, MAX_PATH, path);
+  c.contact_shadow_length = std::clamp(float(_wtof(buf)), 5.0f, 300.0f);
   GetPrivateProfileStringW(L"Post", L"TreeCanopyDensity", L"0.55", buf, MAX_PATH, path);
   c.tree_canopy_density = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"SceneShadowDistance", L"5000", buf, MAX_PATH, path);

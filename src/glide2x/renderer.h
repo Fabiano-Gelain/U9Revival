@@ -483,13 +483,13 @@ class Renderer {
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
-  Com<ID3D11PixelShader> ps_gtao_;
+  Com<ID3D11PixelShader> ps_gtao_, ps_contact_;
   Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_,
       ps_godrays_;
   struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
-    Com<ID3D11Texture2D> lin, raw, ao;
-    Com<ID3D11RenderTargetView> lin_rtv, raw_rtv, ao_rtv;
-    Com<ID3D11ShaderResourceView> lin_srv, raw_srv, ao_srv;
+    Com<ID3D11Texture2D> lin, raw, ao, contact;
+    Com<ID3D11RenderTargetView> lin_rtv, raw_rtv, ao_rtv, contact_rtv;
+    Com<ID3D11ShaderResourceView> lin_srv, raw_srv, ao_srv, contact_srv;
     UINT w = 0, h = 0;
   } ao_[2];
   // [Debug] TracePost GPU marks per frame: start (first buffer clear), scene done (post entry), then
@@ -513,7 +513,7 @@ class Renderer {
   bool view_valid_ = false;  // View matrix noted this frame.
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
-  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 actor shadows.
+  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 sun shadows, 5 contact shadows.
   bool ssao_debug_key_down_ = false;
   // fog_view, fog_inv2, fog_proj, fog_screen, fog_sun, fog_sun_col, fog_sky (shaders.h cbuffer Fog).
   static constexpr int kFogExt = 28, kFogSkyValid = 24;

@@ -397,7 +397,45 @@ void set_active(bool active) {
   confine_real_cursor(active);
 }
 
+// Window lifecycle log: the game quit right after an Alt+Tab (user 2026-11-14) through an orderly
+// grSstWinClose; 0x49e7d0 only calls PostQuitMessage on WM_DESTROY. These record who closes it.
+using PostQuitMessageFn = void(WINAPI*)(int);
+using DestroyWindowFn = BOOL(WINAPI*)(HWND);
+using PostMessageAFn = BOOL(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
+PostQuitMessageFn g_post_quit = nullptr;
+DestroyWindowFn g_destroy_window = nullptr;
+PostMessageAFn g_post_message = nullptr;
+
+void WINAPI hook_PostQuitMessage(int code) {
+  U9R_LOG("window: PostQuitMessage(%d) from %p", code, _ReturnAddress());
+  g_post_quit(code);
+}
+BOOL WINAPI hook_DestroyWindow(HWND hwnd) {
+  U9R_LOG("window: DestroyWindow(%p) from %p (game window %p)", hwnd, _ReturnAddress(), g_subclassed);
+  return g_destroy_window(hwnd);
+}
+BOOL WINAPI hook_PostMessageA(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_CLOSE || msg == WM_QUIT || msg == WM_DESTROY || msg == WM_SYSCOMMAND)
+    U9R_LOG("window: PostMessageA(%p, %04x, %08lx) from %p", hwnd, msg, static_cast<unsigned long>(wp), _ReturnAddress());
+  return g_post_message(hwnd, msg, wp, lp);
+}
+
 LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_ACTIVATEAPP:
+    case WM_ACTIVATE:
+    case WM_SIZE:
+    case WM_CLOSE:
+    case WM_DESTROY:
+    case WM_DISPLAYCHANGE:
+      U9R_LOG("window: message %04x wp %08lx lp %08lx", msg, static_cast<unsigned long>(wp), static_cast<unsigned long>(lp));
+      break;
+    case WM_SYSCOMMAND:
+      U9R_LOG("window: WM_SYSCOMMAND %04lx", static_cast<unsigned long>(wp & 0xfff0));
+      break;
+    default:
+      break;
+  }
   switch (msg) {
     case WM_INPUT:
       if (g.active) on_raw_input(reinterpret_cast<HRAWINPUT>(lp));
@@ -435,6 +473,11 @@ void patch_imports() {
   if (done) return;
   done = true;
   HMODULE exe = GetModuleHandleW(nullptr);
+  g_post_quit = reinterpret_cast<PostQuitMessageFn>(patch_iat(exe, "USER32.dll", "PostQuitMessage", reinterpret_cast<void*>(&hook_PostQuitMessage)));
+  g_destroy_window = reinterpret_cast<DestroyWindowFn>(patch_iat(exe, "USER32.dll", "DestroyWindow", reinterpret_cast<void*>(&hook_DestroyWindow)));
+  g_post_message = reinterpret_cast<PostMessageAFn>(patch_iat(exe, "USER32.dll", "PostMessageA", reinterpret_cast<void*>(&hook_PostMessageA)));
+  U9R_LOG("window: lifecycle log (PostQuitMessage %d, DestroyWindow %d, PostMessageA %d)", g_post_quit != nullptr,
+          g_destroy_window != nullptr, g_post_message != nullptr);
   if (!patch_iat(exe, "USER32.dll", "SetCursor", reinterpret_cast<void*>(&hook_SetCursor))) {
     U9R_LOG("input: u9.exe does not import SetCursor");
   }
