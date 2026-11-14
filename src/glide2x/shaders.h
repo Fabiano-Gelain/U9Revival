@@ -570,10 +570,8 @@ cbuffer Post : register(b5) {
   float4 p_cam;     // xyz: camera world position
   float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
-  float4 p_uw3;     // x: sun strength (0 at night), y: 1 = game water texture bound, z: its world tile size
+  float4 p_uw3;     // x: sun strength (0 at night), z: caustic texel size (world units)
 };
-Texture2D<float4> p_water_look : register(t18);  // The lit water's texture (renderer water_look_srv_).
-SamplerState p_wrap_smp : register(s1);
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
 Texture2DMS<float> p_depth : register(t6);
@@ -753,30 +751,12 @@ float caustic(float2 w, float t, float sharp) {
   return max(a, caustic_layer(u, t * 0.8 + 2.0, sharp)) * 0.85;
 }
 
-// Caustics from the game's own water texture, so they have its resolution and painted look: two
-// copies drifting in different directions, keeping only what is brighter than the texture's average
-// (its smallest mip).
-// lod < 0: hardware mip selection (surfaces); otherwise that mip (the shafts loop, soft beams).
-float caustic_game(float2 w, float t, float sharp, float lod) {
-  float2 uv1 = w / p_uw3.z + t * float2(0.031, 0.017);
-  float2 uv2 = float2(0.8 * w.x - 0.6 * w.y, 0.6 * w.x + 0.8 * w.y) / (p_uw3.z * 1.37) - t * float2(0.022, 0.029);
-  const float3 L = float3(0.299, 0.587, 0.114);
-  float mean = dot(p_water_look.SampleLevel(p_wrap_smp, uv1, 8.0).rgb, L);
-  float l1, l2;
-  if (lod < 0.0) {
-    l1 = dot(p_water_look.Sample(p_wrap_smp, uv1).rgb, L);
-    l2 = dot(p_water_look.Sample(p_wrap_smp, uv2).rgb, L);
-  } else {
-    l1 = dot(p_water_look.SampleLevel(p_wrap_smp, uv1, lod).rgb, L);
-    l2 = dot(p_water_look.SampleLevel(p_wrap_smp, uv2, lod).rgb, L);
-  }
-  // The water texture is a low-contrast teal: full brightness at +0.08 above its average.
-  float v = saturate((0.5 * (l1 + l2) - mean) / 0.08);
-  return pow(v, sharp * 0.25);
-}
-
-float caustic_any(float2 w, float t, float sharp, float lod) {
-  return p_uw3.y != 0 ? caustic_game(w, t, sharp, lod) : caustic(w, t, sharp);
+// Surface caustics in the game's texture style: the pattern sampled at the centre of world-space
+// texel blocks (p_uw3.z units), so it is as blocky as the magnified game textures instead of
+// screen-resolution lines (user 2026-11-14).
+float caustic_pixel(float2 w, float t, float sharp) {
+  float2 q = (floor(w / p_uw3.z) + 0.5) * p_uw3.z;
+  return caustic(q, t, sharp);
 }
 
 // Where light reaching world point S (below the surface) entered the water.
@@ -799,7 +779,7 @@ float uw_shafts(float2 pos) {
     float3 S = p_cam.xyz + dw * t;
     float below = p_uw2.x - S.z;
     if (below <= 0.0) continue;
-    sum += caustic_any(caustic_origin(S, below), p_ssr2.w, 4.0, 2.0) * exp(-below / 500.0) * exp(-t / 900.0) * step;
+    sum += caustic(caustic_origin(S, below), p_ssr2.w, 4.0) * exp(-below / 500.0) * exp(-t / 900.0) * step;
   }
   // In-scattered light grows with the length of water in front of the pixel: per sample weighted by
   // its step, not averaged (that put a full veil over the Avatar, user 2026-11-14).
@@ -1007,16 +987,20 @@ float ssr_depth(int2 q) {
   return p_lin.Load(int3((float2(q) + 0.5) * (p_ssr2.x / p_ao2.x), 0));
 }
 
-// Ripples: slope of a few world-anchored travelling sine waves (wavelengths ~40-230 units), so the
-// reflection wobbles like a water surface instead of a mirror.
-float2 ripple_slope(float2 w, float t) {
-  const float2 dir[4] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71)};
-  const float len[4] = {230.0, 140.0, 75.0, 43.0};
-  const float spd[4] = {0.9, 1.3, 1.9, 2.7};
+// Ripples: slope of world-anchored travelling sine waves (wavelengths ~40-330 units). Each wave
+// fades out once it is under ~4 reflection pixels long on screen (fp: world size of one pixel along
+// the surface), like a texture mip: at a grazing angle far away the waves only produced a regular
+// moire (user 2026-11-14).
+float2 ripple_slope(float2 w, float t, float fp) {
+  const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
+                         float2(0.28, -0.96), float2(-0.94, 0.33)};
+  const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
+  const float spd[6] = {0.6, 0.9, 1.3, 1.6, 1.9, 2.7};
   float2 g = 0;
-  [unroll] for (int i = 0; i < 4; ++i) {
+  [unroll] for (int i = 0; i < 6; ++i) {
     float k = 6.2831853 / len[i];
-    g += dir[i] * (0.05 * cos(dot(dir[i], w) * k + t * spd[i]));
+    float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
+    g += dir[i] * (0.04 * fade * cos(dot(dir[i], w) * k + t * spd[i]));
   }
   return g;
 }
@@ -1032,8 +1016,9 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   if (dot(V, p_inv2.xyz) >= 0.0) return 0;
   // Camera -> world rows p_inv0..2; world -> camera is their transpose.
   float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
-  // Ripples fade with distance, where they would only alias at this resolution.
-  float2 sl = ripple_slope(Pw.xy, p_ssr2.w) / (1.0 + d / 1500.0);
+  // World size of one reflection pixel on the surface: depth / focal, stretched by the grazing angle.
+  float fp = d * p_screen.y * p_ssr2.x / p_proj.y / max(abs(dot(V, p_inv2.xyz)), 0.03);
+  float2 sl = ripple_slope(Pw.xy, p_ssr2.w, fp);
   float3 Nw = normalize(float3(-sl, 1.0));
   float3 N = normalize(Nw.x * p_inv0.xyz + Nw.y * p_inv1.xyz + Nw.z * p_inv2.xyz);
   float3 R = reflect(V, N);
@@ -1113,7 +1098,7 @@ float3 uw_apply(float3 h, int2 p) {
       float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
       if (dot(N, P) > 0) N = -N;
       float up = saturate(dot(p_inv2.xyz, N));  // World z of the normal.
-      float c = caustic_any(caustic_origin(Pw, below), p_ssr2.w, 10.0, -1.0);
+      float c = caustic_pixel(caustic_origin(Pw, below), p_ssr2.w, 6.0);
       h *= 1.0 + c * p_uw.z * up * exp(-below / 400.0) * p_uw3.x;
     }
     h *= uw_extinction(below);

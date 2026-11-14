@@ -69,7 +69,7 @@ struct Config {
   float gi = 1.0f;
   float gi_radius = 400.0f;
   float gi_distance = 8000.0f;
-  float gi_sky = 0.5f;
+  float gi_sky = 0.5f;  // GiSky: weight of the light from samples that reach the open sky (0..2).
   // [Post] Tonemap: bloom and rays added in linear light over the inverse of a tone curve (identity up
   // to ToneKnee, a soft shoulder above), so highlights roll off instead of clipping; Exposure scales it.
   bool tonemap = true;
@@ -80,7 +80,7 @@ struct Config {
   float reflections = 1.0f;
   float reflection_distance = 3000.0f;
   float sun_glint = 1.0f;
-  float underwater_ssao = 0.0f;
+  float underwater_ssao = 0.0f;  // [Post] UnderwaterSsao: SSAO strength while the camera is under water (0..1).
   // [Post] UnderwaterLook: while the camera is under water, light absorbed with distance
   // (UnderwaterAbsorption, red first), sun caustics on the ground (UnderwaterCaustics) and light shafts
   // from the surface (UnderwaterRays); 0 turns each off.
@@ -88,9 +88,10 @@ struct Config {
   float underwater_absorption = 1.0f;
   float underwater_caustics = 1.0f;
   float underwater_rays = 1.0f;
-  // [Post] CausticTile: world units per repeat of the water texture used for caustics (the water cell
-  // grid is 9x9 vertices over 1024 units, so one repeat per 128-unit square is assumed).
-  float caustic_tile = 128.0f;  // [Post] UnderwaterSsao: SSAO strength while the camera is under water (0..1).  // GiSky: weight of the light from samples that reach the open sky (0..2).
+  float caustic_texel = 6.0f;  // [Post] CausticTexel: world units per caustic block (game texture look).
+  // [Post] Preset: 0 Custom (the individual values above), 1 Low, 2 Medium, 3 High; overrides the
+  // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
+  int preset = 0;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
   int post_key = 0x74;        // VK_F5: toggle post-processing in game (A/B comparisons).
   int ssao_debug_key = 0x73;  // VK_F4: toggle the SSAO debug view in game.
@@ -195,7 +196,11 @@ struct Config {
   int resource_spin_us = 200;
 
   bool overlay = false;       // Frame-time overlay visible at start.
-  int overlay_key = 0x7a;     // Virtual-key code toggling it (VK_F11).
+  // VK_INSERT: off -> frame stats -> stats + graphics preset. Insert, Home and End are bound in neither
+  // of the game's keymaps (Default.kmp, KEYMAP.NEW), unlike F1-F12 (reserved, HUD slots) and PageUp/Down.
+  int overlay_key = 0x2d;
+  int preset_prev_key = 0x24;  // VK_HOME, while the preset line is shown.
+  int preset_next_key = 0x23;  // VK_END.
   int screenshot_key = 0x78;  // VK_F9: full-monitor capture to u9r_shots (parity checks).
   int frame_dump_key = 0x79;  // VK_F10: log every draw batch of the next frame (d3d11 renderer).
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
@@ -223,6 +228,8 @@ struct Config {
 
 // Loads u9remaster.ini from the game directory; missing keys keep defaults.
 const Config& config();
+void set_post_preset(int preset);  // Writes [Post] Preset to the INI and reloads the [Post] values.
+const char* preset_name(int preset);
 void reload_post_config();  // Re-reads the [Post] tuning values (fog/SSAO numbers) from the INI.
 
 } // namespace u9r

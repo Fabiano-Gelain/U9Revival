@@ -113,7 +113,7 @@ void Renderer::post_targets() {
   if (FAILED(device_->CreateTexture2D(&td, nullptr, &post_))) return;
   device_->CreateRenderTargetView(post_.Get(), nullptr, &post_rtv_);
   device_->CreateShaderResourceView(post_.Get(), nullptr, &post_srv_);
-  if (cfg.ssao || cfg.gi > 0.0f || cfg.reflections > 0.0f || (cfg.post_fog && cfg.god_rays > 0.0f)) {
+  {  // All targets, whatever the current values: the preset can switch effects on in game.
     for (int i = 0; i < 2; ++i) {
       AoTargets& t = ao_[i];
       t = AoTargets{};
@@ -141,12 +141,12 @@ void Renderer::post_targets() {
   for (int i = 0; i < 2; ++i) {
     fx_target(fx_b1_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
     fx_target(fx_b2_[i], fx2_w_, fx2_h_, DXGI_FORMAT_R11G11B10_FLOAT);
-    if (cfg.gi > 0.0f) fx_target(fx_gi_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+    fx_target(fx_gi_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   }
-  if (cfg.gi > 0.0f) fx_target(fx_gi_col_, fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  fx_target(fx_gi_col_, fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   // Reflections at half the scene size: at 1/kFxScale they looked blurry (user 2026-11-13).
   ssr_w_ = std::max<UINT>(rt_w_ / 2, 1), ssr_h_ = std::max<UINT>(rt_h_ / 2, 1);
-  if (cfg.reflections > 0.0f) fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
   if (cfg.post_fog) {
     td.Width = rt_w_;
     td.Height = rt_h_;
@@ -269,8 +269,7 @@ void Renderer::post_time_collect() {
               sv ? "view" : "no view", sky_captured_ ? 1 : 0);
       post_ms_[0] = post_ms_[1] = post_ms_[2] = 0;
       post_ms_n_ = 0;
-      U9R_LOG("post: water batches given depth write: %llu; caustic texture %s", static_cast<unsigned long long>(water_forced_),
-              water_look_srv_ ? "captured" : "none");
+      U9R_LOG("post: water batches given depth write: %llu", static_cast<unsigned long long>(water_forced_));
       water_forced_ = 0;
       for (const auto& [k, n] : water_states_)
         U9R_LOG("post: water state x%llu: depth mode %u func %u mask %u ui %u pass %u blend %u/%u alpha test %u",
@@ -484,8 +483,7 @@ bool Renderer::post_run() {
     else
       c.uw2[3] = 1.0f;
     c.uw3[0] = sun_valid_ ? sun_strength() : 0.0f;
-    c.uw3[1] = water_look_srv_ ? 1.0f : 0.0f;
-    c.uw3[2] = cfg.caustic_tile;
+    c.uw3[2] = cfg.caustic_texel;
   }
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_post_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
@@ -578,13 +576,10 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
   ctx_->PSSetShaderResources(15, 2, gi_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
-  ID3D11ShaderResourceView* look = uw ? water_look_srv_.Get() : nullptr;
-  ctx_->PSSetShaderResources(18, 1, &look);
-  ctx_->PSSetSamplers(1, 1, linear_wrap_.GetAddressOf());
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(3);
-  ID3D11ShaderResourceView* none[14] = {};
-  ctx_->PSSetShaderResources(5, 14, none);
+  ID3D11ShaderResourceView* none[13] = {};
+  ctx_->PSSetShaderResources(5, 13, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;

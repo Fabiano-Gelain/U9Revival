@@ -380,10 +380,7 @@ class Renderer {
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;
   Com<ID3D11RasterizerState> raster_;
-  Com<ID3D11SamplerState> point_clamp_, linear_clamp_, linear_wrap_;
-  // The lit water's texture (drawn inside the water pass), source of the underwater caustics so they
-  // share the game's texture look.
-  Com<ID3D11ShaderResourceView> water_look_srv_;
+  Com<ID3D11SamplerState> point_clamp_, linear_clamp_;
   Com<ID3D11BlendState> opaque_, premultiplied_, depth_only_;
   Com<ID3D11DepthStencilState> no_depth_;
   std::unordered_map<uint32_t, Com<ID3D11BlendState>> blend_cache_;
@@ -393,8 +390,8 @@ class Renderer {
   TextureMemory texmem_;
   Overlay overlay_;
   bool overlay_ready_ = false;
-  bool overlay_on_ = false;
-  bool overlay_key_down_ = false;
+  int overlay_mode_ = 0;  // 0 off, 1 frame stats, 2 stats + graphics preset (Home / End change it).
+  bool overlay_key_down_ = false, preset_prev_down_ = false, preset_next_down_ = false;
   int64_t last_present_qpc_ = 0;
   GlideState st_;
   Snapshot snap_{};

@@ -17,7 +17,9 @@ class Overlay {
   void add_frame(float ms);
   // stamp >= 0 also draws that number at the bottom left as text and as a 24-bit barcode
   // (tools/pops.py decodes it from video frames).
-  void draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h, bool graph, int64_t stamp);
+  // extra: a third text line under the frame stats (graphics preset), nullptr for none.
+  void draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h, bool graph, int64_t stamp,
+            const char* extra = nullptr);
 
  private:
   struct Vertex {
@@ -28,6 +30,7 @@ class Overlay {
   void text(float x, float y, float px, const char* s, const float rgba[4]);
   void graph();
   void stamp(uint32_t n);
+  char extra_[48] = {};
 
   static constexpr int kSamples = 240;
   float samples_[kSamples] = {};

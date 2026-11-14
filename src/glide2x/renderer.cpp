@@ -191,8 +191,6 @@ bool Renderer::init_device() {
   device_->CreateSamplerState(&sd, &point_clamp_);
   sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
   device_->CreateSamplerState(&sd, &linear_clamp_);
-  sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-  device_->CreateSamplerState(&sd, &linear_wrap_);
 
   D3D11_BLEND_DESC bd{};
   bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -211,7 +209,7 @@ bool Renderer::init_device() {
 
   texmem_.init(device_.Get());
   overlay_ready_ = overlay_.init(device_.Get());
-  overlay_on_ = config().overlay;
+  overlay_mode_ = config().overlay ? 1 : 0;
   if (!post_init()) U9R_LOG("d3d11: post-processing unavailable");
   uint8_t zero_fog[64] = {};
   fog_table(zero_fog);
@@ -433,7 +431,6 @@ void Renderer::release_targets() {
   sky_srv_.Reset();
   fx_rays_ = FxTarget{};
   fx_gi_col_ = fx_ssr_ = FxTarget{};
-  water_look_srv_.Reset();
   for (int i = 0; i < 2; ++i) fx_b1_[i] = fx_b2_[i] = fx_gi_[i] = FxTarget{};
   readback_.Reset();
   lfb_pick_.Reset();
@@ -621,7 +618,6 @@ void Renderer::snapshot() {
     c.tex_scale[i * 2 + 0] = 8.0f / (256.0f * w);
     c.tex_scale[i * 2 + 1] = 8.0f / (256.0f * h);
     s.srv[i] = t.sourced ? texmem_.resolve(i, t.addr) : nullptr;
-    if (i == 0 && water_pass_ && water_ctx_ == 2 && s.srv[0] && !cur_ui_) water_look_srv_ = s.srv[0];
     s.sampler[i] = min | (mag << 1) | (t.clamp_s << 2) | (t.clamp_t << 3) | (aniso << 6) |
                    ((t.mipmap_mode != GR_MIPMAP_DISABLE) << 4) |
                    // NEAREST_DITHER dithers between two mip levels on the Voodoo; a linear mip blend is the
@@ -1728,16 +1724,30 @@ void Renderer::swap() {
   }
   post_poll_key();
   bool key = key_down_in_game(config().overlay_key);
-  if (key && !overlay_key_down_) overlay_on_ = !overlay_on_;
+  if (key && !overlay_key_down_) overlay_mode_ = (overlay_mode_ + 1) % 3;
   overlay_key_down_ = key;
+  if (overlay_mode_ == 2) {
+    const bool prev = key_down_in_game(config().preset_prev_key), next = key_down_in_game(config().preset_next_key);
+    const int step = (prev && !preset_prev_down_) ? -1 : (next && !preset_next_down_) ? 1 : 0;
+    if (step) {
+      set_post_preset((config().preset + step + 4) % 4);
+      post_sync_fog();
+      U9R_LOG("post: preset %s (hotkey)", preset_name(config().preset));
+    }
+    preset_prev_down_ = prev;
+    preset_next_down_ = next;
+  }
+  const bool overlay_on = overlay_mode_ != 0;
+  char preset_line[48] = {};
+  if (overlay_mode_ == 2) std::snprintf(preset_line, sizeof(preset_line), "GRAPHICS %s  HOME-END", preset_name(config().preset));
   // TracePops stamps the number of the frame just drawn (the one pop_trace rows carry).
   const int64_t stamp = pop_trace::enabled() ? int64_t(frame_index_) - 1 : -1;
-  if ((overlay_on_ || stamp >= 0) && overlay_ready_) {
+  if ((overlay_on || stamp >= 0) && overlay_ready_) {
     D3D11_TEXTURE2D_DESC bd;
     Com<ID3D11Texture2D> bb;
     swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb));
     bb->GetDesc(&bd);
-    overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on_, stamp);
+    overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on, stamp, preset_line);
     pipeline_bound_ = false;  // The overlay sets its own blend state, so cached bindings are stale.
   }
   gpu_mark(2);

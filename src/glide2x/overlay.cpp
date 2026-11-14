@@ -31,6 +31,10 @@ constexpr Glyph kFont[] = {
     {'8', {7, 5, 7, 5, 7}}, {'9', {7, 5, 7, 1, 7}}, {'.', {0, 0, 0, 0, 2}}, {'F', {7, 4, 6, 4, 4}},
     {'P', {7, 5, 7, 4, 4}}, {'S', {7, 4, 7, 1, 7}}, {'M', {5, 7, 7, 5, 5}}, {'A', {7, 5, 7, 5, 5}},
     {'X', {5, 5, 2, 5, 5}}, {'V', {5, 5, 5, 5, 2}}, {'G', {7, 4, 5, 5, 7}}, {'/', {1, 1, 2, 4, 4}},
+    {'B', {6, 5, 6, 5, 6}}, {'C', {7, 4, 4, 4, 7}}, {'D', {6, 5, 5, 5, 6}}, {'E', {7, 4, 6, 4, 7}},
+    {'H', {5, 5, 7, 5, 5}}, {'I', {7, 2, 2, 2, 7}}, {'K', {5, 5, 6, 5, 5}}, {'L', {4, 4, 4, 4, 7}},
+    {'N', {7, 5, 5, 5, 5}}, {'O', {7, 5, 5, 5, 7}}, {'R', {7, 5, 6, 5, 5}}, {'T', {7, 2, 2, 2, 2}},
+    {'U', {5, 5, 5, 5, 7}}, {'W', {5, 5, 7, 7, 5}}, {'Y', {5, 5, 2, 2, 2}}, {'-', {0, 0, 7, 0, 0}},
 };
 
 const unsigned char* glyph(char c) {
@@ -116,7 +120,7 @@ void Overlay::graph() {
   // Scale with screen height so it stays readable at 4K; 1440p gives bar width 1, height 4 px/ms.
   const float s = std::max(1.0f, screen_h / 1440.0f);
   const float bar_w = 1.0f * s, ms_h = 4.0f * s, graph_h = 40.0f * ms_h, pad = 8.0f * s, font = 3.0f * s;
-  const float header = 14 * font;  // Two text lines.
+  const float header = (extra_[0] ? 21 : 14) * font;  // Two text lines, three with the extra line.
   const float x0 = pad, y0 = pad, w = kSamples * bar_w + 2 * pad, h = graph_h + 2 * pad + header;
 
   float sum = 0.0f, worst = 0.0f;
@@ -132,6 +136,7 @@ void Overlay::graph() {
   text(x0 + pad, y0 + pad, font, line, kText);
   std::snprintf(line, sizeof(line), "AVG %.2f MAX %.2f", avg, worst);
   text(x0 + pad, y0 + pad + 7 * font, font, line, kText);
+  if (extra_[0]) text(x0 + pad, y0 + pad + 14 * font, font, extra_, kText);
 
   const float gx = x0 + pad, gy = y0 + pad + header, base = gy + graph_h;
   rect(gx, base - 16.67f * ms_h, kSamples * bar_w, s, kGuide);
@@ -162,8 +167,10 @@ void Overlay::stamp(uint32_t n) {
   text(font, h - 4 * cell - 6 * font, font, line, kText);
 }
 
-void Overlay::draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h, bool show_graph, int64_t stamp_value) {
+void Overlay::draw(ID3D11DeviceContext* ctx, UINT screen_w, UINT screen_h, bool show_graph, int64_t stamp_value,
+                   const char* extra) {
   if (!vb_) return;
+  std::snprintf(extra_, sizeof(extra_), "%s", extra ? extra : "");
   screen_w_ = screen_w;
   screen_h_ = screen_h;
   verts_.clear();

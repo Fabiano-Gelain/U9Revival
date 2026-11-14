@@ -13,9 +13,28 @@ void ini_path(wchar_t (&path)[MAX_PATH]) {
   if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9remaster.ini");
 }
 
+// Effect switches per preset; Custom keeps the individual INI values. High is the look tuned with the
+// user (M8); Medium halves SSAO and drops GI; Low keeps only the cheap passes (fog, rays, bloom, tone).
+void apply_preset(Config& c) {
+  if (c.preset <= 0) return;
+  const bool low = c.preset == 1, high = c.preset >= 3;
+  c.ssao = !low;
+  c.ssao_half_res = !high;
+  c.gi = high ? 1.0f : 0.0f;
+  c.reflections = low ? 0.0f : 1.0f;
+  c.underwater_caustics = low ? 0.0f : 1.0f;
+  c.underwater_rays = low ? 0.0f : 1.0f;
+}
+
 // [Post] tuning values, re-read in game by reload_post_config.
 void load_post(Config& c, const wchar_t* path) {
   wchar_t buf[MAX_PATH];
+  GetPrivateProfileStringW(L"Post", L"Preset", L"Custom", buf, MAX_PATH, path);
+  c.preset = 0;
+  const wchar_t* names[] = {L"Custom", L"Low", L"Medium", L"High"};
+  for (int i = 0; i < 4; ++i)
+    if (_wcsicmp(buf, names[i]) == 0) c.preset = i;
+  if (buf[0] >= L'0' && buf[0] <= L'3') c.preset = buf[0] - L'0';
   GetPrivateProfileStringW(L"Post", L"FogHeight", L"3000", buf, MAX_PATH, path);
   c.fog_height = std::max(float(_wtof(buf)), 0.0f);
   GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
@@ -67,8 +86,9 @@ void load_post(Config& c, const wchar_t* path) {
   c.underwater_caustics = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterRays", L"1", buf, MAX_PATH, path);
   c.underwater_rays = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  GetPrivateProfileStringW(L"Post", L"CausticTile", L"128", buf, MAX_PATH, path);
-  c.caustic_tile = std::clamp(float(_wtof(buf)), 16.0f, 2048.0f);
+  GetPrivateProfileStringW(L"Post", L"CausticTexel", L"6", buf, MAX_PATH, path);
+  c.caustic_texel = std::clamp(float(_wtof(buf)), 0.5f, 64.0f);
+  apply_preset(c);
 }
 
 Config load() {
@@ -164,7 +184,7 @@ Config load() {
   GetPrivateProfileStringW(L"Post", L"ToggleKey", L"0x74", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.post_key = key;
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
-  GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x7A", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x2D", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.overlay_key = key;  // Accepts 0x7A or 122.
   GetPrivateProfileStringW(L"Debug", L"ScreenshotKey", L"0x78", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.screenshot_key = key;
@@ -198,7 +218,22 @@ const Config& config() { return mutable_config(); }
 void reload_post_config() {
   wchar_t path[MAX_PATH];
   ini_path(path);
-  load_post(mutable_config(), path);
+  Config& c = mutable_config();
+  c.ssao = GetPrivateProfileIntW(L"Post", L"SSAO", 1, path) != 0;  // Restored before a preset overrides it.
+  load_post(c, path);
+}
+
+const char* preset_name(int preset) {
+  static const char* const names[] = {"CUSTOM", "LOW", "MEDIUM", "HIGH"};
+  return names[preset >= 0 && preset < 4 ? preset : 0];
+}
+
+void set_post_preset(int preset) {
+  wchar_t path[MAX_PATH];
+  ini_path(path);
+  static const wchar_t* const names[] = {L"Custom", L"Low", L"Medium", L"High"};
+  WritePrivateProfileStringW(L"Post", L"Preset", names[preset >= 0 && preset < 4 ? preset : 0], path);
+  reload_post_config();
 }
 
 } // namespace u9r
