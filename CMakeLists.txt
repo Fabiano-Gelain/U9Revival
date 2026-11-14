@@ -56,6 +56,7 @@ add_library(glide2x SHARED
   src/glide2x/gpu_water.cpp
   src/glide2x/gpu_mesh.cpp
   src/glide2x/window_input.cpp
+  src/glide2x/strafe.cpp
   src/glide2x/input_trace.cpp
   src/glide2x/input_inject.cpp
   src/glide2x/overlay.cpp

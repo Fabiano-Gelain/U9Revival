@@ -19,6 +19,7 @@
 #include "glide2x/sound_pump.h"
 #include "glide2x/mesh_path.h"
 #include "glide2x/camera_shake.h"
+#include "glide2x/strafe.h"
 #include "glide2x/follow_trace.h"
 #include "glide2x/pop_trace.h"
 #include "glide2x/proxy.h"
@@ -55,6 +56,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::pop_trace::install();
       u9r::follow_trace::install();
       u9r::camera_shake::install();
+      u9r::strafe::install();
       u9r::world_probe::install();
       u9r::frame_trace::install();
       break;

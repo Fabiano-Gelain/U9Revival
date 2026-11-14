@@ -213,6 +213,11 @@ struct Config {
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.
   double mouse_scale = 0.33;  // Virtual cursor pixels (game resolution) per raw mouse count.
+  // [Input] SmoothMouseLook: mouse look turns by the exact cursor motion instead of whole 640x480 UI
+  // units (3-4 screen pixels per step at 1440p), so slow turns no longer step.
+  bool smooth_mouse_look = true;
+  // [Input] DiagonalMovement: forward/backward and sidestep keys held together move diagonally.
+  bool diagonal_movement = true;
 
   bool trace_glide = false;
   bool trace_input = false;

@@ -287,6 +287,8 @@ void dump_state() {
           fog_ok ? *reinterpret_cast<uint32_t*>(fog + 0xc) : 0);
 }
 
+bool ui_centered() { return g_ui_patched; }
+
 void install() {
   if (!config().trace_camera && !config().widescreen) return;
   static const uint8_t k_set_viewport[] = {0x83, 0xec, 0x14, 0x53, 0x55, 0x56, 0x57, 0x8b};

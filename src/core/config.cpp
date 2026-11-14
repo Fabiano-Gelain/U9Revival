@@ -200,6 +200,8 @@ Config load() {
   c.frame_probe = GetPrivateProfileIntW(L"Debug", L"FrameProbe", c.frame_probe, path) != 0;
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
+  c.smooth_mouse_look = GetPrivateProfileIntW(L"Input", L"SmoothMouseLook", c.smooth_mouse_look, path) != 0;
+  c.diagonal_movement = GetPrivateProfileIntW(L"Input", L"DiagonalMovement", c.diagonal_movement, path) != 0;
   GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);
   c.mouse_scale = _wtof(buf);
   if (c.mouse_scale <= 0.0) c.mouse_scale = 0.33;

@@ -1,14 +1,21 @@
 #include "glide2x/window_input.h"
 
+#include <intrin.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 #include "core/config.h"
+#include "core/hook.h"
 #include "core/iat.h"
 #include "core/log.h"
+#include "glide2x/camera_patch.h"
+#include "glide2x/input_trace.h"
+#include "glide2x/strafe.h"
 
 namespace u9r::glide {
 namespace {
@@ -124,6 +131,153 @@ POINT real_client_to_game(LONG x, LONG y) {
           real_to_game(y - g.view.top, g.view.bottom - g.view.top, g.game_h)};
 }
 
+// --- Smooth mouse look ---------------------------------------------------------------------------
+// Mouse look in mouse_event_process (0x498780, block 0x49945a) turns by whole UI units: heading
+// [ctl+0x44] -= (x - prev_x) * 0.00125 (0x49949f) and pitch [ctl+0x4c] -= (prev_y - y) * 0.00125
+// (0x4995eb / 0x49960c, sign by the invert flag 0x787318), and skips both when the integer x / y did
+// not change (0x499479 / 0x499598). One UI unit is 3 real pixels at 854x480 on 1440p, so slow turns
+// advance in steps. These patches feed the exact real cursor motion since the last mouse-look event,
+// in fractional UI units, and turn whenever there is any. The game's integer cursor bookkeeping and
+// recentering warps are unchanged, so speed and pointer acceleration match stock.
+bool g_smooth = false;
+POINT g_look_last{};              // Real cursor (screen) at the last sample or mouse-look warp.
+LONG g_pend_x = 0, g_pend_y = 0;  // Real pixels moved by the user, not yet turned.
+bool g_look_valid = false;        // g_look_last has followed the cursor through mouse look only.
+float g_look_dx = 0.0f, g_look_pitch = 0.0f;  // Replace x - prev_x and prev_y - y.
+int g_look_move_x = 0, g_look_move_y = 0;
+uintptr_t g_set_cursor_caller = 0;  // From the TraceInput wrapper, which hides the game's return address.
+
+// Return addresses of the two recentering warps of the mouse-look block (yaw block, pitch block).
+// Any other warp (free cursor edges, mode switches) ends the tracking.
+constexpr uintptr_t kLookWarpYaw = 0x49958d, kLookWarpPitch = 0x499744;
+
+void __cdecl look_sample(int dx_int, int dy_int) {
+  POINT c{};
+  const bool usable = g.hwnd && GetForegroundWindow() == g.hwnd && g_get_cursor_pos(&c);
+  const LONG view_w = g.view.right - g.view.left, view_h = g.view.bottom - g.view.top;
+  bool exact = false;
+  if (usable && g_look_valid && view_w > 0 && view_h > 0) {
+    g_pend_x += c.x - g_look_last.x;
+    g_pend_y += c.y - g_look_last.y;
+    // A quarter screen in one event is not motion we followed (focus change, an unseen warp).
+    exact = std::abs(g_pend_x) < view_w / 4 && std::abs(g_pend_y) < view_h / 4;
+  }
+  if (exact) {
+    const double ui_per_game_x = camera::ui_centered() ? 480.0 / g.game_h : 640.0 / g.game_w;
+    g_look_dx = float(g_pend_x * (double(g.game_w) / view_w) * ui_per_game_x);
+    g_look_pitch = float(-g_pend_y * 480.0 / view_h);
+  } else {
+    g_look_dx = float(dx_int);
+    g_look_pitch = float(-dy_int);
+  }
+  g_look_move_x = g_look_dx != 0.0f;
+  g_look_move_y = g_look_pitch != 0.0f;
+  g_pend_x = g_pend_y = 0;
+  g_look_last = c;
+  g_look_valid = usable;
+  if (config().trace_input)
+    input_trace_note("look int %d,%d used %.3f,%.3f %s", dx_int, dy_int, g_look_dx, -g_look_pitch,
+                     exact ? "exact" : "int");
+}
+
+// At 0x499477: "cmp eax,ecx; je 0x49958d" (eax = x [esi+4], ecx = prev_x [ebp+0xdc]).
+uintptr_t g_yaw_take = 0x49947f, g_yaw_skip = 0x49958d;
+__declspec(naked) void look_yaw_branch() {
+  __asm {
+    pushad
+    mov edx, dword ptr [esi + 8]
+    sub edx, dword ptr [ebp + 0xe0]
+    sub eax, ecx
+    push edx
+    push eax
+    call look_sample
+    add esp, 8
+    popad
+    cmp eax, ecx
+    jne take
+    cmp dword ptr [g_look_move_x], 0
+    je skip
+  take:
+    jmp dword ptr [g_yaw_take]
+  skip:
+    jmp dword ptr [g_yaw_skip]
+  }
+}
+
+// At 0x49949f: "fild dword ptr [esp+0x14] (x - prev_x); mov edx,[edx+0xc0]".
+uintptr_t g_yaw_back = 0x4994a9;
+__declspec(naked) void look_yaw_amount() {
+  __asm {
+    fld dword ptr [g_look_dx]
+    mov edx, dword ptr [edx + 0xc0]
+    jmp dword ptr [g_yaw_back]
+  }
+}
+
+// At 0x499596: "cmp edx,eax; je 0x499744" (edx = y [esi+8], eax = prev_y [ebp+0xe0]).
+uintptr_t g_pitch_take = 0x49959e, g_pitch_skip = 0x499744;
+__declspec(naked) void look_pitch_branch() {
+  __asm {
+    cmp edx, eax
+    jne take
+    cmp dword ptr [g_look_move_y], 0
+    je skip
+  take:
+    jmp dword ptr [g_pitch_take]
+  skip:
+    jmp dword ptr [g_pitch_skip]
+  }
+}
+
+// At 0x4995eb / 0x49960c: "fild dword ptr [esp+0x58] (prev_y - y); mov reg,[reg+0xc0]".
+uintptr_t g_pitch_back_a = 0x4995f5, g_pitch_back_b = 0x499616;
+__declspec(naked) void look_pitch_amount_a() {
+  __asm {
+    fld dword ptr [g_look_pitch]
+    mov eax, dword ptr [edx + 0xc0]
+    jmp dword ptr [g_pitch_back_a]
+  }
+}
+__declspec(naked) void look_pitch_amount_b() {
+  __asm {
+    fld dword ptr [g_look_pitch]
+    mov edi, dword ptr [edi + 0xc0]
+    jmp dword ptr [g_pitch_back_b]
+  }
+}
+
+void install_smooth_look() {
+  struct Site {
+    uintptr_t addr;
+    uint8_t bytes[10];
+    size_t len;
+    void (*stub)();
+    const char* name;
+  };
+  static const Site kSites[] = {
+      {0x499477, {0x3b, 0xc1, 0x0f, 0x84, 0x0e, 0x01, 0x00, 0x00}, 8, &look_yaw_branch, "mouse look yaw branch"},
+      {0x49949f, {0xdb, 0x44, 0x24, 0x14, 0x8b, 0x92, 0xc0, 0x00, 0x00, 0x00}, 10, &look_yaw_amount, "mouse look yaw"},
+      {0x499596, {0x3b, 0xd0, 0x0f, 0x84, 0xa6, 0x01, 0x00, 0x00}, 8, &look_pitch_branch, "mouse look pitch branch"},
+      {0x4995eb, {0xdb, 0x44, 0x24, 0x58, 0x8b, 0x82, 0xc0, 0x00, 0x00, 0x00}, 10, &look_pitch_amount_a, "mouse look pitch"},
+      {0x49960c, {0xdb, 0x44, 0x24, 0x58, 0x8b, 0xbf, 0xc0, 0x00, 0x00, 0x00}, 10, &look_pitch_amount_b, "mouse look pitch (inverted)"}};
+  for (const Site& s : kSites) {
+    if (std::memcmp(reinterpret_cast<void*>(s.addr), s.bytes, s.len) != 0) {
+      U9R_LOG("input: smooth mouse look skipped (unexpected code at 0x%x)", unsigned(s.addr));
+      return;
+    }
+  }
+  for (const Site& s : kSites) {
+    uint8_t code[10];
+    std::memset(code, 0x90, sizeof(code));
+    code[0] = 0xe9;
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(s.stub) - (s.addr + 5));
+    std::memcpy(code + 1, &rel, 4);
+    hook::write(s.addr, code, s.len);
+  }
+  g_smooth = true;
+  U9R_LOG("input: smooth mouse look on");
+}
+
 BOOL WINAPI ng_GetCursorPos(LPPOINT p) {
   BOOL ok = g_get_cursor_pos(p);
   if (!ok || !p || !g.hwnd) return ok;
@@ -135,8 +289,23 @@ BOOL WINAPI ng_GetCursorPos(LPPOINT p) {
 BOOL WINAPI ng_SetCursorPos(int x, int y) {
   if (!g.hwnd) return g_set_cursor_pos(x, y);
   POINT o = client_origin();
-  return g_set_cursor_pos(o.x + g.view.left + game_to_real(x, g.view.right - g.view.left, g.game_w),
-                          o.y + g.view.top + game_to_real(y, g.view.bottom - g.view.top, g.game_h));
+  const int sx = o.x + g.view.left + game_to_real(x, g.view.right - g.view.left, g.game_w);
+  const int sy = o.y + g.view.top + game_to_real(y, g.view.bottom - g.view.top, g.game_h);
+  if (g_smooth) {
+    // A warp is not user motion: keep what the user moved since the last sample, then follow the
+    // cursor from the warp target.
+    const uintptr_t caller =
+        g_set_cursor_caller ? g_set_cursor_caller : reinterpret_cast<uintptr_t>(_ReturnAddress());
+    POINT c{};
+    if (g_look_valid && (caller == kLookWarpYaw || caller == kLookWarpPitch) && g_get_cursor_pos(&c)) {
+      g_pend_x += c.x - g_look_last.x;
+      g_pend_y += c.y - g_look_last.y;
+      g_look_last = {sx, sy};
+    } else {
+      g_look_valid = false;
+    }
+  }
+  return g_set_cursor_pos(sx, sy);
 }
 
 BOOL WINAPI ng_ClientToScreen(HWND hwnd, LPPOINT p) {
@@ -154,6 +323,13 @@ BOOL WINAPI ng_GetWindowRect(HWND hwnd, LPRECT rc) {
 
 BOOL WINAPI ng_PeekMessageA(LPMSG msg, HWND hwnd, UINT min, UINT max, UINT remove) {
   BOOL got = g_peek_message(msg, hwnd, min, max, remove);
+  if (g.hwnd) {
+    static bool foreground = true;
+    const bool now = GetForegroundWindow() == g.hwnd;
+    if (!now) g_look_valid = false;
+    if (foreground && !now) strafe::focus_lost();
+    foreground = now;
+  }
   if (!got || !msg || !g.hwnd || msg->hwnd != g.hwnd) return got;
   switch (msg->message) {
     case WM_MOUSEMOVE:
@@ -277,6 +453,7 @@ void patch_imports() {
     patch("GetClientRect", reinterpret_cast<void*>(&hook_GetClientRect), g_get_client_rect);
     patch("GetWindowRect", reinterpret_cast<void*>(&ng_GetWindowRect), g_get_window_rect);
     patch("PeekMessageA", reinterpret_cast<void*>(&ng_PeekMessageA), g_peek_message);
+    if (config().smooth_mouse_look) install_smooth_look();
     return;
   }
   patch("GetCursorPos", reinterpret_cast<void*>(&hook_GetCursorPos), g_get_cursor_pos);
@@ -286,6 +463,8 @@ void patch_imports() {
 }
 
 }  // namespace
+
+void note_set_cursor_caller(uintptr_t caller) { g_set_cursor_caller = caller; }
 
 void set_input_mapping(HWND hwnd, int game_w, int game_h, const RECT& view) {
   patch_imports();
