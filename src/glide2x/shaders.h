@@ -1215,6 +1215,14 @@ float3 uw_apply(float3 h, int2 p) {
       h *= 1.0 + c * p_uw.z * up * exp(-below / 400.0) * p_uw3.x;
     }
     h *= uw_extinction(below);
+  } else {
+    // No depth looking up is the surface itself: near water (< ~1270 units) is the engine's
+    // translucent path without depth write, so it took the 4000-unit "far" absorption and showed as
+    // a dark disc following the camera, while the opaque water beyond kept its real distance (user
+    // 2026-11-14, gone with post off). Its distance is the ray's run up to the surface plane.
+    float3 rc = ray_at(game_xy(float2(p) + 0.5));
+    float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
+    if (rw.z > 1e-3) dist = min(cam_below / rw.z, dist);
   }
   float3 T = exp(-dist * p_uw.y * float3(0.9, 0.35, 0.2) / 1000.0);
   float3 deep = float3(0.012, 0.06, 0.075) * (0.25 + 0.75 * p_uw3.x) * uw_extinction(cam_below);
@@ -1235,9 +1243,9 @@ float3 tone_inv(float3 y, float k) {
 // Composite: the scene (multisample-resolved) plus bounce light, darkened by the occlusion, plus
 // god rays and bloom.
 )hlsl" R"hlsl(
-// Fraction of sunlight an actor's shadow takes from this pixel (0 = lit). The receiver is moved off
-// its surface along the depth-derived normal by a texel so it does not shadow itself (acne), and
-// surfaces turned away from the sun are left alone: the engine's vertex lighting already darkened them.
+// Fraction of sunlight the scene takes from this pixel (0 = lit): cast shadow from the cascades and
+// the shade of faces turned from the sun. The receiver is moved off its surface along the
+// depth-derived normal by a texel so it does not shadow itself (acne).
 static const float2 kShadowTaps[12] = {
   float2(-0.326, -0.406), float2(-0.840, -0.074), float2(-0.696, 0.457), float2(-0.203, 0.621),
   float2(0.962, -0.195), float2(0.473, -0.480), float2(0.519, 0.767), float2(0.185, -0.893),
