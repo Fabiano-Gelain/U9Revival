@@ -303,8 +303,12 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
       return sx - rx > 0.0f && sx + rx < gw && sy - ry > 0.0f && sy + ry < gh;
     };
     const bool keep = cfg.shadow_keep_casters;
+    // Indoors the building's exterior (roof, outer walls) is no longer drawn, so its casters aged out
+    // ~10 s after entering and the rooms turned sunlit (church, user s478 vs s479, 2026-11-15): no
+    // aging while the camera is in an interior space; outside, casters re-noted by their draws stay.
+    const bool indoor = interior();
     gpu_mesh::for_each_caster(frame_index_, keep, [&](const gpu_mesh::Caster& c) {
-      if (!keep && c.age > 600) return;
+      if (!keep && !indoor && c.age > 600) return;
       // Only after half a second on screen without being drawn: thousands of on-screen casters per
       // 2 s missed a single frame's draw and were dropped, so their shadows (whole terrain cells too)
       // flickered and showed as missing rectangles (TraceShadows, user s423/s426, 2026-11-14).

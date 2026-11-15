@@ -415,7 +415,7 @@ void Renderer::fog_view_update() {
   float sun_cam[3];
   if (view && sun_view(sun_cam)) {
     std::memcpy(e + 16, sun_cam, sizeof(sun_cam));
-    e[19] = sun_strength();
+    e[19] = interior() ? 0.0f : sun_strength();  // No sun scattering in the fog indoors.
     for (int i = 0; i < 3; ++i) e[20 + i] = sun_color_[i] * cfg.scattering;
   }
   e[23] = sky_mip_fog_;
@@ -482,6 +482,13 @@ bool Renderer::sun_view(float out[3]) const {
   return true;
 }
 
+// Camera inside an interior space: the portal spaces object (0xad1340) keeps the camera's space at
+// +0x10020, -1 outdoors (TraceLighting walk 2026-11-15: -1 outside, 125 / 132 in the church rooms).
+bool Renderer::interior() const {
+  const auto* spaces = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0xad1340));
+  return spaces && *reinterpret_cast<const int32_t*>(spaces + 0x10020) != -1;
+}
+
 // Fades scattering and rays out as the sun sets (sin of its elevation from -0.1 to +0.1).
 float Renderer::sun_strength() const {
   return sun_valid_ ? std::clamp((sun_world_[2] + 0.1f) * 5.0f, 0.0f, 1.0f) : 0.0f;
@@ -524,7 +531,10 @@ bool Renderer::post_run() {
   // God rays: the sun in front of the camera and above the horizon, and the sky captured this frame
   // (the ray mask is the sky's brightness where the final depth is still sky).
   float sun_cam[3]{}, sun_px[2]{};
-  bool rays = cfg.god_rays > 0.0f && cfg.post_fog && targets && ps_godrays_ && fx_rays_.rtv && sky_captured_ &&
+  // No sun shafts indoors: the sky seen through the church windows made the sun's rays show inside
+  // (user 2026-11-15).
+  const bool indoor = interior();
+  bool rays = cfg.god_rays > 0.0f && cfg.post_fog && targets && ps_godrays_ && fx_rays_.rtv && sky_captured_ && !indoor &&
               proj_valid_ && sun_view(sun_cam) && sun_cam[1] > 0.05f && sun_strength() > 0.0f;
   if (rays) {
     const float gx = view_.proj[0] * sun_cam[0] / sun_cam[1] + view_.proj[2];
@@ -559,7 +569,7 @@ bool Renderer::post_run() {
   const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
   // Volumetric light: in-scattered sunlight marched through the shadow cascades. It takes the god
   // rays' target and composite path (and replaces them), and works with the sun off screen.
-  const bool vol = shadow && cfg.volumetric > 0.0f && targets && ps_volumetric_ && fx_rays_.rtv && fx_rays2_.rtv;
+  const bool vol = shadow && !indoor && cfg.volumetric > 0.0f && targets && ps_volumetric_ && fx_rays_.rtv && fx_rays2_.rtv;
   // The god rays still run for the sky (none of the volumetric haze is drawn there), sun on screen.
   const bool sky_rays = vol && rays && fx_rays2_.rtv;
   if (vol) rays = true;
@@ -578,6 +588,7 @@ bool Renderer::post_run() {
   c.fog[1] = proj_valid_ ? view_.oow_scale : 0.0f;
   c.fog[2] = cfg.fog_edge;
   c.info[0] = cfg.voodoo_depth ? 1 : 0;
+  c.info[1] = indoor && cfg.interior_shadow ? 1 : 0;
   c.info[2] = ssao ? 1 : 0;
   c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ >= 3 ? ssao_debug_ : 0;
   c.ao[0] = cfg.ssao_radius;
@@ -618,8 +629,10 @@ bool Renderer::post_run() {
   c.gi[1] = cfg.gi_radius;
   c.gi[2] = 0.25f * float(fx_h_);
   c.gi[3] = std::min(cfg.gi_distance, effect_end);
-  c.gi2[0] = sky_captured_ ? cfg.gi_sky : 0.0f;
+  c.gi2[0] = sky_captured_ && !interior() ? cfg.gi_sky : 0.0f;  // Sky through church windows is not sky light.
   c.gi2[1] = sky_mip_fog_;
+  c.gi2[2] = cfg.gi_water ? 1.0f : 0.0f;
+  c.gi2[3] = cfg.shadow_on_water ? 1.0f : 0.0f;
   c.tone[0] = tone ? 1.0f : 0.0f;
   c.tone[1] = cfg.exposure;
   c.tone[2] = cfg.tone_knee;
@@ -816,6 +829,11 @@ bool Renderer::post_run() {
 }
 
 void Renderer::post_frame_end() {
+  if (config().trace_lighting && frame_index_ % 60 == 0) {
+    const auto* spaces = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0xad1340));
+    if (spaces)
+      U9R_LOG("space: camera %d, sky captured %d", *reinterpret_cast<const int32_t*>(spaces + 0x10020), sky_captured_ ? 1 : 0);
+  }
   // The first batch of a frame reused the last snapshot of the previous one when its state matched
   // (same water texture), keeping the water mark from before proj_valid_ was reset (F10 dump 2026-11-14).
   dirty_ = true;

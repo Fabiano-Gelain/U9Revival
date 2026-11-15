@@ -29,6 +29,9 @@ void apply_preset(Config& c) {
 // [Post] tuning values, re-read in game by reload_post_config.
 void load_post(Config& c, const wchar_t* path) {
   wchar_t buf[MAX_PATH];
+  // [Graphics] key, but re-read with the post tuning so it can be adjusted in game.
+  GetPrivateProfileStringW(L"Graphics", L"TaaSharpen", L"0.5", buf, MAX_PATH, path);
+  c.taa_sharpen = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"Preset", L"Custom", buf, MAX_PATH, path);
   c.preset = 0;
   const wchar_t* names[] = {L"Custom", L"Low", L"Medium", L"High"};
@@ -96,6 +99,9 @@ void load_post(Config& c, const wchar_t* path) {
   c.gi_radius = std::clamp(float(_wtof(buf)), 10.0f, 4000.0f);
   GetPrivateProfileStringW(L"Post", L"GiDistance", L"8000", buf, MAX_PATH, path);
   c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
+  c.gi_water = GetPrivateProfileIntW(L"Post", L"GiWater", 1, path) != 0;
+  c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
+  c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 1, path) != 0;
   GetPrivateProfileStringW(L"Post", L"GiSky", L"0.5", buf, MAX_PATH, path);
   c.gi_sky = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   c.tonemap = GetPrivateProfileIntW(L"Post", L"Tonemap", 1, path) != 0;
@@ -139,6 +145,7 @@ Config load() {
   c.trace_camera = GetPrivateProfileIntW(L"Debug", L"TraceCamera", c.trace_camera, path) != 0;
   c.trace_frames = GetPrivateProfileIntW(L"Debug", L"TraceFrames", c.trace_frames, path) != 0;
   c.trace_post = GetPrivateProfileIntW(L"Debug", L"TracePost", c.trace_post, path) != 0;
+  c.trace_lighting = GetPrivateProfileIntW(L"Debug", L"TraceLighting", c.trace_lighting, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
   c.trace_sample_after_ms = std::max(0, int(GetPrivateProfileIntW(L"Debug", L"TraceSampleAfterMs", 20, path)));

@@ -84,7 +84,8 @@ PSIn vs_main(VSIn v) {
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048, ACTOR = 4096, TERRAIN = 8192;
+                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048, ACTOR = 4096, TERRAIN = 8192,
+                  INTERIOR = 16384;
 
 // [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
 // blended over one screen pixel (fwidth), so magnified texels do not jump between pixels as the camera
@@ -197,6 +198,7 @@ float4 color_factor(uint f, float3 local, float local_a, float other_a, float4 t
   }
 }
 
+)hlsl" R"hlsl(
 bool cmp(uint fn, float a, float b) {
   switch (fn) {
     case 0: return false;
@@ -379,6 +381,9 @@ PSOut ps_main(PSIn i) {
   // Terrain mark (terrain cells, mesh_path.cpp): 1/8 of a step; its sun-facing shade continues past
   // the shadow range (objects fade by vertex alpha there, terrain does not).
   else if ((flags.x & (VOODOO_W | TERRAIN)) == (VOODOO_W | TERRAIN)) o.depth = max(o.depth - 0.125 / 65536.0, 0.0);
+  // Interior mark (objects in an interior portal space, mesh_path.cpp): 3/16 of a step; indoors they
+  // are in the building's shadow whatever the shadow map holds.
+  else if ((flags.x & (VOODOO_W | INTERIOR)) == (VOODOO_W | INTERIOR)) o.depth = max(o.depth - 0.1875 / 65536.0, 0.0);
   return o;
 }
 
@@ -715,7 +720,7 @@ cbuffer Post : register(b5) {
   float4 p_screen;  // game px per target px (x, y), game height when the origin is lower left, matrix valid
   float4 p_fog;     // x: ln2 / FogHeight (0 = flat), y: oow scale (far / 65535), z: edge start / far, w: sin(FogHorizon)
   float4 p_color;   // rgb: the frame's fog color (shadow darkening of fogged pixels)
-  uint4 p_info;     // x: VoodooDepth, y: fog, z: SSAO, w: SSAO debug view
+  uint4 p_info;     // x: VoodooDepth, y: camera in an interior space, z: SSAO, w: SSAO debug view
   float4 p_ao;      // x: radius (world units), y: intensity, z: fade start, w: fade end (camera depth)
   float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels, zw: AO size
   float4 p_sun;     // xy: sun position in target pixels, z: 1 = god rays, w: intensity
@@ -723,7 +728,7 @@ cbuffer Post : register(b5) {
   float4 p_fx;      // x: target px per effect px (rays, bloom level 1), y: bloom intensity, z: bloom threshold
   float4 p_fx_size; // xy: rays / bloom level 1 size, zw: bloom level 2 size
   float4 p_gi;      // x: intensity (0 = off), y: radius (world units), z: largest radius in effect px, w: fade end
-  float4 p_gi2;     // x: sky light weight (0 = no sky captured this frame), y: sky mip
+  float4 p_gi2;     // x: sky light weight (0 = no sky captured this frame), y: sky mip, z: water receives bounce, w: sun shadows on water
   float4 p_tone;    // x: 1 = tonemapping, y: exposure, z: shoulder start (linear light)
   float4 p_ssr;     // x: reflection strength (0 = off), y: max ray length (world), z: sky mip, w: sun glint
   float4 p_ssr2;    // x: target px per reflection px, yz: reflection size, w: time (s)
@@ -807,11 +812,15 @@ float depth_mark(int2 p) {
   float s = (1.0 - depth_at(p)) * 65536.0;
   return s - round(s);
 }
-// Marks (fraction of a Voodoo W step, rounded away by the decode): actor 1/16, terrain 1/8, water
-// 1/4, no-fx 0.4.
+// Marks (fraction of a Voodoo W step, rounded away by the decode): actor 1/16, terrain 1/8,
+// interior 3/16, water 1/4, no-fx 0.4.
 bool is_water(int2 p) {
   float m = depth_mark(p);
-  return m > 0.1875 && m < 0.3125;
+  return m > 0.21875 && m < 0.3125;
+}
+bool is_interior(int2 p) {
+  float m = depth_mark(p);
+  return m > 0.15625 && m <= 0.21875;
 }
 bool is_no_fx(int2 p) { return depth_mark(p) >= 0.3125; }
 bool is_actor(int2 p) {
@@ -820,7 +829,7 @@ bool is_actor(int2 p) {
 }
 bool is_terrain(int2 p) {
   float m = depth_mark(p);
-  return m >= 0.09 && m <= 0.1875;
+  return m >= 0.09 && m <= 0.15625;
 }
 
 // Normal-oriented hemisphere SSAO. The Voodoo W depth steps by ~2.4e-4 of the distance, so normals
@@ -1203,15 +1212,23 @@ float gi_depth(int2 q) {
   return p_lin.Load(int3((float2(q) + 0.5) * (p_fx.x / p_ao2.x), 0));
 }
 float3 gi_pos(int2 q, float d) { return ray_at(game_xy((float2(q) + 0.5) * p_fx.x)) * d; }
+// Depth of a bounce receiver: water (negative linear depth) neither occludes nor emits bounce light,
+// but with GiWater it still receives it. Excluding it as a receiver too left the swamp's semi-solid
+// water sheets unlit inside the lit terrain, a tone step along their straight polygon edges (user
+// s446/s460, gone with GI off s463-s466, 2026-11-15).
+float gi_rdepth(int2 q) {
+  float d = gi_depth(q);
+  return p_gi2.z != 0 ? abs(d) : d;
+}
 
 float4 ps_gi(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
-  float d = gi_depth(p);
+  float d = gi_rdepth(p);
   float3 sum = 0;
   if (d > 0.0 && d < p_gi.w) {
     float3 P = gi_pos(p, d);
-    float dr = gi_depth(p + int2(1, 0)), dl = gi_depth(p - int2(1, 0));
-    float du = gi_depth(p - int2(0, 1)), dd = gi_depth(p + int2(0, 1));
+    float dr = gi_rdepth(p + int2(1, 0)), dl = gi_rdepth(p - int2(1, 0));
+    float du = gi_rdepth(p - int2(0, 1)), dd = gi_rdepth(p + int2(0, 1));
     bool use_r = dr > 0 && (dl <= 0 || abs(dr - d) < abs(d - dl));
     bool use_d = dd > 0 && (du <= 0 || abs(dd - d) < abs(d - du));
     if ((use_r || dl > 0) && (use_d || du > 0)) {
@@ -1264,14 +1281,14 @@ float4 ps_gi(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
 float4 ps_gi_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
-  float d = gi_depth(p);
+  float d = gi_rdepth(p);
   float3 sum = 0;
   float wsum = 0;
   if (d > 0.0) {
     [unroll] for (int y = -1; y <= 2; ++y)
       [unroll] for (int x = -1; x <= 2; ++x) {
         int2 q = p + int2(x, y);
-        float dq = gi_depth(q);
+        float dq = gi_rdepth(q);
         float w = dq > 0.0 ? saturate(1.0 - abs(dq - d) / (0.03 * d)) : 0.0;
         sum += p_src.Load(int3(q, 0)).rgb * w;
         wsum += w;
@@ -1291,7 +1308,7 @@ float3 gi_at(int2 p) {
   float wsum = 0;
   [unroll] for (int k = 0; k < 4; ++k) {
     int2 o = int2(k & 1, k >> 1);
-    float dq = gi_depth(q + o);
+    float dq = gi_rdepth(q + o);
     float wb = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) + 1e-3;
     float w = dq > 0.0 ? wb * saturate(1.0 - abs(dq - d) / (0.03 * d)) : 0.0;
     sum += p_gi_tex.Load(int3(q + o, 0)).rgb * w;
@@ -1593,10 +1610,13 @@ bool same_surface(float3 Q, float3 P, float3 N0) {
   return all(N0 == 0) || abs(dot(v, N0)) < 0.4 * length(v);
 }
 float3 shade_normal(int2 p, float d, float3 P) {
-  if (p_fx2.z <= 0) {  // The original normal (0dedcf8): forward differences over 2 pixels.
-    float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
-    if (dr <= 0.0 || dd <= 0.0) return float3(0, 0, 1);
-    float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
+  if (p_fx2.z <= 0) {
+    // 2-pixel differences as in 0dedcf8, but per axis from the side with the smaller depth jump:
+    // forward-only differences crossed the step at the swamp water's polygon edges, so a 1-2 px line
+    // of terrain took a normal turned from the sun and the full facing shade (user s446, debug view 4
+    // s453, 2026-11-15). On continuous surfaces both sides agree and nothing changes.
+    float3 N = local_normal(p, d, P);
+    if (all(N == 0)) return float3(0, 0, 1);
     return dot(N, P) > 0 ? -N : N;
   }
   float px_per_world = p_proj.y / (p_screen.y * d);
@@ -1650,7 +1670,17 @@ static const float kBackFaceBias = 30.0 / 16000.0;
 float sun_shadow(int2 p, out float3 dbg) {
   dbg = 0;
   float d = view_depth(p);
-  if (d <= 0.0 || is_water(p) || is_no_fx(p)) return 0.0;
+  // Water takes cast shadows (ShadowOnWater): skipping it cut tree shadows along the straight polygon
+  // edges of the swamp's semi-solid water sheets (user s468/s470, 2026-11-15).
+  bool water = is_water(p);
+  if (d <= 0.0 || is_no_fx(p) || (water && p_gi2.w == 0)) return 0.0;
+  // InteriorShadow: indoors, the interior's own surfaces are fully in the building's shadow: missing
+  // roof casters let brief sun patches onto the church's upper walls and altar (s480 vs s481, 3 s
+  // apart); this also drops the sun through doors and windows (user 2026-11-15: correct).
+  if (p_info.y != 0 && is_interior(p)) {
+    dbg = float3(1, 0, 0);
+    return 1.0;
+  }
   // u9.exe's daylight is a flat ambient with no sun direction term (RE_NOTES M11), so faces turned
   // from the sun are as bright as lit ones: they lose p_fx2.y of the light here, ramping in over ~14
   // degrees of grazing light. Terrain keeps it past the shadow range because terrain never fades out
@@ -1664,7 +1694,7 @@ float sun_shadow(int2 p, out float3 dbg) {
   // Characters (actor mark, only drawn with ActorSelfShadow > 0): no facing shade. Their normals come
   // from the depth buffer, one flat normal per low-poly face, so the body showed its polygons as
   // separately shaded triangles (user s430, 2026-11-14); cast shadows from others still apply.
-  if (is_actor(p)) facing = 1.0;
+  if (is_actor(p) || water) facing = 1.0;  // Water is flat and lit by the game as a whole.
   dbg.b = facing;
   float dist_fade = 1.0 - smoothstep(p_sh.z, p_sh_dir.w, d);
   // SunFacing 1 without the terrain extension is the original formula (0dedcf8), taken verbatim below.
@@ -2029,6 +2059,26 @@ float4 ps_downsample(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
 
 float4 ps_copy(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   return scene.Load(int3(pos.xy, 0));
+}
+
+// Contrast-adaptive sharpening of the TAA result (after AMD FidelityFX CAS): a negative-lobe cross
+// filter whose strength drops where the neighborhood is already near black or white, so edges do not
+// ring and the jaggies TAA removed do not come back. present_params.z: 0..1.
+float4 ps_sharpen(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  uint w, h;
+  scene.GetDimensions(w, h);
+  int2 hi = int2(w, h) - 1;
+  float3 b = scene.Load(int3(clamp(p + int2(0, -1), 0, hi), 0)).rgb;
+  float3 d = scene.Load(int3(clamp(p + int2(-1, 0), 0, hi), 0)).rgb;
+  float3 e = scene.Load(int3(p, 0)).rgb;
+  float3 f = scene.Load(int3(clamp(p + int2(1, 0), 0, hi), 0)).rgb;
+  float3 g = scene.Load(int3(clamp(p + int2(0, 1), 0, hi), 0)).rgb;
+  float3 mn = min(min(min(b, d), min(f, g)), e);
+  float3 mx = max(max(max(b, d), max(f, g)), e);
+  float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
+  float3 wt = amp * (-1.0 / lerp(8.0, 5.0, present_params.z));
+  return float4(saturate((wt * (b + d + f + g) + e) / (1.0 + 4.0 * wt)), 1);
 }
 
 // LFB read: one source texel per game pixel, floor((p + 0.5) * src / game) in exact integers, the

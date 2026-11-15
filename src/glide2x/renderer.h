@@ -95,6 +95,10 @@ class Renderer {
   void set_terrain(bool on) {
     if (terrain_ != on) terrain_ = on, dirty_ = true;
   }
+  // Draws while set carry the INTERIOR depth mark: indoors they are fully in the building's shadow.
+  void set_interior_obj(bool on) {
+    if (interior_obj_ != on) interior_obj_ = on, dirty_ = true;
+  }
   void dump_note(const char* fmt, ...);  // Appends a line to the running frame dump.
 
   // Camera of this frame for post-processing (post.cpp): projection from the first mesh drawn, view
@@ -425,7 +429,8 @@ class Renderer {
   bool tex_arrays_on_ = true, tex_array_key_down_ = false;
   bool snap_array_ = false, snap_for_res_ = false;  // snap_ uses TEX_ARRAY; snapshot() is for res_push.
   uint32_t cur_slice_ = 0;  // bound_* above match the context.
-  Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_;
+  Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_,
+      ps_sharpen_;
   Com<ID3D11InputLayout> layout_;
   Com<ID3D11Buffer> vb_, cb_draw_, cb_fog_, cb_present_, cb_backdrop_, cb_lfb_pick_;
   Com<ID3D11RasterizerState> raster_;
@@ -496,6 +501,7 @@ class Renderer {
   void dump_note_caller();
   std::string dump_;
   float dump_x_[2]{}, dump_y_[2]{}, dump_oow_[2]{}, dump_a_[2]{};
+  float dump_rgb_[4]{};  // Iterated color brightness (r+g+b)/3: min, max, sum, count.
   float dump_st_[2][4]{};  // Per TMU: s min, t min, s max, t max (Glide texel units, sow / oow).
   uint8_t fog_table_[64]{};
   bool fog_set_ = false;
@@ -552,6 +558,7 @@ class Renderer {
   bool no_fx_ = false;
   bool actor_ = false;
   bool terrain_ = false;
+  bool interior_obj_ = false;
   // Camera depth where the rasterizer's distance fade of objects starts (vertex alpha, still writing
   // depth); 0 until a faded draw was seen. Sun shadows end before it.
   float object_fade_start_ = 0.0f;
@@ -632,6 +639,7 @@ class Renderer {
   float sun_world_[3]{}, sun_color_[3]{};
   void read_sun();
   bool sun_view(float out[3]) const;
+  bool interior() const;  // Camera in an interior portal space (post.cpp).
   float sun_strength() const;
   float shadow_sun() const;  // Sun shadow strength, 0 at the horizon (post.cpp).
   static constexpr uintptr_t kSkyObject = 0x13206d8;
@@ -680,8 +688,9 @@ class Renderer {
   Com<ID3D11PixelShader> ps_gi_color_, ps_gi_color_ms_, ps_gi_, ps_gi_blur_, ps_ssr_, ps_ssr_ms_;
   bool fx_target(FxTarget& t, UINT w, UINT h, DXGI_FORMAT f);
   void dump_reset_bounds() {
-    dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;
-    dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;
+    dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = dump_rgb_[0] = 1e30f;
+    dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = dump_rgb_[1] = -1e30f;
+    dump_rgb_[2] = dump_rgb_[3] = 0.0f;
     for (auto& r : dump_st_) r[0] = r[1] = 1e30f, r[2] = r[3] = -1e30f;
   }
   void dump_fog_table(const char* what);

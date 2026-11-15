@@ -32,6 +32,7 @@ struct Config {
   // to replace MSAA / InternalScale (MSAA=1, InternalScale=1); needs SeparateUI so the HUD is not jittered.
   bool taa = false;
   float taa_history = 0.9f;  // [Graphics] TaaHistory: history weight per frame (0.5..0.97).
+  float taa_sharpen = 0.5f;  // [Graphics] TaaSharpen: contrast-adaptive sharpening of the TAA result (0 = off..1).
   // Hor+ widescreen: the game's viewport width follows the display aspect at the 4:3 vertical FOV.
   bool widescreen = true;
   bool separate_ui = true; // HUD/UI in its own non-antialiased layer at output resolution.
@@ -115,6 +116,10 @@ struct Config {
   float gi_radius = 400.0f;
   float gi_distance = 8000.0f;
   float gi_sky = 0.5f;  // GiSky: weight of the light from samples that reach the open sky (0..2).
+  bool gi_water = true;  // [Post] GiWater: water surfaces receive bounce light (never occlude or emit it).
+  bool shadow_on_water = true;  // [Post] ShadowOnWater: water surfaces receive sun cast shadows.
+  // [Post] InteriorShadow: indoors, interior surfaces are fully in shadow (no sun through openings).
+  bool interior_shadow = true;
   // [Post] Tonemap: bloom and rays added in linear light over the inverse of a tone curve (identity up
   // to ToneKnee, a soft shoulder above), so highlights roll off instead of clipping; Exposure scales it.
   bool tonemap = true;
@@ -147,6 +152,7 @@ struct Config {
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
   int preset = 0;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
+  bool trace_lighting = false;  // [Debug] TraceLighting: game vertex relights per second (lighting_budget.cpp).
   // Hotkeys stay off F1-F12 (the HUD item slots) and off everything bound in the game's keymaps
   // (Default.kmp, KEYMAP.NEW): keypad * / -, Scroll Lock, Insert, Home, End are free.
   int post_key = 0x6a;        // VK_MULTIPLY (keypad *): toggle post-processing in game (A/B comparisons).

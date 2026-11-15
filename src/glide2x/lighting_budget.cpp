@@ -31,15 +31,41 @@ int g_deferred = 0;
 uint64_t g_deferred_total = 0;
 DWORD g_last_log = 0;
 
-// stdcall from the stub; lighting = esi (the engine's lighting object).
-bool __stdcall allow(const uint8_t* lighting) {
+uint32_t g_new = 0, g_lit = 0, g_held = 0;  // TraceLighting counts since the last log line.
+DWORD g_trace_tick = 0;
+
+void trace_log() {
+  const DWORD t = GetTickCount();
+  if (t - g_trace_tick < 1000) return;
+  if (g_trace_tick) U9R_LOG("lighting: 1 s: relit never-lit %u, relit lit %u, deferred %u", g_new, g_lit, g_held);
+  g_trace_tick = t;
+  g_new = g_lit = g_held = 0;
+}
+
+// stdcall from the stub for every geometry past the engine's gate; lighting = esi (the engine's
+// lighting object), lit = geometry cache +0 bit 1 (lit at least once).
+bool __stdcall allow(const uint8_t* lighting, uint32_t lit) {
+  const bool trace = config().trace_lighting;
+  if (trace) trace_log();
+  if (!lit) {
+    if (trace) ++g_new;
+    return true;
+  }
+  if (config().lighting_budget <= 0) {
+    if (trace) ++g_lit;
+    return true;
+  }
   const int used = *reinterpret_cast<const int*>(lighting + 0x88);
   const uint32_t frame = glide::renderer().frame_index();
   if (frame != g_frame) {
     g_frame = frame;
     g_used_at_frame_start = used;
   }
-  if (used - g_used_at_frame_start < config().lighting_budget) return true;
+  if (used - g_used_at_frame_start < config().lighting_budget) {
+    if (trace) ++g_lit;
+    return true;
+  }
+  if (trace) ++g_held;
   ++g_deferred_total;
   if (frame_trace::enabled()) frame_trace::count_light_deferred();
   const DWORD t = GetTickCount();
@@ -52,11 +78,12 @@ bool __stdcall allow(const uint8_t* lighting) {
 
 __declspec(naked) void gate_stub() {
   __asm {
-    test byte ptr [edi], 2
-    jz relight
     push eax
     push ecx
     push edx
+    movzx eax, byte ptr [edi]
+    and eax, 2
+    push eax
     push esi
     call allow
     test al, al
@@ -76,7 +103,7 @@ __declspec(naked) void gate_stub() {
 }  // namespace
 
 void install() {
-  if (config().lighting_budget <= 0) return;
+  if (config().lighting_budget <= 0 && !config().trace_lighting) return;
   static const uint8_t k_gate_end[] = {0x8b, 0x45, 0xe4, 0x85, 0xc0};  // mov eax, [ebp-0x1c]; test eax, eax
   uint8_t jmp[5] = {0xe9};
   const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&gate_stub) - (0x4d76c4 + 5));

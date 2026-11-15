@@ -147,6 +147,8 @@ bool Renderer::init_device() {
   device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps_backdrop_);
   device_->CreatePixelShader(psd->GetBufferPointer(), psd->GetBufferSize(), nullptr, &ps_downsample_);
   device_->CreatePixelShader(psc->GetBufferPointer(), psc->GetBufferSize(), nullptr, &ps_copy_);
+  if (auto pssh = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_sharpen", "ps_5_0"))
+    device_->CreatePixelShader(pssh->GetBufferPointer(), pssh->GetBufferSize(), nullptr, &ps_sharpen_);
   device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vs_);
   device_->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &ps_);
   device_->CreateVertexShader(vsp->GetBufferPointer(), vsp->GetBufferSize(), nullptr, &vs_present_);
@@ -659,6 +661,7 @@ void Renderer::snapshot() {
   if (no_fx_ && !cur_ui_) s.c.flags[0] |= 2048;  // NO_FX in the shader
   if (actor_ && !cur_ui_) s.c.flags[0] |= 4096;  // ACTOR
   if (terrain_ && !cur_ui_) s.c.flags[0] |= 8192;  // TERRAIN
+  if (interior_obj_ && !cur_ui_) s.c.flags[0] |= 16384;  // INTERIOR
   bool array = false;
   uint32_t slice = 0;
   if (snap_for_res_ && tex_arrays_on_ && s.srv[0] && !s.ui && !s.backdrop) {
@@ -858,14 +861,14 @@ void Renderer::flush_verts() {
     const auto& c = snap_.c;
     const auto& t = snap_info_.tex;
     dump_note("b%-4u ui=%u v=%-5zu dm=%d dk=%02x bl=%08x fog=%u at=%u/%.0f cc=%u/%u/%u/%u ac=%u/%u/%u/%u tc0=%u/%u "
-              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x st0=%.4g..%.4g,%.4g..%.4g t1=%x lod%d-%d asp%d fmt%d smp1=%02x st1=%.4g..%.4g,%.4g..%.4g x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f water=%u c=%s",
+              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x st0=%.4g..%.4g,%.4g..%.4g t1=%x lod%d-%d asp%d fmt%d smp1=%02x st1=%.4g..%.4g,%.4g..%.4g x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f rgb=%.0f..%.0f avg %.0f water=%u c=%s",
               dump_batch_++, snap_.ui, verts_.size(), snap_info_.depth_mode, snap_.depth, snap_.blend, c.flags[2], c.flags[1],
               c.misc[0], c.cc[0], c.cc[1], c.cc[2], c.cc[3], c.ac[0], c.ac[1], c.ac[2], c.ac[3], c.tc0[0], c.tc0[2],
               t[0].addr, t[0].large_lod, t[0].small_lod, t[0].aspect, t[0].format, t[0].min_filter, snap_.sampler[0],
               dump_st_[0][0], dump_st_[0][2], dump_st_[0][1], dump_st_[0][3],
               t[1].addr, t[1].large_lod, t[1].small_lod, t[1].aspect, t[1].format, snap_.sampler[1],
               dump_st_[1][0], dump_st_[1][2], dump_st_[1][1], dump_st_[1][3], dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1], dump_a_[0], dump_a_[1],
-              (c.flags[0] >> 10) & 1, dump_caller_);
+              dump_rgb_[0], dump_rgb_[1], dump_rgb_[3] > 0 ? dump_rgb_[2] / dump_rgb_[3] : 0.0f, (c.flags[0] >> 10) & 1, dump_caller_);
     dump_reset_bounds();
     dump_caller_[0] = 0;
   }
@@ -1046,6 +1049,9 @@ void Renderer::push(const GrVertex& v) {
     dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
     dump_oow_[0] = std::min(dump_oow_[0], v.oow), dump_oow_[1] = std::max(dump_oow_[1], v.oow);
     dump_a_[0] = std::min(dump_a_[0], v.a), dump_a_[1] = std::max(dump_a_[1], v.a);
+    const float lum = (v.r + v.g + v.b) / 3.0f;
+    dump_rgb_[0] = std::min(dump_rgb_[0], lum), dump_rgb_[1] = std::max(dump_rgb_[1], lum);
+    dump_rgb_[2] += lum, dump_rgb_[3] += 1.0f;
     if (v.oow > 0.0f)
       for (int i = 0; i < 2; ++i) {
         const float s = v.tmuvtx[i].sow / v.oow, t = v.tmuvtx[i].tow / v.oow;
@@ -1681,17 +1687,20 @@ void Renderer::compose() {
   post_time(kPmComposite);  // Closes the frame's marks when post_run returned early.
   shadow_casters_.clear();  // Recorded by mesh_path for this frame only.
   if (!post && msaa_ > 1) ctx_->ResolveSubresource(scene_resolve_.Get(), 0, scene_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-  float params[4] = {1.0f / gamma_, float(scale_), 0, 0};
+  float params[4] = {1.0f / gamma_, float(scale_), config().taa_sharpen, 0};
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx_->Map(cb_present_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     std::memcpy(m.pData, params, sizeof(params));
     ctx_->Unmap(cb_present_.Get(), 0);
   }
-  ID3D11ShaderResourceView* scene = taa_resolve(post ? post_srv_.Get() : scene_srv_.Get());
+  ID3D11ShaderResourceView* color = post ? post_srv_.Get() : scene_srv_.Get();
+  ID3D11ShaderResourceView* scene = taa_resolve(color);
+  // Sharpening only on the TAA result at output size (InternalScale 1).
+  const bool sharpen = scene != color && scale_ == 1 && ps_sharpen_ && config().taa_sharpen > 0.0f;
   D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, final_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
-  draw_fullscreen(scene, scale_ > 1 ? ps_downsample_.Get() : ps_copy_.Get(),
+  draw_fullscreen(scene, scale_ > 1 ? ps_downsample_.Get() : sharpen ? ps_sharpen_.Get() : ps_copy_.Get(),
                   point_clamp_.Get());
   if (ui_used_) draw_fullscreen(ui_srv_.Get(), ps_copy_.Get(), point_clamp_.Get(), premultiplied_.Get());
 }
