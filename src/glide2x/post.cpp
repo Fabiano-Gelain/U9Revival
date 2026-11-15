@@ -249,8 +249,11 @@ void Renderer::post_targets() {
     td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     if (SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &sky_tex_)))
       device_->CreateShaderResourceView(sky_tex_.Get(), nullptr, &sky_srv_);
-    // Fog color from a ~160 px wide copy of the sky: smooth, no cloud detail on distant terrain.
-    sky_mip_fog_ = std::max(0.0f, std::log2(float(rt_w_) / 160.0f));
+    // Fog color from a ~24 px wide copy of the sky: only its broad tone. Above the horizon fog_tint
+    // reads the sky at the fragment's own pixel, so at 160 px the clouds behind fogged buildings and
+    // hills showed through them like a reflection, plainly in rain (dense near fog, dark contrasty
+    // clouds; user s431/s432, 2026-11-14).
+    sky_mip_fog_ = std::max(0.0f, std::log2(float(rt_w_) / 24.0f));
   }
   post_sync_fog();
 }
