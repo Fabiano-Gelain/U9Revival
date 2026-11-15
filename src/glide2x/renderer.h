@@ -318,6 +318,12 @@ class Renderer {
   void fog_view_update();  // Extended fog constants from this frame's camera, for the next frame.
   void bind_target(int target);
   void dump_poll();
+  // taa.cpp
+  bool taa_init();
+  void taa_targets();
+  // History-blended scene for this frame (once per frame; compose() may run more than once).
+  ID3D11ShaderResourceView* taa_resolve(ID3D11ShaderResourceView* color);
+  void taa_frame_end();
 
   template <class T>
   using Com = Microsoft::WRL::ComPtr<T>;
@@ -640,6 +646,20 @@ class Renderer {
   FxTarget fx_rays_, fx_rays2_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
   // Sky tile seams (ps_sky_seam): tile ids written while the dome draws, then the blurred seams.
   FxTarget fx_skyid_, fx_sky_;
+  // Temporal AA: two float16 histories at the scene target size, read one / write the other.
+  FxTarget taa_hist_[2];
+  Com<ID3D11PixelShader> ps_taa_, ps_taa_ms_;
+  Com<ID3D11Buffer> cb_taa_;
+  int taa_cur_ = 0;
+  bool taa_hist_valid_ = false;
+  bool taa_world_prev_ = false;   // The previous frame drew the 3D world: this one is jittered.
+  bool taa_jittered_ = false;     // This frame's scene was drawn with taa_jit_.
+  uint32_t taa_phase_ = 0;
+  bool taa_resolved_ = false;     // Resolved this frame (read_back composes before swap does).
+  ID3D11ShaderResourceView* taa_out_ = nullptr;
+  float taa_jit_[2]{};
+  bool taa_prev_valid_ = false;
+  View taa_prev_view_{};
   Com<ID3D11PixelShader> ps_sky_id_, ps_sky_seam_, ps_sky_seam_ms_;
   Com<ID3D11Buffer> cb_sky_id_;
   std::vector<ID3D11ShaderResourceView*> sky_tiles_;  // This frame's tile textures (id = index + 1).

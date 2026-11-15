@@ -211,6 +211,7 @@ bool Renderer::init_device() {
   overlay_ready_ = overlay_.init(device_.Get());
   overlay_mode_ = config().overlay ? 1 : 0;
   if (!post_init()) U9R_LOG("d3d11: post-processing unavailable");
+  if (!taa_init()) U9R_LOG("d3d11: temporal AA unavailable");
   uint8_t zero_fog[64] = {};
   fog_table(zero_fog);
   return true;
@@ -326,6 +327,7 @@ bool Renderer::create_targets(HWND hwnd) {
     device_->CreateShaderResourceView(depth_.Get(), &sv, &depth_srv_);
   }
   post_targets();
+  taa_targets();
 
   td.Width = scene_w_;
   td.Height = scene_h_;
@@ -425,6 +427,8 @@ void Renderer::release_targets() {
   post_.Reset();
   post_rtv_.Reset();
   post_srv_.Reset();
+  taa_hist_[0] = taa_hist_[1] = FxTarget{};
+  taa_hist_valid_ = false;
   ao_[0] = AoTargets{};
   ao_[1] = AoTargets{};
   sky_tex_.Reset();
@@ -536,7 +540,9 @@ void Renderer::bind_vs(bool res) {
 void Renderer::bind_target(int target) {
   if (bound_target_ == target) return;
   if (target == 1) {
-    D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
+    // Temporal AA jitter (taa.cpp): fractional viewport origins shift the rasterized scene by a
+    // sub-pixel amount; zero when TAA is off or the previous frame had no world.
+    D3D11_VIEWPORT vp{taa_jit_[0], taa_jit_[1], float(rt_w_), float(rt_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
     ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), dsv_.Get());
   } else {
@@ -1681,10 +1687,11 @@ void Renderer::compose() {
     std::memcpy(m.pData, params, sizeof(params));
     ctx_->Unmap(cb_present_.Get(), 0);
   }
+  ID3D11ShaderResourceView* scene = taa_resolve(post ? post_srv_.Get() : scene_srv_.Get());
   D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, final_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
-  draw_fullscreen(post ? post_srv_.Get() : scene_srv_.Get(), scale_ > 1 ? ps_downsample_.Get() : ps_copy_.Get(),
+  draw_fullscreen(scene, scale_ > 1 ? ps_downsample_.Get() : ps_copy_.Get(),
                   point_clamp_.Get());
   if (ui_used_) draw_fullscreen(ui_srv_.Get(), ps_copy_.Get(), point_clamp_.Get(), premultiplied_.Get());
 }
@@ -1753,6 +1760,7 @@ void Renderer::swap() {
 
   compose();
   fog_view_update();
+  taa_frame_end();
   post_frame_end();
   if (dump_active_ && probe_file_ != INVALID_HANDLE_VALUE) probe_frame_end();
   float black[4] = {0, 0, 0, 1};

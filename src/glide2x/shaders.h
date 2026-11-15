@@ -1869,6 +1869,134 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   }
   return c;
 }
+
+// Temporal anti-aliasing (taa.cpp). The scene is drawn with a sub-pixel viewport jitter that changes
+// every frame; each pixel blends its new sample into the history reprojected from the previous frame's
+// camera (depth + both camera matrices), the history clipped to the new 3x3 neighborhood so moving
+// characters, water and disocclusions do not smear.
+cbuffer Taa : register(b8) {
+  float4 t_inv0, t_inv1, t_inv2;     // camera -> world rows (3x3), this frame
+  float4 t_cam;                      // xyz: camera world position, w: 1 = both frames have a camera
+  float4 t_prev0, t_prev1, t_prev2;  // world -> camera rows of the previous frame (w: translation)
+  float4 t_proj;                     // this frame's projection (camera +8, +0xc, +0xa4, +0xa8)
+  float4 t_pproj;                    // previous frame's projection
+  float4 t_screen;                   // game px per target px (x, y), game height if lower-left origin, w: Voodoo depth
+  float4 t_size;                     // target w, h, 1 / w, 1 / h
+  float4 t_jit;                      // xy: this frame's jitter (target px), z: history weight, w: history valid
+  float4 t_depth;                    // x: oow scale (far / 65535)
+};
+Texture2D<float4> t_color : register(t26);
+Texture2D<float4> t_hist : register(t27);
+
+float taa_depth(int2 p) {
+  float v = depth_at(p);
+  if (v <= 0.0) return 0.0;
+  float oow = v;
+  if (t_screen.w != 0) {
+    uint wf = (uint)round((1.0 - v) * 65536.0) - 1;
+    if (wf >= 0xffff) return 0.0;
+    uint e = wf >> 12;
+    oow = ((1u << (31 - e)) | ((~wf & 0xfff) << (19 - e)) | (1u << (18 - e))) / 4294967296.0;
+  }
+  // Sky and the HUD plane (1/w ~ 0.01) count as infinitely far: reprojected by rotation only.
+  return (oow > 0.0 && oow < 2e-3) ? t_depth.x / oow : 0.0;
+}
+
+// Unjittered target position u (px) at camera depth d (0 = direction only) -> its position in the
+// previous frame (px); false when it was behind that camera.
+bool taa_reproject(float2 u, float d, out float2 prev) {
+  float2 g = u * t_screen.xy;
+  if (t_screen.z != 0) g.y = t_screen.z - g.y;
+  float3 ray = float3((g.x - t_proj.z) / t_proj.x, 1.0, (t_proj.w - g.y) / t_proj.y);
+  float3 w = float3(dot(t_inv0.xyz, ray), dot(t_inv1.xyz, ray), dot(t_inv2.xyz, ray));
+  float3 q;
+  if (d > 0.0) {
+    float3 P = t_cam.xyz + w * d;
+    q = float3(dot(t_prev0.xyz, P) + t_prev0.w, dot(t_prev1.xyz, P) + t_prev1.w, dot(t_prev2.xyz, P) + t_prev2.w);
+  } else {
+    q = float3(dot(t_prev0.xyz, w), dot(t_prev1.xyz, w), dot(t_prev2.xyz, w));
+  }
+  prev = u;
+  if (q.y <= 1e-3) return false;
+  float2 gp = float2(t_pproj.x * q.x / q.y + t_pproj.z, t_pproj.w - t_pproj.y * q.z / q.y);
+  if (t_screen.z != 0) gp.y = t_screen.z - gp.y;
+  prev = gp / t_screen.xy;
+  return true;
+}
+
+float3 to_ycocg(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * (c.r - c.b), 0.5 * c.g - 0.25 * (c.r + c.b)); }
+float3 from_ycocg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+// History with a 5-tap Catmull-Rom filter: bilinear history would soften the image a little more
+// every frame it is reprojected by a fraction of a pixel.
+float3 taa_history(float2 uv) {
+  float2 sp = uv * t_size.xy;
+  float2 tc = floor(sp - 0.5) + 0.5;
+  float2 f = sp - tc;
+  float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  float2 w3 = f * f * (-0.5 + 0.5 * f);
+  float2 w12 = w1 + w2;
+  float2 t0 = (tc - 1.0) * t_size.zw, t3 = (tc + 2.0) * t_size.zw, t12 = (tc + w2 / w12) * t_size.zw;
+  float3 r = t_hist.SampleLevel(p_lin_smp, float2(t12.x, t0.y), 0).rgb * (w12.x * w0.y) +
+             t_hist.SampleLevel(p_lin_smp, float2(t0.x, t12.y), 0).rgb * (w0.x * w12.y) +
+             t_hist.SampleLevel(p_lin_smp, t12, 0).rgb * (w12.x * w12.y) +
+             t_hist.SampleLevel(p_lin_smp, float2(t3.x, t12.y), 0).rgb * (w3.x * w12.y) +
+             t_hist.SampleLevel(p_lin_smp, float2(t12.x, t3.y), 0).rgb * (w12.x * w3.y);
+  float ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(r / ws, 0.0);
+}
+
+float4 ps_taa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  int2 hi = int2(t_size.xy) - 1;
+  float3 cur = t_color.Load(int3(p, 0)).rgb;
+  float3 m1 = 0, m2 = 0, mn = 1e9, mx = -1e9;
+  // Motion of the nearest surface in the 3x3: edges of foreground objects keep their own motion
+  // instead of taking the background's (less flicker along silhouettes while turning).
+  float best = 1e30;
+  int2 bo = 0;
+  [unroll] for (int y = -1; y <= 1; ++y) {
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      int2 q = clamp(p + int2(x, y), 0, hi);
+      float3 c = to_ycocg(t_color.Load(int3(q, 0)).rgb);
+      m1 += c;
+      m2 += c * c;
+      mn = min(mn, c);
+      mx = max(mx, c);
+      float d = taa_depth(q);
+      float k = d > 0.0 ? d : 1e29;
+      if (k < best) best = k, bo = int2(x, y);
+    }
+  }
+  float3 mu = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mu * mu, 0.0));
+  float3 lo = max(mn, mu - 1.25 * sigma), up = min(mx, mu + 1.25 * sigma);
+
+  bool valid = t_jit.w != 0;
+  float2 hp = pos.xy;
+  if (t_cam.w != 0) {
+    float2 un = pos.xy + float2(bo) - t_jit.xy;  // Unjittered position of the chosen neighbor.
+    float2 prev;
+    valid = taa_reproject(un, best < 1e29 ? best : 0.0, prev) && valid;
+    hp = pos.xy - (un - prev);
+  }
+  float2 huv = hp * t_size.zw;
+  valid = valid && all(huv >= 0.0) && all(huv <= 1.0);
+  if (!valid) return float4(cur, 1);
+
+  float3 h = to_ycocg(taa_history(huv));
+  float3 c0 = 0.5 * (lo + up), e = 0.5 * (up - lo) + 1e-4;
+  float3 v = h - c0;
+  float3 a = abs(v / e);
+  float m = max(a.x, max(a.y, a.z));
+  if (m > 1.0) h = c0 + v / m;
+  h = from_ycocg(h);
+  // Luminance-weighted blend: a lone bright sample (sparkle on water, a thin lit edge) cannot pump
+  // the whole pixel for one frame.
+  float wc = (1.0 - t_jit.z) / (1.0 + to_ycocg(cur).x), wh = t_jit.z / (1.0 + to_ycocg(h).x);
+  return float4((cur * wc + h * wh) / (wc + wh), 1);
+}
 )hlsl";
 
 // Present and LFB-write passes: full-screen triangle sampling one texture.

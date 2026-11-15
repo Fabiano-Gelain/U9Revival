@@ -140,7 +140,7 @@ void Renderer::fx_mask_draw(UINT count, UINT first) {
     ctx_->ClearRenderTargetView(fx_mask_.rtv.Get(), zero);
     fx_mask_drawn_ = true;
   }
-  D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
+  D3D11_VIEWPORT vp{taa_jit_[0], taa_jit_[1], float(rt_w_), float(rt_h_), 0, 1};  // Same jitter as the scene.
   ctx_->RSSetViewports(1, &vp);
   ctx_->OMSetRenderTargets(1, fx_mask_.rtv.GetAddressOf(), nullptr);
   ctx_->OMSetBlendState(blend_max_.Get(), nullptr, 0xffffffff);
