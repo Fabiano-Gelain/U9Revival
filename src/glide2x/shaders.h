@@ -737,7 +737,8 @@ cbuffer Post : register(b5) {
   float4 p_ao3;     // x: GTAO thin-occluder compensation, y: contact ray length (world), z: contact shadows on, w: their end (camera depth)
   float4 p_casc[3]; // per cascade: light-space center x, y, 1 / half-size, texel size (world units)
   float4 p_planar;  // x: planar reflection drawn, y: its water height, z: height tolerance, w: depth clear value
-  float4 p_sky2;    // x: sky seam blur radius (seam-pass px, 0 = off), y: seam result valid, z: fx mask valid
+  float4 p_sky2;    // x: sky seam blur radius (seam-pass px, 0 = off), y: seam result valid, z: fx mask valid,
+                    // w: +1 terrain facing shade past the shadow range, +2 fog-aware shadow darkening
   float4 p_fx2;     // x: god rays over the sky while volumetric light runs, y: sun-facing shade weight, z: its normal radius (world), w: actor self-shadow bias (light depth)
 };
 #ifdef POST_MS
@@ -1592,6 +1593,12 @@ bool same_surface(float3 Q, float3 P, float3 N0) {
   return all(N0 == 0) || abs(dot(v, N0)) < 0.4 * length(v);
 }
 float3 shade_normal(int2 p, float d, float3 P) {
+  if (p_fx2.z <= 0) {  // The original normal (0dedcf8): forward differences over 2 pixels.
+    float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
+    if (dr <= 0.0 || dd <= 0.0) return float3(0, 0, 1);
+    float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
+    return dot(N, P) > 0 ? -N : N;
+  }
   float px_per_world = p_proj.y / (p_screen.y * d);
   int r = p_fx2.z > 0 ? (int)clamp(p_fx2.z * px_per_world, 2.0, 48.0) : 2;
   float3 N0 = local_normal(p, d, P);
@@ -1649,19 +1656,24 @@ float sun_shadow(int2 p, out float3 dbg) {
   // degrees of grazing light. Terrain keeps it past the shadow range because terrain never fades out
   // (ending it with the shadows drew a ring on the hills that followed the camera); objects there fade
   // by vertex alpha and get nothing, as before.
-  bool terrain = is_terrain(p);
+  bool terrain = is_terrain(p) && fmod(p_sky2.w, 2.0) >= 1.0;
   if (d >= p_sh_dir.w && !terrain) return 0.0;
   float3 P = view_pos(p, d);
   float3 N = shade_normal(p, d, P);
   float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
+  // Characters (actor mark, only drawn with ActorSelfShadow > 0): no facing shade. Their normals come
+  // from the depth buffer, one flat normal per low-poly face, so the body showed its polygons as
+  // separately shaded triangles (user s430, 2026-11-14); cast shadows from others still apply.
+  if (is_actor(p)) facing = 1.0;
   dbg.b = facing;
   float dist_fade = 1.0 - smoothstep(p_sh.z, p_sh_dir.w, d);
+  // SunFacing 1 without the terrain extension is the original formula (0dedcf8), taken verbatim below.
+  bool original = p_fx2.y >= 1.0 && !terrain;
+  if (original && facing <= 0.0) return dist_fade;
   float loss = p_fx2.y * (1.0 - facing) * (terrain ? 1.0 : dist_fade);
   float cast = 0.0;
   if (dist_fade > 0.0) {
-    // Finest cascade whose square holds the pixel (with a margin for the filter and normal offset);
-    // over its outer band it blends into the next one (or out after the last), so the change of
-    // resolution draws no line.
+    // Finest cascade whose square holds the pixel (with a margin for the filter and normal offset).
     float2 lw = float2(dot(p_sh0, float4(P, 1.0)), dot(p_sh1, float4(P, 1.0)));
     int ci = -1;
     float edge = 0.0;
@@ -1677,14 +1689,18 @@ float sun_shadow(int2 p, out float3 dbg) {
       // 2026-11-14, "o self shadow"): their nearest p_fx2.w of occluders (their own body) is ignored.
       float bias = max(is_actor(p) ? p_fx2.w : 0.0, back ? kBackFaceBias : 0.0);
       cast = cascade_cast(ci, P, off, bias);
-      if (edge > 0.8) {
-        float t = saturate((edge - 0.8) / 0.15);
-        cast = lerp(cast, ci < 2 ? cascade_cast(ci + 1, P, off, bias) : 0.0, t);
-      }
+      // The outer cascade fades out toward its edge instead of ending in a line.
+      if (ci == 2) cast *= saturate((0.95 - edge) / 0.15);
       cast = max(cast, contact_at(p));
       dbg.g = (ci + 1) / 3.0;
     }
+    if (original) {
+      dbg.r = cast;
+      return (1.0 - (1.0 - cast) * facing) * dist_fade;
+    }
     cast *= dist_fade;
+  } else if (original) {
+    return (1.0 - facing) * dist_fade;
   }
   dbg.r = cast;
   return 1.0 - (1.0 - cast) * (1.0 - loss);
@@ -1803,7 +1819,8 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   // The scene is already fogged (c = (1 - f) surface + f fog): only the surface part is shaded, so
   // c' = c (1 - k) + k f fog, with the frame's fog color (p_color).
   float k = sh * p_sh.x;
-  c.rgb = c.rgb * (1.0 - k) + k * (1.0 - vis) * p_color.rgb;
+  if (p_sky2.w >= 2.0) c.rgb = c.rgb * (1.0 - k) + k * (1.0 - vis) * p_color.rgb;
+  else c.rgb *= 1.0 - k * vis;
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
   float4 refl = 0;

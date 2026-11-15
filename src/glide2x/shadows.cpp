@@ -61,7 +61,7 @@ void Renderer::shadow_caster(uint32_t tri_base, uint32_t ntri, const float m[12]
 
 bool Renderer::shadows_on() const {
   return config().actor_shadows > 0.0f && !shadow_failed_ && res_ok_ && post_active() && sun_valid_ &&
-         shadow_sun() > 0.0f && !underwater_;
+         sun_strength() >= 0.5f && !underwater_;
 }
 
 void Renderer::shadow_view_fallback() {
@@ -302,11 +302,18 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
       const float rx = pj[0] * r / (q[1] - r), ry = pj[1] * r / (q[1] - r);
       return sx - rx > 0.0f && sx + rx < gw && sy - ry > 0.0f && sy + ry < gh;
     };
-    gpu_mesh::for_each_caster(frame_index_, [&](const gpu_mesh::Caster& c) {
-      if (c.age > 0 && proj_valid_ && object_fade_start_ > 0.0f && inside_view(c.center, c.radius)) {
+    const bool keep = cfg.shadow_keep_casters;
+    gpu_mesh::for_each_caster(frame_index_, keep, [&](const gpu_mesh::Caster& c) {
+      if (!keep && c.age > 600) return;
+      // Only after half a second on screen without being drawn: thousands of on-screen casters per
+      // 2 s missed a single frame's draw and were dropped, so their shadows (whole terrain cells too)
+      // flickered and showed as missing rectangles (TraceShadows, user s423/s426, 2026-11-14).
+      if (keep && c.age > 30 && proj_valid_ && object_fade_start_ > 0.0f && inside_view(c.center, c.radius)) {
         *c.last_cast = 0;
+        ++shadow_drops_;
         return;
       }
+      if (c.age > 0) ++shadow_kept_;
       const float dx = c.center[0] - cpos[0], dy = c.center[1] - cpos[1];
       if (std::sqrt(dx * dx + dy * dy) - c.radius > reach) return;
       ++statics;
@@ -328,10 +335,13 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   ctx_->Unmap(shadow_list_.Get(), 0);
   if (trace)
     U9R_LOG("shadows: actor meshes %zu (%u corners), static casters %u (%u corners, cutout %u corners in %zu textures of %zu), "
-            "list %s, cascades %.0f/%.0f/%.0f, view fallbacks %u, sun continuous %u / formula mismatch %u frames",
+            "list %s, cascades %.0f/%.0f/%.0f, view fallbacks %u, sun continuous %u / formula mismatch %u frames; "
+            "casters dropped on screen %u, kept off screen %u (since last line), superseded %u",
             shadow_casters_.size(), actor_corners, statics, opaque_n - actor_corners, n - opaque_n, cut_segments_.size(),
             shadow_cutouts_.size(), full ? "FULL" : "ok",
-            half[0], half[1], half[2], shadow_fallbacks_, sun_smooth_frames_, sun_mismatch_frames_);
+            half[0], half[1], half[2], shadow_fallbacks_, sun_smooth_frames_, sun_mismatch_frames_, shadow_drops_,
+            shadow_kept_, gpu_mesh::take_superseded());
+  if (trace) shadow_drops_ = shadow_kept_ = 0;
   if (!n) return false;
 
   const UINT stride = 8, offset = 0;

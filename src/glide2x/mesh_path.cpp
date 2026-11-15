@@ -662,10 +662,11 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
     }
   }
   const bool eligible = (g_fast_on || cfg.verify_mesh_path) && cfg.use_d3d11 && why == kMeshOk;
-  if (oc == kActor && cfg.use_d3d11) glide::renderer().set_actor(true);
+  const bool actor_mark = oc == kActor && cfg.use_d3d11 && cfg.actor_self_shadow > 0.0f;
+  if (actor_mark) glide::renderer().set_actor(true);
   // Terrain cells: objects without an entry (classify).
   const auto* cur = static_cast<const uint8_t*>(object_fade::current_object());
-  const bool terrain = oc == kStatic && cur && !at<const uint8_t*>(cur, 0x14) && cfg.use_d3d11;
+  const bool terrain = oc == kStatic && cur && !at<const uint8_t*>(cur, 0x14) && cfg.use_d3d11 && cfg.sun_facing_far;
   if (terrain) glide::renderer().set_terrain(true);
   if (oc == kBlob && glide::renderer().shadows_on()) {
     ++g_blobs_hidden;
@@ -680,7 +681,7 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   } else {
     draw_mesh(cam, mesh, false, oc == kStatic && cfg.scene_shadows && cfg.actor_shadows > 0.0f);
   }
-  if (oc == kActor && cfg.use_d3d11) glide::renderer().set_actor(false);
+  if (actor_mark) glide::renderer().set_actor(false);
   if (terrain) glide::renderer().set_terrain(false);
   if (probe) world_probe::mesh_end();
   stats_log();

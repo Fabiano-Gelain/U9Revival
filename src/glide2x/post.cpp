@@ -598,7 +598,8 @@ bool Renderer::post_run() {
   c.sun[2] = vol ? 2.0f : rays ? 1.0f : 0.0f;  // 2: volumetric light in the rays target.
   c.sun[3] = (uw ? cfg.underwater_rays : vol ? cfg.volumetric : cfg.god_rays) * sun_strength();
   c.fx2[0] = sky_rays ? cfg.god_rays * sun_strength() : 0.0f;
-  c.sky2[2] = fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
+  c.sky2[2] = cfg.fx_mask && fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
+  c.sky2[3] = (cfg.sun_facing_far ? 1.0f : 0.0f) + (cfg.shadow_fog_aware ? 2.0f : 0.0f);
   // Sky seams: radius in seam-pass pixels from the fraction of the screen height.
   if (cfg.sky_seam_blur > 0.0f && sky_ids_drawn_ && fx_sky_.rtv && fx_skyid_.srv && ps_sky_seam_ && ps_sky_seam_ms_) {
     c.sky2[0] = std::max(cfg.sky_seam_blur * float(ssr_h_), 2.0f);
@@ -651,7 +652,7 @@ bool Renderer::post_run() {
     if (c.uw3[1] > 0.0f && object_fade_start_ > 0.0f) c.uw3[1] = std::min(c.uw3[1], object_fade_start_ * 0.9f);
   }
   if (shadow) {
-    c.sh_info[0] = cfg.actor_shadows * shadow_sun();
+    c.sh_info[0] = cfg.actor_shadows * sun_strength();
     c.sh_info[1] = 1.0f / float(shadow_size_);
     c.sh_info[3] = cfg.shadow_softness;
     c.fx2[1] = cfg.sun_facing;

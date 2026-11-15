@@ -62,12 +62,16 @@ void load_post(Config& c, const wchar_t* path) {
   c.shadow_distance = std::clamp(float(_wtof(buf)), 200.0f, 8000.0f);
   GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"1.5", buf, MAX_PATH, path);
   c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
-  GetPrivateProfileStringW(L"Post", L"SunFacing", L"0.5", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"SunFacing", L"1", buf, MAX_PATH, path);
   c.sun_facing = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"SunFacingRadius", L"40", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"SunFacingRadius", L"0", buf, MAX_PATH, path);
   c.sun_facing_radius = std::clamp(float(_wtof(buf)), 0.0f, 200.0f);
   GetPrivateProfileStringW(L"Post", L"ActorSelfShadow", L"60", buf, MAX_PATH, path);
   c.actor_self_shadow = std::clamp(float(_wtof(buf)), 0.0f, 500.0f);
+  c.fx_mask = GetPrivateProfileIntW(L"Post", L"FxMask", 0, path) != 0;
+  c.shadow_keep_casters = GetPrivateProfileIntW(L"Post", L"ShadowKeepCasters", 0, path) != 0;
+  c.sun_facing_far = GetPrivateProfileIntW(L"Post", L"SunFacingFar", 0, path) != 0;
+  c.shadow_fog_aware = GetPrivateProfileIntW(L"Post", L"ShadowFogAware", 0, path) != 0;
   c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 1, path) != 0;
   c.shadow_alpha_test_opaque = GetPrivateProfileIntW(L"Post", L"ShadowAlphaTestOpaque", 0, path) != 0;
   c.tree_canopy_shadows = GetPrivateProfileIntW(L"Post", L"TreeCanopyShadows", 1, path) != 0;

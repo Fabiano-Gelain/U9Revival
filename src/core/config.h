@@ -60,11 +60,19 @@ struct Config {
   float shadow_softness = 1.5f;
   // [Post] SunFacing: shade on faces turned from the sun (0..1 of the shadow darkness; 1 = as dark as a
   // cast shadow); SunFacingRadius: world units its normals span (0 = 2-pixel normals, one per triangle).
-  float sun_facing = 0.5f;
-  float sun_facing_radius = 40.0f;
+  float sun_facing = 1.0f;
+  float sun_facing_radius = 0.0f;
   // [Post] ActorSelfShadow: on characters, occluders closer than this (world units toward the sun) are
-  // ignored, i.e. no shadow of the body on itself (0 = full self-shadowing).
+  // ignored, i.e. no shadow of the body on itself, and no facing shade (0 = both as on scenery).
   float actor_self_shadow = 60.0f;
+  // A/B switches for the effects-review fixes (2026-11-14): FxMask (translucent effects skip shadow/AO),
+  // ShadowKeepCasters (off-screen casters kept; 0 = 10-second age), SunFacingFar (terrain facing shade
+  // past the shadow range), ShadowFogAware (darken only the surface part of fogged pixels).
+  // Defaults are the pre-volumetric behavior (0dedcf8), which the user confirmed as working.
+  bool fx_mask = false;
+  bool shadow_keep_casters = false;
+  bool sun_facing_far = false;
+  bool shadow_fog_aware = false;
   int shadow_map_size = 2048;
   // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
   // actors; SceneShadowDistance: reach of the outer cascade from the camera.

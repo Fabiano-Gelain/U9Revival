@@ -37,6 +37,7 @@ struct Caster {
 template <class F>
 void for_each_caster(uint32_t frame, uint32_t max_age, F&& f);
 void stats_log();
+inline uint32_t take_superseded();
 
 namespace detail {
 struct CasterView {  // Points into the live entry (unordered_map elements do not move).
@@ -51,22 +52,30 @@ struct CasterView {  // Points into the live entry (unordered_map elements do no
 // Snapshot of the caster entries (rebuilt on demand, invalid after the next prepare).
 const std::vector<CasterView>& casters();
 bool superseded(const void* obj, uint32_t last_cast);
+extern uint32_t g_superseded;
 }  // namespace detail
 
 // Geometry stays a caster after it was last drawn (u9.exe frustum-culls objects, so whatever is behind
 // the camera is not drawn) until its object draws other geometry (LOD switch) or the caller drops it.
 template <class F>
-void for_each_caster(uint32_t frame, F&& f) {
+void for_each_caster(uint32_t frame, bool drop_superseded, F&& f) {
   for (const detail::CasterView& c : detail::casters()) {
     if (!*c.last_cast) continue;
-    if (detail::superseded(*c.obj, *c.last_cast)) {
+    if (drop_superseded && detail::superseded(*c.obj, *c.last_cast)) {
       *c.last_cast = 0;
+      ++detail::g_superseded;
       continue;
     }
     f(Caster{*c.base, c.last_cast, frame - *c.last_cast, c.ranges->data(), uint32_t(c.ranges->size()),
              c.cut_ranges->data(), c.cut_keys->data(), uint32_t(c.cut_ranges->size()),
              {c.bounds[0], c.bounds[1], c.bounds[2]}, c.bounds[3]});
   }
+}
+
+inline uint32_t take_superseded() {
+  const uint32_t n = detail::g_superseded;
+  detail::g_superseded = 0;
+  return n;
 }
 
 }  // namespace u9r::gpu_mesh

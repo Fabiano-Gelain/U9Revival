@@ -299,6 +299,8 @@ void note_cutout(const uint8_t* geo, uint32_t first, uint32_t count, uint16_t ke
 }
 
 namespace detail {
+uint32_t g_superseded = 0;
+
 bool superseded(const void* obj, uint32_t last_cast) {
   if (!obj) return false;
   const auto it = g_obj_cast.find(obj);

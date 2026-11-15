@@ -555,6 +555,7 @@ class Renderer {
     float m[12];
   };
   std::vector<ShadowCaster> shadow_casters_;
+  uint32_t shadow_drops_ = 0, shadow_kept_ = 0;  // TraceShadows: caster drops / off-screen casters kept.
   // planar.cpp: this frame's resident batches (state, corner list range in planar_list_), replayed
   // mirrored about the water plane into a reflection target at the SSR size before the post passes.
   struct PlanarBatch {
