@@ -62,11 +62,17 @@ void load_post(Config& c, const wchar_t* path) {
   c.shadow_distance = std::clamp(float(_wtof(buf)), 200.0f, 8000.0f);
   GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"1.5", buf, MAX_PATH, path);
   c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
+  GetPrivateProfileStringW(L"Post", L"SunFacing", L"0.5", buf, MAX_PATH, path);
+  c.sun_facing = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"SunFacingRadius", L"40", buf, MAX_PATH, path);
+  c.sun_facing_radius = std::clamp(float(_wtof(buf)), 0.0f, 200.0f);
+  GetPrivateProfileStringW(L"Post", L"ActorSelfShadow", L"60", buf, MAX_PATH, path);
+  c.actor_self_shadow = std::clamp(float(_wtof(buf)), 0.0f, 500.0f);
   c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 1, path) != 0;
   c.shadow_alpha_test_opaque = GetPrivateProfileIntW(L"Post", L"ShadowAlphaTestOpaque", 0, path) != 0;
   c.tree_canopy_shadows = GetPrivateProfileIntW(L"Post", L"TreeCanopyShadows", 1, path) != 0;
   c.contact_shadows = GetPrivateProfileIntW(L"Post", L"ContactShadows", 0, path) != 0;
-  GetPrivateProfileStringW(L"Post", L"Volumetric", L"0.35", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"Volumetric", L"0", buf, MAX_PATH, path);
   c.volumetric = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"ContactShadowLength", L"40", buf, MAX_PATH, path);
   c.contact_shadow_length = std::clamp(float(_wtof(buf)), 5.0f, 300.0f);
@@ -99,6 +105,9 @@ void load_post(Config& c, const wchar_t* path) {
   c.reflection_distance = std::clamp(float(_wtof(buf)), 100.0f, 20000.0f);
   GetPrivateProfileStringW(L"Post", L"SunGlint", L"1", buf, MAX_PATH, path);
   c.sun_glint = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
+  c.planar_reflections = GetPrivateProfileIntW(L"Post", L"PlanarReflections", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"SkySeamBlur", L"0", buf, MAX_PATH, path);
+  c.sky_seam_blur = std::clamp(float(_wtof(buf)), 0.0f, 0.2f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterSsao", L"0", buf, MAX_PATH, path);
   c.underwater_ssao = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   c.underwater_look = GetPrivateProfileIntW(L"Post", L"UnderwaterLook", 1, path) != 0;
@@ -110,6 +119,8 @@ void load_post(Config& c, const wchar_t* path) {
   c.underwater_rays = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   GetPrivateProfileStringW(L"Post", L"CausticTexel", L"6", buf, MAX_PATH, path);
   c.caustic_texel = std::clamp(float(_wtof(buf)), 0.5f, 64.0f);
+  GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"2500", buf, MAX_PATH, path);
+  c.underwater_visibility = std::clamp(float(_wtof(buf)), 0.0f, 20000.0f);
   apply_preset(c);
 }
 

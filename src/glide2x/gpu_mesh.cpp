@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "glide2x/object_fade.h"
 #include "glide2x/renderer.h"
 
 // Geometry layout: docs/RE_NOTES.md (Mesh pipeline). Geometry +0 bit 0 / +4 are the lighting state
@@ -35,7 +36,8 @@ struct Entry {
   uint32_t last = 0;
   bool colors_valid = false, second = false;
   float bounds[4] = {};            // Bounding sphere of the positions (center, radius).
-  uint32_t last_cast = 0;          // Frame it was last drawn with casting groups (0 = never).
+  uint32_t last_cast = 0;          // Frame it was last drawn with casting groups (0 = never / dropped).
+  const void* obj = nullptr;       // Object it was last drawn for (object_fade's current object).
   std::vector<uint32_t> ranges;    // Casting triangle ranges, first << 16 | count, merged.
   std::vector<uint32_t> cut_ranges;  // Cutout groups (first << 16 | count) and their texture entries.
   std::vector<uint16_t> cut_keys;
@@ -64,6 +66,9 @@ Entry* find(const uint8_t* geo) {
 Entry* g_last = nullptr;  // Entry of g_last_geo, the geometry last passed to prepare.
 const uint8_t* g_last_geo = nullptr;
 std::vector<detail::CasterView> g_caster_views;
+// Last frame each object noted casting groups: geometry noted earlier than its object's latest note was
+// replaced (LOD switch, other mesh) and stops casting.
+std::unordered_map<const void*, uint32_t> g_obj_cast;
 bool g_casters_dirty = false;  // An entry with casting groups was added or evicted.
 std::map<uint32_t, uint32_t> g_free;  // Pool offset -> size, coalesced.
 bool g_init = false;
@@ -255,12 +260,18 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
   return e.second ? kNone : e.base;
 }
 
+static void note_cast_frame(Entry* e, uint32_t frame) {
+  if (e->last_cast == 0) g_casters_dirty = true;
+  e->last_cast = frame;
+  e->obj = object_fade::current_object();
+  if (e->obj) g_obj_cast[e->obj] = frame;
+}
+
 void note_caster(const uint8_t* geo, uint32_t first, uint32_t count, uint32_t frame) {
   if (!count || first + count > 0xffff) return;
   Entry* e = g_last_geo == geo ? g_last : find(geo);
   if (!e) return;
-  if (e->last_cast == 0) g_casters_dirty = true;
-  e->last_cast = frame;
+  note_cast_frame(e, frame);
   for (uint32_t& r : e->ranges) {
     const uint32_t f = r >> 16, n = r & 0xffff;
     if (first >= f && first + count <= f + n) return;  // Already noted.
@@ -276,8 +287,7 @@ void note_cutout(const uint8_t* geo, uint32_t first, uint32_t count, uint16_t ke
   if (!count || first + count > 0xffff) return;
   Entry* e = g_last_geo == geo ? g_last : find(geo);
   if (!e) return;
-  if (e->last_cast == 0) g_casters_dirty = true;
-  e->last_cast = frame;
+  note_cast_frame(e, frame);
   const uint32_t r = (first << 16) | count;
   for (size_t i = 0; i < e->cut_ranges.size(); ++i)
     if (e->cut_ranges[i] == r) {
@@ -289,11 +299,19 @@ void note_cutout(const uint8_t* geo, uint32_t first, uint32_t count, uint16_t ke
 }
 
 namespace detail {
+bool superseded(const void* obj, uint32_t last_cast) {
+  if (!obj) return false;
+  const auto it = g_obj_cast.find(obj);
+  return it != g_obj_cast.end() && it->second != last_cast;
+}
+
 const std::vector<CasterView>& casters() {
   if (g_casters_dirty) {
     g_caster_views.clear();
     for (const auto& [geo, e] : g_entries)
-        if (e.last_cast) g_caster_views.push_back({&e.base, &e.last_cast, &e.ranges, &e.cut_ranges, &e.cut_keys, e.bounds});
+        if (e.last_cast)
+          g_caster_views.push_back({&e.base, const_cast<uint32_t*>(&e.last_cast), &e.obj, &e.ranges, &e.cut_ranges,
+                                    &e.cut_keys, e.bounds});
     g_casters_dirty = false;
   }
   return g_caster_views;

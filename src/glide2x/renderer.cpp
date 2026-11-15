@@ -651,6 +651,8 @@ void Renderer::snapshot() {
   }
 
   if (no_fx_ && !cur_ui_) s.c.flags[0] |= 2048;  // NO_FX in the shader
+  if (actor_ && !cur_ui_) s.c.flags[0] |= 4096;  // ACTOR
+  if (terrain_ && !cur_ui_) s.c.flags[0] |= 8192;  // TERRAIN
   bool array = false;
   uint32_t slice = 0;
   if (snap_for_res_ && tex_arrays_on_ && s.srv[0] && !s.ui && !s.backdrop) {
@@ -850,11 +852,13 @@ void Renderer::flush_verts() {
     const auto& c = snap_.c;
     const auto& t = snap_info_.tex;
     dump_note("b%-4u ui=%u v=%-5zu dm=%d dk=%02x bl=%08x fog=%u at=%u/%.0f cc=%u/%u/%u/%u ac=%u/%u/%u/%u tc0=%u/%u "
-              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x t1=%x x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f water=%u c=%s",
+              "t0=%x lod%d-%d asp%d fmt%d f%d smp%02x st0=%.4g..%.4g,%.4g..%.4g t1=%x lod%d-%d asp%d fmt%d smp1=%02x st1=%.4g..%.4g,%.4g..%.4g x=%.1f..%.1f y=%.1f..%.1f oow=%.5g..%.5g a=%.0f..%.0f water=%u c=%s",
               dump_batch_++, snap_.ui, verts_.size(), snap_info_.depth_mode, snap_.depth, snap_.blend, c.flags[2], c.flags[1],
               c.misc[0], c.cc[0], c.cc[1], c.cc[2], c.cc[3], c.ac[0], c.ac[1], c.ac[2], c.ac[3], c.tc0[0], c.tc0[2],
               t[0].addr, t[0].large_lod, t[0].small_lod, t[0].aspect, t[0].format, t[0].min_filter, snap_.sampler[0],
-              t[1].addr, dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1], dump_a_[0], dump_a_[1],
+              dump_st_[0][0], dump_st_[0][2], dump_st_[0][1], dump_st_[0][3],
+              t[1].addr, t[1].large_lod, t[1].small_lod, t[1].aspect, t[1].format, snap_.sampler[1],
+              dump_st_[1][0], dump_st_[1][2], dump_st_[1][1], dump_st_[1][3], dump_x_[0], dump_x_[1], dump_y_[0], dump_y_[1], dump_oow_[0], dump_oow_[1], dump_a_[0], dump_a_[1],
               (c.flags[0] >> 10) & 1, dump_caller_);
     dump_reset_bounds();
     dump_caller_[0] = 0;
@@ -864,6 +868,14 @@ void Renderer::flush_verts() {
   ID3D11BlendState* blend = nullptr;
   ID3D11DepthStencilState* depth = nullptr;
   bind_snapshot(snap_, &blend, &depth);
+  // Sky dome tile: the batches without depth write before the first one with it (sky_note), textured
+  // from TMU1 (frame dumps 2026-11-14: one TMU1 texture per tile).
+  const bool sky_tile = config().sky_seam_blur > 0.0f && post_fog_active() && !snap_.ui && !snap_.backdrop &&
+                        !sky_done_ && !(snap_.depth & 16) && snap_.srv[1] != nullptr;
+  // Translucent world effects (blended, no depth write, not water) over the scene: see fx_mask_draw.
+  const bool blended = (snap_.blend & 0xffff) != (GR_BLEND_ONE | (GR_BLEND_ZERO << 8));
+  const bool fx_tile = post_active() && world_drawing_ && sky_done_ && !snap_.ui && !snap_.backdrop &&
+                       !(snap_.depth & 16) && blended && !(snap_.c.flags[0] & 1024);
   // UI layer: same color blend, alpha accumulates coverage (one + inv src alpha) so the layer is
   // premultiplied and composites over the scene exactly like blending onto it directly.
   ID3D11BlendState* ui_blend =
@@ -910,6 +922,8 @@ void Renderer::flush_verts() {
       bind_target(1);
       set_om(blend, depth);
       ctx_->Draw(chunk, first);
+      if (sky_tile) sky_id_draw(chunk, first);
+      if (fx_tile) fx_mask_draw(chunk, first);
     }
     vb_offset_ += chunk_bytes;
     done += chunk;
@@ -1026,6 +1040,12 @@ void Renderer::push(const GrVertex& v) {
     dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
     dump_oow_[0] = std::min(dump_oow_[0], v.oow), dump_oow_[1] = std::max(dump_oow_[1], v.oow);
     dump_a_[0] = std::min(dump_a_[0], v.a), dump_a_[1] = std::max(dump_a_[1], v.a);
+    if (v.oow > 0.0f)
+      for (int i = 0; i < 2; ++i) {
+        const float s = v.tmuvtx[i].sow / v.oow, t = v.tmuvtx[i].tow / v.oow;
+        float* r = dump_st_[i];
+        r[0] = std::min(r[0], s), r[1] = std::min(r[1], t), r[2] = std::max(r[2], s), r[3] = std::max(r[3], t);
+      }
   }
   Vertex o;
   float oow = v.oow > 0.0f ? v.oow : 1.0f;
@@ -1342,7 +1362,7 @@ bool Renderer::res_ready() {
     return SUCCEEDED(device_->CreateShaderResourceView(buf.Get(), &v, &srv));
   };
   D3D11_BUFFER_DESC list{kResListVerts * 8, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
-  D3D11_BUFFER_DESC cb{32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  D3D11_BUFFER_DESC cb{80, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
   if (!structured(sizeof(ResCorner), kResTris * 3, false, res_corners_, res_srv_[0]) ||
       !structured(sizeof(ResTri), kResTris, false, res_tris_, res_srv_[1]) ||
       !structured(4, kResTris * 3, false, res_colors_, res_srv_[2]) ||
@@ -1427,8 +1447,8 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
   upload_instances();
   const int64_t q1 = timing ? qpc_now() : 0;
   if (timing) res_stats_.update_q += q1 - q0;
-  const float cbv[8] = {2.0f / game_w_, 2.0f / game_h_, origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f, 0.0f,
-                       st[0], st[1], 0.0f, 0.0f};
+  const float cbv[20] = {2.0f / game_w_, 2.0f / game_h_, origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f, 0.0f,
+                        st[0], st[1]};
   D3D11_MAPPED_SUBRESOURCE m;
   if (!res_cb_valid_ || std::memcmp(cbv, res_cb_, sizeof(cbv)) != 0) {
     if (SUCCEEDED(ctx_->Map(cb_res_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -1445,6 +1465,7 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
   bind_target(1);
   set_om(blend, depth);
   const int64_t q2 = timing ? qpc_now() : 0;
+  if (planar_recording()) planar_record(s, st, list, nverts);
   while (nverts) {
     const UINT n = UINT(std::min<size_t>(nverts, kResListVerts));
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
@@ -1471,9 +1492,9 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
 void Renderer::flush_res() {
   if (res_list_.empty()) return;
   if (dump_active_)
-    dump_note("res draws n=%zu dk=%02x bl=%08x water=%u t0=%x lod%d-%d asp%d fmt%d at=%u/%.0f fog=%u cc=%u/%u/%u/%u "
+    dump_note("res draws n=%zu smp=%02x st=%.4g,%.4g dk=%02x bl=%08x water=%u t0=%x lod%d-%d asp%d fmt%d at=%u/%.0f fog=%u cc=%u/%u/%u/%u "
               "ac=%u/%u/%u/%u tc0=%u/%u tmu0 rgb %d/%d alpha %d/%d inv %d/%d chroma %d flags0 %x",
-              res_list_.size() / 2, snap_.depth, snap_.blend, (snap_.c.flags[0] >> 10) & 1, st_.tmu[0].addr,
+              res_list_.size() / 2, snap_.sampler[0], res_st_[0], res_st_[1], snap_.depth, snap_.blend, (snap_.c.flags[0] >> 10) & 1, st_.tmu[0].addr,
               st_.tmu[0].large_lod, st_.tmu[0].small_lod, st_.tmu[0].aspect, st_.tmu[0].format, snap_.c.flags[1],
               snap_.c.misc[0], snap_.c.flags[2], snap_.c.cc[0], snap_.c.cc[1], snap_.c.cc[2], snap_.c.cc[3], snap_.c.ac[0],
               snap_.c.ac[1], snap_.c.ac[2], snap_.c.ac[3], snap_.c.tc0[0], snap_.c.tc0[2], st_.tmu[0].rgb_func,
@@ -1618,6 +1639,7 @@ void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
     bool w_mode = st_.depth_mode == GR_DEPTHBUFFER_WBUFFER || st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS;
     float d = w_mode ? (depth >= 0xfff0 ? 0.0f : 1.0f) : depth / 65535.0f;
     ctx_->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, d, 0);
+    scene_clear_depth_ = d;
   }
 }
 

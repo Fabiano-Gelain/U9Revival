@@ -22,12 +22,9 @@ namespace {
 
 constexpr UINT kMaxActorMeshes = 4096;
 constexpr UINT kMaxListVerts = 1u << 21;
-// Static casters stay in the map this long after they were last drawn (~10 s at 60 fps): long enough
-// for what turned out of view, short enough that old LOD geometry and moved props drop out.
-constexpr uint32_t kCasterAge = 600;
 // Depth range of the light view on each side of the camera, along the sun direction: casters lie
 // above their receivers, so this only bounds terrain the shadow can still reach.
-constexpr float kDepthRange = 8000.0f;
+constexpr float kDepthRange = 8000.0f;  // Renderer::kShadowDepthRange (post.cpp uses it for the self-shadow bias).
 
 bool invert3x3(const float m[12], float out[9]) {
   const float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
@@ -64,7 +61,7 @@ void Renderer::shadow_caster(uint32_t tri_base, uint32_t ntri, const float m[12]
 
 bool Renderer::shadows_on() const {
   return config().actor_shadows > 0.0f && !shadow_failed_ && res_ok_ && post_active() && sun_valid_ &&
-         sun_strength() >= 0.5f && !underwater_;
+         shadow_sun() > 0.0f && !underwater_;
 }
 
 void Renderer::shadow_view_fallback() {
@@ -287,7 +284,29 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   if (scene) {
     // Reach of the outer cascade around the camera: its square's corner plus the caster's own size.
     const float reach = outer * 1.42f;
-    gpu_mesh::for_each_caster(frame_index_, kCasterAge, [&](const gpu_mesh::Caster& c) {
+    // Casters stay after their geometry was last drawn: u9.exe only draws what is in the camera's
+    // frustum, and with a 10-second age limit the shadows of buildings behind the camera vanished
+    // (effects review 2026-11-14). A caster whose sphere lies wholly inside the view but was not drawn
+    // this frame is gone from the world (picked up, destroyed, unloaded) and is dropped.
+    const float* pj = view_.proj;
+    const float gw = float(game_w_), gh = float(game_h_);
+    auto inside_view = [&](const float* w, float r) {
+      float q[3];
+      for (int i = 0; i < 3; ++i)
+        q[i] = view_.m[i * 4] * w[0] + view_.m[i * 4 + 1] * w[1] + view_.m[i * 4 + 2] * w[2] + view_.m[i * 4 + 3];
+      // Not near the camera (meshes closer than ~61 units take the CPU path and note no casters) and
+      // not where objects fade out by distance.
+      if (q[1] < r + 100.0f || q[1] > object_fade_start_ * 0.8f) return false;
+      // Screen extent of the sphere (game pixels), every side inside the screen.
+      const float sx = pj[0] * q[0] / q[1] + pj[2], sy = pj[3] - pj[1] * q[2] / q[1];
+      const float rx = pj[0] * r / (q[1] - r), ry = pj[1] * r / (q[1] - r);
+      return sx - rx > 0.0f && sx + rx < gw && sy - ry > 0.0f && sy + ry < gh;
+    };
+    gpu_mesh::for_each_caster(frame_index_, [&](const gpu_mesh::Caster& c) {
+      if (c.age > 0 && proj_valid_ && object_fade_start_ > 0.0f && inside_view(c.center, c.radius)) {
+        *c.last_cast = 0;
+        return;
+      }
       const float dx = c.center[0] - cpos[0], dy = c.center[1] - cpos[1];
       if (std::sqrt(dx * dx + dy * dy) - c.radius > reach) return;
       ++statics;

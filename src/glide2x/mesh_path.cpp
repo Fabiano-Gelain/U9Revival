@@ -599,13 +599,27 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
       for (uint32_t i = 0; i < ng; ++i)
         len += std::snprintf(texs + len, sizeof(texs) - len, i ? ",%d" : "%d", at<int16_t>(at<uint8_t*>(geo, 0x2c), i * 0x18));
     }
+    // Engine u/v range over the mesh's faces (sky tile seams: whether tiles span exactly one wrap).
+    float uv[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+    if (geo && at<const uint8_t*>(geo, 0x1c)) {
+      const uint8_t* tris = at<const uint8_t*>(geo, 0x1c);
+      for (uint32_t t = 0; t < at<uint32_t>(geo, 8); ++t) {
+        const uint8_t* face = at<const uint8_t*>(tris + t * 0x60, 0x5c);
+        if (!face) continue;
+        for (int k = 0; k < 3; ++k) {
+          const float u = at<float>(face, 0x14 + k * 0x1c), v = at<float>(face, 0x18 + k * 0x1c);
+          uv[0] = std::min(uv[0], u), uv[1] = std::min(uv[1], v), uv[2] = std::max(uv[2], u), uv[3] = std::max(uv[3], v);
+        }
+      }
+    }
     glide::renderer().dump_note(
-        "mesh %p obj %p ret=%06x vt=%06x type=%d of=%08x pos=%.0f,%.0f,%.0f r=%.0f root=%d mf=%08x nv=%u ng=%u tex=%s", mesh, obj,
+        "mesh %p obj %p ret=%06x vt=%06x type=%d of=%08x pos=%.0f,%.0f,%.0f r=%.0f root=%d mf=%08x nv=%u ng=%u tex=%s "
+        "uv=%.4g..%.4g,%.4g..%.4g", mesh, obj,
         unsigned(uintptr_t(_ReturnAddress())),
         obj ? at<uint32_t>(obj, 0) : 0, entry ? at<uint16_t>(entry, 10) : -1, obj ? at<uint32_t>(obj, 0x170) : 0,
         obj ? at<float>(obj, 0x1bc) : 0.f, obj ? at<float>(obj, 0x1c0) : 0.f, obj ? at<float>(obj, 0x1c4) : 0.f,
         obj ? at<float>(obj, 0xdc) : 0.f, obj && at<uint8_t*>(obj, 0x174) == mesh, at<uint32_t>(mesh, 0xc4),
-        geo ? at<uint32_t>(geo, 0x10) : 0, geo ? at<uint32_t>(geo, 0x18) : 0, texs);
+        geo ? at<uint32_t>(geo, 0x10) : 0, geo ? at<uint32_t>(geo, 0x18) : 0, texs, uv[0], uv[2], uv[1], uv[3]);
   }
   const ObjectClass oc = classify(cam, mesh);
   if (cfg.trace_shadows && cfg.use_d3d11 && at<uint8_t*>(mesh, 0xa8)) {
@@ -648,6 +662,11 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
     }
   }
   const bool eligible = (g_fast_on || cfg.verify_mesh_path) && cfg.use_d3d11 && why == kMeshOk;
+  if (oc == kActor && cfg.use_d3d11) glide::renderer().set_actor(true);
+  // Terrain cells: objects without an entry (classify).
+  const auto* cur = static_cast<const uint8_t*>(object_fade::current_object());
+  const bool terrain = oc == kStatic && cur && !at<const uint8_t*>(cur, 0x14) && cfg.use_d3d11;
+  if (terrain) glide::renderer().set_terrain(true);
   if (oc == kBlob && glide::renderer().shadows_on()) {
     ++g_blobs_hidden;
   } else if (!eligible) {
@@ -661,6 +680,8 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   } else {
     draw_mesh(cam, mesh, false, oc == kStatic && cfg.scene_shadows && cfg.actor_shadows > 0.0f);
   }
+  if (oc == kActor && cfg.use_d3d11) glide::renderer().set_actor(false);
+  if (terrain) glide::renderer().set_terrain(false);
   if (probe) world_probe::mesh_end();
   stats_log();
   if (trace) frame_trace::mesh_end();

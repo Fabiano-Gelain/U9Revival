@@ -84,7 +84,7 @@ PSIn vs_main(VSIn v) {
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048;
+                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048, ACTOR = 4096, TERRAIN = 8192;
 
 // [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
 // blended over one screen pixel (fwidth), so magnified texels do not jump between pixels as the camera
@@ -134,6 +134,10 @@ float voodoo_w_depth(float oow) {
 struct PSOut {
   float4 color : SV_Target;
   float depth : SV_Depth;
+};
+// Sky dome tile id (renderer.cpp sky_id_draw): ps_main built with SKY_ID writes it where the tile shows.
+cbuffer SkyId : register(b7) {
+  float4 sky_id;
 };
 
 // Glide combine function (shared by color, alpha and texture combiners).
@@ -327,6 +331,21 @@ PSOut ps_main(PSIn i) {
   float4 c = saturate(float4(rgb, a));
 
   if (!cmp(flags.y, round(c.a * 255.0), misc.x)) discard;
+#ifdef FX_MASK
+  // sky_id.y: 0 alpha blend (coverage = alpha), 1 additive, 2 additive scaled by alpha.
+  float fm = sky_id.y == 0 ? c.a : max(c.r, max(c.g, c.b)) * (sky_id.y == 2 ? c.a : 1.0);
+  PSOut fo;
+  fo.color = float4(saturate(fm), 0, 0, 1);
+  fo.depth = 0;
+  return fo;
+#endif
+#ifdef SKY_ID
+  if (c.a < 0.25) discard;
+  PSOut so;
+  so.color = float4(sky_id.x, 0, 0, 1);
+  so.depth = 0;
+  return so;
+#endif
 
   if (flags.x & CHROMA) {
     // Key on the unfiltered texel when the color comes from the texture, so bilinear filtering
@@ -353,7 +372,13 @@ PSOut ps_main(PSIn i) {
   // away (only ties with coplanar geometry change).
   if ((flags.x & (VOODOO_W | WATER)) == (VOODOO_W | WATER)) o.depth = max(o.depth - 0.25 / 65536.0, 0.0);
   // Screen-effect exclusion mark (the target cursor): 0.4 of a step, also rounded away by the decode.
-  if ((flags.x & (VOODOO_W | NO_FX)) == (VOODOO_W | NO_FX)) o.depth = max(o.depth - 0.4 / 65536.0, 0.0);
+  // One mark per pixel: two would add up to another mark's value.
+  else if ((flags.x & (VOODOO_W | NO_FX)) == (VOODOO_W | NO_FX)) o.depth = max(o.depth - 0.4 / 65536.0, 0.0);
+  // Actor mark (characters, mesh_path.cpp): 1/16 of a step, for the sun shadow's self-shadow bias.
+  else if ((flags.x & (VOODOO_W | ACTOR)) == (VOODOO_W | ACTOR)) o.depth = max(o.depth - 0.0625 / 65536.0, 0.0);
+  // Terrain mark (terrain cells, mesh_path.cpp): 1/8 of a step; its sun-facing shade continues past
+  // the shadow range (objects fade by vertex alpha there, terrain does not).
+  else if ((flags.x & (VOODOO_W | TERRAIN)) == (VOODOO_W | TERRAIN)) o.depth = max(o.depth - 0.125 / 65536.0, 0.0);
   return o;
 }
 
@@ -383,34 +408,49 @@ struct RInst {
 cbuffer ResFrame : register(b4) {
   float4 r_screen;  // 2/w, 2/h, 1 = lower-left origin
   float2 r_st;      // s/t scale of the batch's texture (0 = untextured)
-  float2 r_pad;
+  float r_mirror;   // 1: planar reflection replay (planar.cpp), mirrored about world z = r_plane
+  float r_plane;
+  float4 r_view0, r_view1, r_view2;  // The frame's world -> camera: only world-space instances mirror.
 };
 StructuredBuffer<RCorner> r_corners : register(t8);
 StructuredBuffer<RTri> r_tris : register(t9);
 StructuredBuffer<uint> r_colors : register(t10);
 StructuredBuffer<RInst> r_inst : register(t11);
 
-PSIn vs_res(uint2 e : LIST) {
+PSIn res_vertex(uint2 e, bool mir, out float clip) {
   PSIn o = (PSIn)0;
+  clip = -1.0;
   uint tri = e.x >> 2;
   uint j = e.x & 3;
   RTri t = r_tris[tri];
   RInst ins = r_inst[e.y & 0xffff];
   if (t.flags & 2) return o;
+  // Mirroring object space about the plane is only right where object space is the world (every
+  // mesh class in gameplay, RE_NOTES mesh census); anything else (sky, UI views) stays out.
+  if (mir && (any(abs(float3(ins.m0.x, ins.m0.y, ins.m0.z) - r_view0.xyz) > 1e-3) ||
+              any(abs(ins.m1.xyz - r_view1.xyz) > 1e-3) || any(abs(ins.m2.xyz - r_view2.xyz) > 1e-3) ||
+              any(abs(float3(ins.m0.w, ins.m1.w, ins.m2.w) - float3(r_view0.w, r_view1.w, r_view2.w)) > 0.5)))
+    return o;
+  // The mirrored triangle seen from the camera faces it as the original faces the mirrored eye.
+  float3 eye = mir ? float3(ins.eye.xy, 2.0 * r_plane - ins.eye.z) : ins.eye;
   // 0x4a6820 returns 0 for |v| < 0.01, and the triangle is drawn when the result is > 0.
-  if (!(t.flags & 1) && !(dot(t.n, ins.eye) + t.d >= 0.01)) return o;
+  if (!(t.flags & 1) && !(dot(t.n, eye) + t.d >= 0.01)) return o;
   float3 q[3];
   RCorner own = (RCorner)0;
   [unroll] for (uint i = 0; i < 3; ++i) {
     RCorner c = r_corners[tri * 3 + i];
-    float3 p = float3(c.x, c.y, c.z);
+    float3 p = float3(c.x, c.y, mir ? 2.0 * r_plane - c.z : c.z);
     q[i] = float3(dot(ins.m0.xyz, p) + ins.m0.w, dot(ins.m1.xyz, p) + ins.m1.w, dot(ins.m2.xyz, p) + ins.m2.w);
     if (i == j) own = c;
   }
   float3 cam = j == 0 ? q[0] : j == 1 ? q[1] : q[2];
   float near_d = ins.planes.x, far_d = ins.planes.y;
   float d_min = min(q[0].y, min(q[1].y, q[2].y));
-  if (d_min < near_d || d_min > far_d) return o;
+  float d_max = max(q[0].y, max(q[1].y, q[2].y));
+  // Mirrored: the hardware clips at the near plane instead of dropping the triangle (the engine's own
+  // near test assumes the camera's frustum culling, which the mirrored scene does not have).
+  if (mir ? (d_max < near_d || d_min > far_d) : (d_min < near_d || d_min > far_d)) return o;
+  clip = own.z - r_plane;  // Only what is above the water reflects.
 
   uint rgba = r_colors[tri * 3 + j];
   float3 col = float3(rgba & 0xff, (rgba >> 8) & 0xff, (rgba >> 16) & 0xff);
@@ -418,19 +458,51 @@ PSIn vs_res(uint2 e : LIST) {
   float a = 255.0;
   if (ins.planes.w != 0 && d > ins.dfade.x) a = d < ins.dfade.y ? (ins.dfade.y - d) / ins.dfade.z * 255.0 : (j == 2 ? 2.0 : 0.0);
 
-  float sx = trunc((ins.proj.x * cam.x / d + ins.proj.z) * 16.0) * 0.0625;
-  float sy = trunc((ins.proj.w - ins.proj.y * cam.z / d) * 16.0) * 0.0625;
   float oow = ins.planes.z / d;
-  float ndc_z = (d - near_d) / (far_d - near_d) * (far_d / d);
   float w = 1.0 / oow;
-  float y = sy * r_screen.y;
-  o.pos = float4((sx * r_screen.x - 1.0) * w, (r_screen.z != 0 ? y - 1.0 : 1.0 - y) * w, ndc_z * w, w);
+  if (mir) {
+    // Linear in the camera position (no divide by a depth that may be behind the camera), so the
+    // clipper can cut it; no 1/16 px snap.
+    float y = r_screen.y * (ins.proj.w * d - ins.proj.y * cam.z);
+    o.pos = float4(r_screen.x * (ins.proj.x * cam.x + ins.proj.z * d) - d, r_screen.z != 0 ? y - d : d - y,
+                   (d - near_d) * far_d / (far_d - near_d), d) / ins.planes.z;
+  } else {
+    float sx = trunc((ins.proj.x * cam.x / d + ins.proj.z) * 16.0) * 0.0625;
+    float sy = trunc((ins.proj.w - ins.proj.y * cam.z / d) * 16.0) * 0.0625;
+    float ndc_z = (d - near_d) / (far_d - near_d) * (far_d / d);
+    float y = sy * r_screen.y;
+    o.pos = float4((sx * r_screen.x - 1.0) * w, (r_screen.z != 0 ? y - 1.0 : 1.0 - y) * w, ndc_z * w, w);
+  }
   o.color = float4(col / 255.0, a / 255.0);
   float2 st = float2(r_st.x * own.u * oow, r_st.y * own.v * oow) * w;
   o.st = st.xyxy;
   o.oow = oow;
   o.fade = ins.fade;
   o.slice = e.y >> 16;
+  return o;
+}
+
+PSIn vs_res(uint2 e : LIST) {
+  float clip;
+  return res_vertex(e, false, clip);
+}
+
+// ps_main's input followed by the water-plane clip distance (not read by the pixel shader).
+struct PSInMirror {
+  float4 pos : SV_Position;
+  noperspective float4 color : COLOR;
+  float4 st : TEXCOORD0;
+  noperspective float oow : TEXCOORD1;
+  nointerpolation float fade : TEXCOORD2;
+  nointerpolation uint slice : TEXCOORD3;
+  float clip : SV_ClipDistance0;
+};
+PSInMirror vs_res_mirror(uint2 e : LIST) {
+  float clip;
+  PSIn i = res_vertex(e, true, clip);
+  PSInMirror o;
+  o.pos = i.pos, o.color = i.color, o.st = i.st, o.oow = i.oow, o.fade = i.fade, o.slice = i.slice;
+  o.clip = clip;
   return o;
 }
 
@@ -642,7 +714,7 @@ cbuffer Post : register(b5) {
   float4 p_proj;    // camera +8, +0xc, +0xa4, +0xa8: sx = x * p.x / y + p.z, sy = p.w - z * p.y / y
   float4 p_screen;  // game px per target px (x, y), game height when the origin is lower left, matrix valid
   float4 p_fog;     // x: ln2 / FogHeight (0 = flat), y: oow scale (far / 65535), z: edge start / far, w: sin(FogHorizon)
-  float4 p_color;
+  float4 p_color;   // rgb: the frame's fog color (shadow darkening of fogged pixels)
   uint4 p_info;     // x: VoodooDepth, y: fog, z: SSAO, w: SSAO debug view
   float4 p_ao;      // x: radius (world units), y: intensity, z: fade start, w: fade end (camera depth)
   float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels, zw: AO size
@@ -658,12 +730,15 @@ cbuffer Post : register(b5) {
   float4 p_cam;     // xyz: camera world position
   float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
-  float4 p_uw3;     // x: sun strength (0 at night), z: caustic texel size (world units)
+  float4 p_uw3;     // x: sun strength (0 at night), y: visibility (view distance fully hazed, 0 = off), z: caustic texel size (world units)
   float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in world units, depth 0..1)
   float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: fade start (camera depth), w: filter radius (texels)
   float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade end (camera depth, where objects start fading)
   float4 p_ao3;     // x: GTAO thin-occluder compensation, y: contact ray length (world), z: contact shadows on, w: their end (camera depth)
   float4 p_casc[3]; // per cascade: light-space center x, y, 1 / half-size, texel size (world units)
+  float4 p_planar;  // x: planar reflection drawn, y: its water height, z: height tolerance, w: depth clear value
+  float4 p_sky2;    // x: sky seam blur radius (seam-pass px, 0 = off), y: seam result valid, z: fx mask valid
+  float4 p_fx2;     // x: god rays over the sky while volumetric light runs, y: sun-facing shade weight, z: its normal radius (world), w: actor self-shadow bias (light depth)
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -685,7 +760,14 @@ Texture2D<float4> p_bloom2 : register(t14);
 Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
 Texture2D<float4> p_ssr_tex : register(t17);  // Water reflection at effect resolution, premultiplied.
 Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
-Texture2D<float> p_contact : register(t19);  // Contact shadows at AO resolution (ps_contact), 1 = shadowed.
+Texture2D<float> p_contact : register(t19);
+// Planar reflection (planar.cpp): the scene mirrored about the water plane at the reflection size.
+Texture2D<float4> p_planar_col : register(t20);
+Texture2D<float> p_planar_depth : register(t21);
+Texture2D<float> p_godrays : register(t22);
+Texture2D<float> p_sky_id : register(t23);     // Sky tile id at the seam-pass size (0 = no sky tile).
+Texture2D<float4> p_sky_seam : register(t24);
+Texture2D<float> p_fx_mask : register(t25);  // Coverage of translucent draws without depth (fx_mask_draw).  // Blurred sky near tile seams, premultiplied by its weight.  // Screen-space god rays while the rays target holds volumetric light.  // Contact shadows at AO resolution (ps_contact), 1 = shadowed.
 Texture2DArray<float> p_shadow_map : register(t18);  // Sun shadow cascades (shadows.cpp), depth from the sun.
 SamplerComparisonState p_shadow_cmp : register(s1);
 
@@ -724,11 +806,21 @@ float depth_mark(int2 p) {
   float s = (1.0 - depth_at(p)) * 65536.0;
   return s - round(s);
 }
+// Marks (fraction of a Voodoo W step, rounded away by the decode): actor 1/16, terrain 1/8, water
+// 1/4, no-fx 0.4.
 bool is_water(int2 p) {
   float m = depth_mark(p);
-  return m > 0.125 && m < 0.3125;
+  return m > 0.1875 && m < 0.3125;
 }
 bool is_no_fx(int2 p) { return depth_mark(p) >= 0.3125; }
+bool is_actor(int2 p) {
+  float m = depth_mark(p);
+  return m > 0.03 && m < 0.09;
+}
+bool is_terrain(int2 p) {
+  float m = depth_mark(p);
+  return m >= 0.09 && m <= 0.1875;
+}
 
 // Normal-oriented hemisphere SSAO. The Voodoo W depth steps by ~2.4e-4 of the distance, so normals
 // come from 2-pixel differences (the side with the smaller depth jump) and the occlusion bias is a
@@ -1259,9 +1351,30 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float jitter = BAYER4[(p.y & 3) * 4 + (p.x & 3)] / 16.0;
   float3 hit = 0;
   float found = 0.0;
+  bool planar = p_planar.x > 0 && abs(Pw.z - p_planar.y) < p_planar.z;
+  if (planar) {
+    // The flat mirror image of this pixel is the same pixel of the planar target. Ripples move the
+    // lookup by the screen offset between the rippled and the flat reflected ray, taken at the
+    // reflected surface's distance (the mirrored point's depth along the view ray).
+    float2 q0 = float2(p) + 0.5;
+    float z0 = p_planar_depth.Load(int3(p, 0));
+    float oz = z0 != p_planar.w ? oow_from_depth(z0) : 0.0;
+    float L = oz > 0.0 ? clamp((p_fog.y / oz - d) / max(V.y, 0.05), 20.0, 4000.0) : 1000.0;
+    float3 A = P + R * L, B = P + reflect(V, p_inv2.xyz) * L;
+    float2 off = 0;
+    if (A.y > 1.0 && B.y > 1.0) {
+      off = float2(p_proj.x * (A.x / A.y - B.x / B.y), p_proj.y * (B.z / B.y - A.z / A.y)) * to_fx;
+      if (p_screen.z != 0) off.y = -off.y;
+    }
+    float2 qf = clamp(q0 + off, 0.5, p_ssr2.yz - 0.5);
+    if (p_planar_depth.Load(int3(qf, 0)) != p_planar.w) {
+      hit = p_planar_col.SampleLevel(p_lin_smp, qf / p_ssr2.yz, 0).rgb;
+      found = 1.0;
+    }
+  }
   const int N_STEPS = 32;
   float prev_t = 0.0;
-  [loop] for (int i = 0; i < N_STEPS; ++i) {
+  [loop] for (int i = 0; i < (planar ? 0 : N_STEPS); ++i) {
     float f = (i + jitter + 1.0) / N_STEPS;
     float t = p_ssr.y * f * f;  // Denser near the water.
     float3 S = P + R * t;
@@ -1342,6 +1455,9 @@ float3 uw_apply(float3 h, int2 p) {
     if (rw.z > 1e-3) dist = min(cam_below / rw.z, dist);
   }
   float3 T = exp(-dist * p_uw.y * float3(0.9, 0.35, 0.2) / 1000.0);
+  // The absorption alone left ~25-45% of green/blue at 4000 units, so distant objects fading in
+  // showed sharply (user s407, 2026-11-14): the view is fully hazed by the visibility distance.
+  if (p_uw3.y > 0) T *= 1.0 - smoothstep(0.15 * p_uw3.y, p_uw3.y, dist);
   float3 deep = float3(0.012, 0.06, 0.075) * (0.25 + 0.75 * p_uw3.x) * uw_extinction(cam_below);
   return h * T + deep * (1.0 - T);
 }
@@ -1451,49 +1567,185 @@ float contact_at(int2 p) {
   return wsum > 0.0 ? sum / wsum : 0.0;
 }
 
-float sun_shadow(int2 p, out float3 dbg) {
-  dbg = 0;
-  float d = view_depth(p);
-  if (d <= 0.0 || d >= p_sh_dir.w || is_water(p) || is_no_fx(p)) return 0.0;
-  float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
-  float3 P = view_pos(p, d);
-  float3 N = float3(0, 0, 1);
-  if (dr > 0.0 && dd > 0.0) {
-    N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
-    if (dot(N, P) > 0) N = -N;
+// Normal for the sun-facing shade. Differences over 2 pixels give one flat normal per triangle, which
+// drew every terrain triangle and the Avatar's polygons as separately shaded facets (user s406/s409,
+// 2026-11-14). Differences across p_fx2.z world units span neighbouring triangles, so the normal turns
+// gradually over creases like a smoothed vertex normal; across a depth jump (silhouette) the side on
+// the same surface is used alone.
+// A sample counts as the same surface when it lies within ~24 degrees of the local (2-pixel) tangent
+// plane: creases between terrain triangles pass, a boot 10-40 units in front of the ground does not
+// (a depth-difference test let it through and tilted the ground's normal around the feet).
+float3 local_normal(int2 p, float d, float3 P) {
+  float3 ax[2];
+  [unroll] for (int k = 0; k < 2; ++k) {
+    int2 o = k == 0 ? int2(2, 0) : int2(0, 2);
+    float da = view_depth(p + o), db = view_depth(p - o);
+    // The side with the smaller depth jump (not across a silhouette).
+    bool a_ok = da > 0.0 && (db <= 0.0 || abs(da - d) <= abs(db - d));
+    ax[k] = a_ok ? view_pos(p + o, da) - P : (db > 0.0 ? P - view_pos(p - o, db) : 0);
   }
-  // u9.exe's daylight is a flat ambient with no sun direction term (RE_NOTES M11), so faces turned
-  // from the sun are as bright as lit ones: they get the shade here, ramping in over ~14 degrees of
-  // grazing light so the depth-derived normals do not draw a hard terminator.
-  float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
-  dbg.b = facing;
-  float dist_fade = 1.0 - smoothstep(p_sh.z, p_sh_dir.w, d);
-  if (facing <= 0.0) return dist_fade;
-  // Finest cascade whose square holds the pixel (with a margin for the filter and normal offset).
-  float2 lw = float2(dot(p_sh0, float4(P, 1.0)), dot(p_sh1, float4(P, 1.0)));
-  int ci = -1;
-  [unroll] for (int i = 2; i >= 0; --i) {
-    float2 c = (lw - p_casc[i].xy) * p_casc[i].z;
-    if (max(abs(c.x), abs(c.y)) < 0.95) ci = i;
+  float3 N = cross(ax[0], ax[1]);
+  return dot(N, N) < 1e-12 ? 0 : normalize(N);
+}
+bool same_surface(float3 Q, float3 P, float3 N0) {
+  float3 v = Q - P;
+  return all(N0 == 0) || abs(dot(v, N0)) < 0.4 * length(v);
+}
+float3 shade_normal(int2 p, float d, float3 P) {
+  float px_per_world = p_proj.y / (p_screen.y * d);
+  int r = p_fx2.z > 0 ? (int)clamp(p_fx2.z * px_per_world, 2.0, 48.0) : 2;
+  float3 N0 = local_normal(p, d, P);
+  float3 ax[2];
+  [unroll] for (int k = 0; k < 2; ++k) {
+    int2 o = k == 0 ? int2(r, 0) : int2(0, r);
+    float da = view_depth(p + o), db = view_depth(p - o);
+    bool oka = da > 0.0 && same_surface(view_pos(p + o, da), P, N0);
+    bool okb = db > 0.0 && same_surface(view_pos(p - o, db), P, N0);
+    float3 A = view_pos(p + o, da), B = view_pos(p - o, db);
+    if (oka && okb) ax[k] = A - B;
+    else if (oka) ax[k] = A - P;
+    else if (okb) ax[k] = P - B;
+    else ax[k] = 0;
   }
-  if (ci < 0) return (1.0 - facing) * dist_fade;
+  float3 N = cross(ax[0], ax[1]);
+  if (dot(N, N) < 1e-12) return float3(0, 0, 1);
+  N = normalize(N);
+  return dot(N, P) > 0 ? -N : N;
+}
+
+)hlsl" R"hlsl(
+// Occlusion (0 lit .. 1 shadowed) of P in cascade ci; the lookup is pushed off the surface by 1.5
+// texels along off, and occluders closer than bias (light depth) toward the sun are ignored.
+float cascade_cast(int ci, float3 P, float3 off, float bias) {
   float4 cs = p_casc[ci];
-  float4 Q = float4(P + N * (cs.w * 1.5), 1.0);
+  float4 Q = float4(P + off * (cs.w * 1.5), 1.0);
   float3 l = float3(dot(p_sh0, Q), dot(p_sh1, Q), dot(p_sh2, Q));
+  if (l.z >= 1.0) return 0.0;
   float2 c = (l.xy - cs.xy) * cs.z;
-  if (l.z >= 1.0) return (1.0 - facing) * dist_fade;
   float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-  dbg.g = (ci + 1) / 3.0;
   // The same blur in world units in every cascade (the near cascade's), at least 0.75 texel.
   float r = p_sh.y * max(p_sh.w * p_casc[0].w / cs.w, 0.75);
   float lit = 0.0;
   [unroll] for (int k = 0; k < 12; ++k)
-    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z);
-  // The outer cascade fades out toward its edge instead of ending in a line.
-  float cast = (1.0 - lit / 12.0) * (ci == 2 ? saturate((0.95 - max(abs(c.x), abs(c.y))) / 0.15) : 1.0);
-  cast = max(cast, contact_at(p));
+    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z - bias);
+  return 1.0 - lit / 12.0;
+}
+
+// Faces turned from the sun read the map with the lookup pushed toward the sun and their nearest 30
+// units of occluders ignored (light depth spans 2 x 8000 units, Renderer::kShadowDepthRange), so their
+// own surface does not shadow them while buildings and trees do.
+static const float kBackFaceBias = 30.0 / 16000.0;
+
+// Darkening by the sun (0..1): sunlight reaching a surface is (1 - cast) x (1 - facing loss), so a
+// surface in a cast shadow stays fully shaded whatever its facing. The earlier cast x facing + facing
+// loss made faces turned away inside a building's shadow half as dark as their surroundings (light
+// patches around the boots and on terrain bumps, s410/s415, effects review 2026-11-14).
+float sun_shadow(int2 p, out float3 dbg) {
+  dbg = 0;
+  float d = view_depth(p);
+  if (d <= 0.0 || is_water(p) || is_no_fx(p)) return 0.0;
+  // u9.exe's daylight is a flat ambient with no sun direction term (RE_NOTES M11), so faces turned
+  // from the sun are as bright as lit ones: they lose p_fx2.y of the light here, ramping in over ~14
+  // degrees of grazing light. Terrain keeps it past the shadow range because terrain never fades out
+  // (ending it with the shadows drew a ring on the hills that followed the camera); objects there fade
+  // by vertex alpha and get nothing, as before.
+  bool terrain = is_terrain(p);
+  if (d >= p_sh_dir.w && !terrain) return 0.0;
+  float3 P = view_pos(p, d);
+  float3 N = shade_normal(p, d, P);
+  float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
+  dbg.b = facing;
+  float dist_fade = 1.0 - smoothstep(p_sh.z, p_sh_dir.w, d);
+  float loss = p_fx2.y * (1.0 - facing) * (terrain ? 1.0 : dist_fade);
+  float cast = 0.0;
+  if (dist_fade > 0.0) {
+    // Finest cascade whose square holds the pixel (with a margin for the filter and normal offset);
+    // over its outer band it blends into the next one (or out after the last), so the change of
+    // resolution draws no line.
+    float2 lw = float2(dot(p_sh0, float4(P, 1.0)), dot(p_sh1, float4(P, 1.0)));
+    int ci = -1;
+    float edge = 0.0;
+    [unroll] for (int i = 2; i >= 0; --i) {
+      float2 c = (lw - p_casc[i].xy) * p_casc[i].z;
+      float e = max(abs(c.x), abs(c.y));
+      if (e < 0.95) ci = i, edge = e;
+    }
+    if (ci >= 0) {
+      bool back = facing <= 0.0;
+      float3 off = back ? p_sh_dir.xyz : N;
+      // On characters the low-poly body shading itself through a 2048 map read as blotches (user
+      // 2026-11-14, "o self shadow"): their nearest p_fx2.w of occluders (their own body) is ignored.
+      float bias = max(is_actor(p) ? p_fx2.w : 0.0, back ? kBackFaceBias : 0.0);
+      cast = cascade_cast(ci, P, off, bias);
+      if (edge > 0.8) {
+        float t = saturate((edge - 0.8) / 0.15);
+        cast = lerp(cast, ci < 2 ? cascade_cast(ci + 1, P, off, bias) : 0.0, t);
+      }
+      cast = max(cast, contact_at(p));
+      dbg.g = (ci + 1) / 3.0;
+    }
+    cast *= dist_fade;
+  }
   dbg.r = cast;
-  return (1.0 - (1.0 - cast) * facing) * dist_fade;
+  return 1.0 - (1.0 - cast) * (1.0 - loss);
+}
+
+)hlsl" R"hlsl(
+// Sky tile seams: u9.exe's dome is 7-8 tiles whose textures do not continue across borders (stock
+// nGlide shows the same hard lines, user 2026-11-14). At the SSR size (p_ssr2), sky pixels within
+// p_sky2.x of a pixel of another tile get a low-frequency color correction: the wide average of the
+// sky around them (both tiles) minus the average of their own tile nearby, weighted by closeness to
+// the border. Both sides meet in color while the texels keep their detail: a plain blur read as a
+// smooth smear in the deliberately pixelated (sharp/nearest) look (user 2026-11-14). Only sky
+// (depth 0) is read. Output: the signed correction, already weighted.
+float sky_tile(float2 q) {
+  if (any(q < 0) || any(q >= p_ssr2.yz)) return 0.0;
+  return p_sky_id.Load(int3(q, 0));
+}
+float4 ps_sky_seam(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float2 q = floor(pos.xy) + 0.5;
+  float id = sky_tile(q);
+  int2 sp = int2(q * p_ssr2.x);
+  if (id <= 0.0 || depth_at(sp) > 0.0) return 0;
+  float R = p_sky2.x;
+  float dmin = R + 1.0;
+  [unroll] for (int k = 0; k < 8; ++k) {
+    float a = k * 0.7853982;
+    float2 dir = float2(cos(a), sin(a));
+    [unroll] for (int s = 1; s <= 8; ++s) {
+      float r = R * s * 0.125;
+      float o = sky_tile(q + dir * r);
+      if (o > 0.0 && abs(o - id) > 1e-3) dmin = min(dmin, r);
+    }
+  }
+  if (dmin > R) return 0;
+  // wide: both tiles; own: this tile only, closer in (its local mean color).
+  float3 wide = 0, own = 0;
+  float nw = 0, no = 0;
+  [unroll] for (int k2 = 0; k2 < 16; ++k2) {
+    float a = k2 * 0.3926991 + 0.19635;
+    float2 dir = float2(cos(a), sin(a));
+    [unroll] for (int s = 1; s <= 4; ++s) {
+      float r = R * s * 0.25;
+      float2 qq = q + dir * r;
+      int2 t = int2(qq * p_ssr2.x);
+      if (any(t < 0) || any(t >= int2(p_ssr2.yz * p_ssr2.x)) || depth_at(t) > 0.0) continue;
+#ifdef POST_MS
+      float3 col = p_scene.Load(t, 0).rgb;
+#else
+      float3 col = p_scene.Load(int3(t, 0)).rgb;
+#endif
+      wide += col;
+      nw += 1.0;
+      if (s <= 2 && abs(sky_tile(qq) - id) < 1e-3) {
+        own += col;
+        no += 1.0;
+      }
+    }
+  }
+  if (nw < 8.0 || no < 4.0) return 0;
+  float w = 1.0 - smoothstep(0.0, R, dmin);
+  return float4((wide / nw - own / no) * w, w);
 }
 
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
@@ -1522,6 +1774,10 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
 #else
   float4 c = p_scene.Load(int3(p, 0));
 #endif
+  if (p_sky2.y != 0 && oow <= 0.0) {
+    float4 sk = p_sky_seam.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
+    c.rgb = saturate(c.rgb + sk.rgb);
+  }
   if (p_gi.x > 0) {
     // The scene only holds albedo x light: the receiver's albedo is guessed from its hue at a mid
     // reflectance, half way to its lit color, so shadowed surfaces still receive bounce light.
@@ -1537,7 +1793,17 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   float sh = p_sh.x > 0 ? sun_shadow(p, sh_dbg) : 0.0;
   if (p_info.w == 4) return float4(p_sh.x > 0 ? sh_dbg : float3(0.2, 0, 0.2), 1);
   if (p_info.w == 5) return float4(p_sh.x > 0 && p_ao3.z != 0 ? contact_at(p).xxx : float3(0.2, 0, 0.2), 1);
-  c.rgb *= 1.0 - sh * p_sh.x * vis;
+  // Translucent draws without depth (glows, fire, particles; fx mask) show the surface behind in the
+  // depth buffer: neither its shadow nor its occlusion applies to them.
+  if (p_sky2.z != 0) {
+    float m = p_fx_mask.Load(int3(p, 0));
+    sh *= 1.0 - m;
+    ao = lerp(ao, 1.0, m);
+  }
+  // The scene is already fogged (c = (1 - f) surface + f fog): only the surface part is shaded, so
+  // c' = c (1 - k) + k f fog, with the frame's fog color (p_color).
+  float k = sh * p_sh.x;
+  c.rgb = c.rgb * (1.0 - k) + k * (1.0 - vis) * p_color.rgb;
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
   float4 refl = 0;
@@ -1560,6 +1826,9 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     float raw = p_rays.SampleLevel(p_lin_smp, tuv, 0);
     if (p_info.w == 6) return float4(raw, cap, min(raw, cap) * p_sun.w * 4.0, 1);
     add += min(raw, cap) * p_sun_col.rgb * p_sun.w;
+    // The sky keeps the screen-space god rays (the volumetric haze adds nothing there; user
+    // 2026-11-14: "god rays sumiram do céu"), at the 0.35 they had over the sky before.
+    if (vd <= 0.0 && p_fx2.x > 0) add += p_godrays.SampleLevel(p_lin_smp, tuv, 0) * p_sun_col.rgb * p_fx2.x * 0.35;
   } else if (p_sun.z != 0) {
     // Over the sky itself the march only adds a halo around the sun (a white blob looking at it);
     // the shafts that read as rays are the ones over geometry between occluders.

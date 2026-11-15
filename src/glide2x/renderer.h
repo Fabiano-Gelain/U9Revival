@@ -87,6 +87,14 @@ class Renderer {
   void set_no_fx(bool on) {
     if (no_fx_ != on) no_fx_ = on, dirty_ = true;
   }
+  // Draws while set carry the ACTOR depth mark: the sun shadow ignores the character's own body there.
+  void set_actor(bool on) {
+    if (actor_ != on) actor_ = on, dirty_ = true;
+  }
+  // Draws while set carry the TERRAIN depth mark: the sun-facing shade continues past the shadow range.
+  void set_terrain(bool on) {
+    if (terrain_ != on) terrain_ = on, dirty_ = true;
+  }
   void dump_note(const char* fmt, ...);  // Appends a line to the running frame dump.
 
   // Camera of this frame for post-processing (post.cpp): projection from the first mesh drawn, view
@@ -181,6 +189,11 @@ class Renderer {
   // Sun shadow map of the actors (shadows.cpp): resident triangles tri_base .. +ntri drawn with the
   // object -> camera matrix m (camera +0x44 at their draw) into this frame's shadow map.
   void shadow_caster(uint32_t tri_base, uint32_t ntri, const float m[12]);
+  // Planar water reflections (planar.cpp): gpu_water reports each water cell drawn (water height at
+  // its first vertex, squared horizontal distance to the camera); the nearest one's plane is mirrored.
+  void note_water_plane(float h, float dist2) {
+    if (planar_d2_ < 0.0f || dist2 < planar_d2_) planar_h_ = h, planar_d2_ = dist2;
+  }
   // The shadow map replaces the game's blob shadows this frame (enabled, sun up, post running).
   bool shadows_on() const;
   // Whether the current Glide state casts scene shadows: 0 yes, 1 alpha test, 2 chroma key, 3 texture
@@ -367,7 +380,7 @@ class Renderer {
   Com<ID3D11InputLayout> res_layout_;
   bool res_ok_ = false, res_failed_ = false, res_map_inst_ = false;
   bool res_bound_ = false;  // vs_res and its buffers are bound instead of vs_ / layout_ / vb_.
-  float res_cb_[8] = {};    // Last ResFrame contents uploaded.
+  float res_cb_[20] = {};   // Last ResFrame contents uploaded.
   bool res_cb_valid_ = false;
   bool res_timing_ = false;
   std::vector<ResInstance> res_inst_cpu_;
@@ -477,6 +490,7 @@ class Renderer {
   void dump_note_caller();
   std::string dump_;
   float dump_x_[2]{}, dump_y_[2]{}, dump_oow_[2]{}, dump_a_[2]{};
+  float dump_st_[2][4]{};  // Per TMU: s min, t min, s max, t max (Glide texel units, sow / oow).
   uint8_t fog_table_[64]{};
   bool fog_set_ = false;
 
@@ -494,7 +508,7 @@ class Renderer {
   } ao_[2];
   // [Debug] TracePost GPU marks per frame: start (first buffer clear), scene done (post entry), then
   // after each post stage; stages that do not run take the previous mark's time.
-  enum PostMark { kPmFrame, kPmScene, kPmShadow, kPmAo, kPmRays, kPmSsr, kPmGi, kPmBloom, kPmComposite, kPostMarks };
+  enum PostMark { kPmFrame, kPmScene, kPmShadow, kPmPlanar, kPmAo, kPmRays, kPmSsr, kPmGi, kPmBloom, kPmComposite, kPostMarks };
   struct PostTimer {
     Com<ID3D11Query> disjoint, ts[kPostMarks];
     bool pending = false;
@@ -530,6 +544,8 @@ class Renderer {
   // Sun from the sky object (RE_NOTES "Sun and sky"), read once per frame.
   bool sun_valid_ = false;
   bool no_fx_ = false;
+  bool actor_ = false;
+  bool terrain_ = false;
   // Camera depth where the rasterizer's distance fade of objects starts (vertex alpha, still writing
   // depth); 0 until a faded draw was seen. Sun shadows end before it.
   float object_fade_start_ = 0.0f;
@@ -539,7 +555,35 @@ class Renderer {
     float m[12];
   };
   std::vector<ShadowCaster> shadow_casters_;
+  // planar.cpp: this frame's resident batches (state, corner list range in planar_list_), replayed
+  // mirrored about the water plane into a reflection target at the SSR size before the post passes.
+  struct PlanarBatch {
+    Snapshot s;
+    Com<ID3D11ShaderResourceView> hold[kNumTmus];  // Texture memory may be reused before the replay.
+    float st[2];
+    uint32_t first, count;
+  };
+  std::vector<PlanarBatch> planar_batches_;
+  std::vector<uint32_t> planar_list_;
+  float planar_h_ = 0.0f, planar_d2_ = -1.0f;
+  float scene_clear_depth_ = 0.0f;
+  bool planar_failed_ = false;
+  UINT planar_vb_verts_ = 0, planar_w_ = 0, planar_h_px_ = 0;
+  Com<ID3D11VertexShader> vs_res_mirror_;
+  Com<ID3D11RasterizerState> planar_raster_;  // Depth clip on: the mirrored pass relies on near clipping.
+  Com<ID3D11Buffer> planar_vb_;
+  Com<ID3D11Texture2D> planar_col_tex_, planar_depth_tex_;
+  Com<ID3D11RenderTargetView> planar_rtv_;
+  Com<ID3D11DepthStencilView> planar_dsv_;
+  Com<ID3D11ShaderResourceView> planar_col_srv_, planar_depth_srv_;
+  bool planar_recording() const;
+  void planar_record(const Snapshot& s, const float st[2], const uint32_t* list, size_t nverts);
+  // Replays the recorded batches; on success fills the Post constants' planar row (x on, y plane
+  // height, z height tolerance, w depth clear value) and binds the reflection to t20 / t21.
+  bool planar_render(float out[4]);
+  void planar_frame_end();
   static constexpr UINT kShadowCascades = 3;
+  static constexpr float kShadowDepthRange = 8000.0f;  // Light-view depth on each side of the camera.
   Com<ID3D11Texture2D> shadow_tex_;  // Texture2DArray, one slice per cascade.
   Com<ID3D11DepthStencilView> shadow_dsv_[kShadowCascades];
   Com<ID3D11ShaderResourceView> shadow_srv_;
@@ -582,6 +626,7 @@ class Renderer {
   void read_sun();
   bool sun_view(float out[3]) const;
   float sun_strength() const;
+  float shadow_sun() const;  // Sun shadow strength, 0 at the horizon (post.cpp).
   static constexpr uintptr_t kSkyObject = 0x13206d8;
   // God rays and bloom at a fixed 1/kFxScale of the scene target (independent of SsaoHalfRes: at
   // full resolution the ray march cost up to 5.5 ms at 5120x2880), bloom level 2 at half of that.
@@ -592,6 +637,20 @@ class Renderer {
     Com<ID3D11ShaderResourceView> srv;
   };
   FxTarget fx_rays_, fx_rays2_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
+  // Sky tile seams (ps_sky_seam): tile ids written while the dome draws, then the blurred seams.
+  FxTarget fx_skyid_, fx_sky_;
+  Com<ID3D11PixelShader> ps_sky_id_, ps_sky_seam_, ps_sky_seam_ms_;
+  Com<ID3D11Buffer> cb_sky_id_;
+  std::vector<ID3D11ShaderResourceView*> sky_tiles_;  // This frame's tile textures (id = index + 1).
+  bool sky_ids_drawn_ = false;
+  void sky_id_draw(UINT count, UINT first);
+  // Translucent draws without depth (fx_mask_draw): their coverage, so the post shadow and occlusion
+  // skip them (they show the surface behind in the depth buffer).
+  FxTarget fx_mask_;
+  Com<ID3D11PixelShader> ps_fx_mask_;
+  Com<ID3D11BlendState> blend_max_;
+  bool fx_mask_drawn_ = false;
+  void fx_mask_draw(UINT count, UINT first);
   UINT fx_w_ = 0, fx_h_ = 0, fx2_w_ = 0, fx2_h_ = 0, ssr_w_ = 0, ssr_h_ = 0;
   uint64_t water_forced_ = 0;  // Water batches given depth write (TracePost).
   // TracePost: water snapshots by state (depth mode/func/mask, UI plane, blend src/dst, alpha test).
@@ -602,6 +661,7 @@ class Renderer {
   void dump_reset_bounds() {
     dump_x_[0] = dump_y_[0] = dump_oow_[0] = dump_a_[0] = 1e30f;
     dump_x_[1] = dump_y_[1] = dump_oow_[1] = dump_a_[1] = -1e30f;
+    for (auto& r : dump_st_) r[0] = r[1] = 1e30f, r[2] = r[3] = -1e30f;
   }
   void dump_fog_table(const char* what);
   // [Debug] FrameProbe: while a frame dump runs, every 3D triangle and the game-size image of each frame

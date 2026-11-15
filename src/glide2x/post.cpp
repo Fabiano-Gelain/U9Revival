@@ -43,6 +43,9 @@ struct PostConstants {
   float sh_dir[4];
   float ao3[4];
   float sh_casc[3][4];
+  float planar[4];
+  float sky2[4];
+  float fx2[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -78,6 +81,8 @@ bool Renderer::post_init() {
   ssao_debug_ = config().ssao_debug ? 1 : 0;
   const D3D_SHADER_MACRO ms[] = {{"POST_MS", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO vert[] = {{"BLOOM_V", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO skyid[] = {{"SKY_ID", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO fxmask[] = {{"FX_MASK", "1"}, {nullptr, nullptr}};
   struct {
     const char* entry;
     const D3D_SHADER_MACRO* defines;
@@ -92,7 +97,9 @@ bool Renderer::post_init() {
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
               {"ps_gi_color", nullptr, &ps_gi_color_},         {"ps_gi_color", ms, &ps_gi_color_ms_},
               {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_},
-              {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_}};
+              {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_},
+              {"ps_main", skyid, &ps_sky_id_},                 {"ps_sky_seam", nullptr, &ps_sky_seam_},
+              {"ps_sky_seam", ms, &ps_sky_seam_ms_},           {"ps_main", fxmask, &ps_fx_mask_}};
   for (auto& e : list) {
     auto code = compile_post(e.entry, e.defines);
     if (!code) return false;
@@ -103,7 +110,80 @@ bool Renderer::post_init() {
   bd.Usage = D3D11_USAGE_DYNAMIC;
   bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  D3D11_BUFFER_DESC sb = bd;
+  sb.ByteWidth = 16;
+  device_->CreateBuffer(&sb, nullptr, &cb_sky_id_);
+  D3D11_BLEND_DESC md{};
+  md.RenderTarget[0].BlendEnable = TRUE;
+  md.RenderTarget[0].SrcBlend = md.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+  md.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
+  md.RenderTarget[0].SrcBlendAlpha = md.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+  md.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
+  md.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  device_->CreateBlendState(&md, &blend_max_);
   return SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &cb_post_));
+}
+
+// Translucent world draws without depth write (flush_verts): drawn again into fx_mask_ with their
+// visible coverage (alpha for blends, brightness for additive ones), kept as the maximum per pixel.
+void Renderer::fx_mask_draw(UINT count, UINT first) {
+  if (!fx_mask_.rtv || !ps_fx_mask_ || !cb_sky_id_ || !blend_max_) return;
+  const uint32_t src = snap_.blend & 0xff, dst = (snap_.blend >> 8) & 0xff;
+  const float mode = dst == GR_BLEND_ONE ? (src == GR_BLEND_SRC_ALPHA ? 2.0f : 1.0f) : 0.0f;
+  const float v[4] = {0.0f, mode, 0.0f, 0.0f};
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(cb_sky_id_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+  std::memcpy(m.pData, v, sizeof(v));
+  ctx_->Unmap(cb_sky_id_.Get(), 0);
+  if (!fx_mask_drawn_) {
+    const float zero[4] = {};
+    ctx_->ClearRenderTargetView(fx_mask_.rtv.Get(), zero);
+    fx_mask_drawn_ = true;
+  }
+  D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
+  ctx_->RSSetViewports(1, &vp);
+  ctx_->OMSetRenderTargets(1, fx_mask_.rtv.GetAddressOf(), nullptr);
+  ctx_->OMSetBlendState(blend_max_.Get(), nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
+  ctx_->PSSetShader(ps_fx_mask_.Get(), nullptr, 0);
+  ctx_->PSSetConstantBuffers(7, 1, cb_sky_id_.GetAddressOf());
+  ctx_->Draw(count, first);
+  bound_target_ = 0;
+  bound_ps_ = nullptr;
+  om_valid_ = false;
+}
+
+// Sky dome tiles (flush_verts): the batch just drawn into the scene is drawn again into fx_skyid_ with
+// its tile's id, where the tile shows (ps_main with SKY_ID).
+void Renderer::sky_id_draw(UINT count, UINT first) {
+  if (!fx_skyid_.rtv || !ps_sky_id_ || !cb_sky_id_ || !snap_.srv[1]) return;
+  auto it = std::find(sky_tiles_.begin(), sky_tiles_.end(), snap_.srv[1]);
+  if (it == sky_tiles_.end()) {
+    if (sky_tiles_.size() >= 254) return;
+    sky_tiles_.push_back(snap_.srv[1]);
+    it = sky_tiles_.end() - 1;
+  }
+  const float id[4] = {float(it - sky_tiles_.begin() + 1) / 255.0f, 0.0f, 0.0f, 0.0f};
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(cb_sky_id_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+  std::memcpy(m.pData, id, sizeof(id));
+  ctx_->Unmap(cb_sky_id_.Get(), 0);
+  if (!sky_ids_drawn_) {
+    const float zero[4] = {};
+    ctx_->ClearRenderTargetView(fx_skyid_.rtv.Get(), zero);
+    sky_ids_drawn_ = true;
+  }
+  D3D11_VIEWPORT vp{0, 0, float(ssr_w_), float(ssr_h_), 0, 1};
+  ctx_->RSSetViewports(1, &vp);
+  ctx_->OMSetRenderTargets(1, fx_skyid_.rtv.GetAddressOf(), nullptr);
+  ctx_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
+  ctx_->PSSetShader(ps_sky_id_.Get(), nullptr, 0);
+  ctx_->PSSetConstantBuffers(7, 1, cb_sky_id_.GetAddressOf());
+  ctx_->Draw(count, first);
+  bound_target_ = 0;
+  bound_ps_ = nullptr;
+  om_valid_ = false;
 }
 
 void Renderer::post_targets() {
@@ -158,6 +238,9 @@ void Renderer::post_targets() {
   // Reflections at half the scene size: at 1/kFxScale they looked blurry (user 2026-11-13).
   ssr_w_ = std::max<UINT>(rt_w_ / 2, 1), ssr_h_ = std::max<UINT>(rt_h_ / 2, 1);
   fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  fx_target(fx_skyid_, ssr_w_, ssr_h_, DXGI_FORMAT_R8_UNORM);
+  fx_target(fx_sky_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  fx_target(fx_mask_, rt_w_, rt_h_, DXGI_FORMAT_R8_UNORM);
   if (cfg.post_fog) {
     td.Width = rt_w_;
     td.Height = rt_h_;
@@ -276,7 +359,7 @@ void Renderer::post_time_collect() {
     post_samples_[kPostMarks + 1].push_back(t.interval_ms);
     if (post_samples_[0].size() == 300) {
       const Config& cfg = config();
-      static const char* const kNames[] = {"scene", "shadow", "ao", "rays", "ssr", "gi", "bloom", "composite",
+      static const char* const kNames[] = {"scene", "shadow", "planar", "ao", "rays", "ssr", "gi", "bloom", "composite",
                                            "gpu total", "cpu u9", "interval"};
       std::string line;
       for (int i = 0; i < kPostMarks + 2; ++i) {
@@ -401,6 +484,12 @@ float Renderer::sun_strength() const {
   return sun_valid_ ? std::clamp((sun_world_[2] + 0.1f) * 5.0f, 0.0f, 1.0f) : 0.0f;
 }
 
+// Sun shadow strength: 0 with the sun at the horizon, full ~6 degrees above it. Shadows used to switch
+// on at sun_strength 0.5 (the horizon) with 27% darkness in one frame (effects review 2026-11-14).
+float Renderer::shadow_sun() const {
+  return sun_valid_ ? std::clamp(sun_world_[2] * 10.0f, 0.0f, 1.0f) : 0.0f;
+}
+
 void Renderer::sky_note(const Snapshot& s) {
   if (sky_done_ || !sky_srv_ || s.ui || s.backdrop || !post_fog_active()) return;
   if (!(s.depth & 16)) {
@@ -468,8 +557,12 @@ bool Renderer::post_run() {
   // Volumetric light: in-scattered sunlight marched through the shadow cascades. It takes the god
   // rays' target and composite path (and replaces them), and works with the sun off screen.
   const bool vol = shadow && cfg.volumetric > 0.0f && targets && ps_volumetric_ && fx_rays_.rtv && fx_rays2_.rtv;
+  // The god rays still run for the sky (none of the volumetric haze is drawn there), sun on screen.
+  const bool sky_rays = vol && rays && fx_rays2_.rtv;
   if (vol) rays = true;
   post_time(kPmShadow);
+  const bool planar = ssr && !uw && planar_render(c.planar);
+  post_time(kPmPlanar);
   if (!ssao && !rays && !bloom && !gi && !ssr && !uw && !shadow && !(tone && cfg.exposure != 1.0f)) return false;
   const bool view = proj_valid_ && view_valid_ && invert3(view_.m, c.inv);
   if (proj_valid_) std::memcpy(c.proj, view_.proj, sizeof(c.proj));
@@ -504,6 +597,13 @@ bool Renderer::post_run() {
   c.sun[1] = sun_px[1];
   c.sun[2] = vol ? 2.0f : rays ? 1.0f : 0.0f;  // 2: volumetric light in the rays target.
   c.sun[3] = (uw ? cfg.underwater_rays : vol ? cfg.volumetric : cfg.god_rays) * sun_strength();
+  c.fx2[0] = sky_rays ? cfg.god_rays * sun_strength() : 0.0f;
+  c.sky2[2] = fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
+  // Sky seams: radius in seam-pass pixels from the fraction of the screen height.
+  if (cfg.sky_seam_blur > 0.0f && sky_ids_drawn_ && fx_sky_.rtv && fx_skyid_.srv && ps_sky_seam_ && ps_sky_seam_ms_) {
+    c.sky2[0] = std::max(cfg.sky_seam_blur * float(ssr_h_), 2.0f);
+    c.sky2[1] = 1.0f;
+  }
   for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
   c.sun_col[3] = std::log2(float(kFxScale)) + 1.0f;  // Ray mask: one mip under the ray resolution.
   c.fx[0] = float(kFxScale);
@@ -546,11 +646,21 @@ bool Renderer::post_run() {
       c.uw2[3] = 1.0f;
     c.uw3[0] = sun_valid_ ? sun_strength() : 0.0f;
     c.uw3[2] = cfg.caustic_texel;
+    // Hazed before the object fade-in, so objects appearing at the object distance stay hidden.
+    c.uw3[1] = cfg.underwater_visibility;
+    if (c.uw3[1] > 0.0f && object_fade_start_ > 0.0f) c.uw3[1] = std::min(c.uw3[1], object_fade_start_ * 0.9f);
   }
   if (shadow) {
-    c.sh_info[0] = cfg.actor_shadows * sun_strength();
+    c.sh_info[0] = cfg.actor_shadows * shadow_sun();
     c.sh_info[1] = 1.0f / float(shadow_size_);
     c.sh_info[3] = cfg.shadow_softness;
+    c.fx2[1] = cfg.sun_facing;
+    // Fog color of the frame: the shadow darkens only the surface part of fogged pixels.
+    float fog[4];
+    unpack_color(st_.fog_color, fog);
+    for (int i = 0; i < 3; ++i) c.color[i] = fog[i];
+    c.fx2[2] = cfg.sun_facing_radius;
+    c.fx2[3] = cfg.actor_self_shadow / (2.0f * kShadowDepthRange);  // Light depth spans 2 x range.
     // Objects fading out by vertex alpha still write depth: a shadow computed there darkens the fog
     // or sky showing through them and outlines the fading object (user 2026-11-14). End before it.
     const float end = object_fade_start_ > 0.0f ? object_fade_start_ : effect_end;
@@ -625,12 +735,28 @@ bool Renderer::post_run() {
     }
     rays_srv = fx_rays_.srv.Get();
   }
+  ID3D11ShaderResourceView* sky_rays_srv = nullptr;
+  if (sky_rays) {
+    post_pass(fx_rays2_.rtv.Get(), ps_godrays_.Get(), nullptr);
+    sky_rays_srv = fx_rays2_.srv.Get();
+  }
   ID3D11ShaderResourceView* ssr_srv = nullptr;
   if (ssr) {
     D3D11_VIEWPORT svp{0, 0, float(ssr_w_), float(ssr_h_), 0, 1};
     ctx_->RSSetViewports(1, &svp);
+    if (planar) {
+      ID3D11ShaderResourceView* pl[2] = {planar_col_srv_.Get(), planar_depth_srv_.Get()};
+      ctx_->PSSetShaderResources(20, 2, pl);
+    }
     post_pass(fx_ssr_.rtv.Get(), ms ? ps_ssr_ms_.Get() : ps_ssr_.Get(), nullptr);
     ssr_srv = fx_ssr_.srv.Get();
+    ctx_->RSSetViewports(1, &fvp);
+  }
+  if (c.sky2[1] != 0.0f) {
+    D3D11_VIEWPORT svp{0, 0, float(ssr_w_), float(ssr_h_), 0, 1};
+    ctx_->RSSetViewports(1, &svp);
+    ctx_->PSSetShaderResources(23, 1, fx_skyid_.srv.GetAddressOf());
+    post_pass(fx_sky_.rtv.Get(), ms ? ps_sky_seam_ms_.Get() : ps_sky_seam_.Get(), nullptr);
     ctx_->RSSetViewports(1, &fvp);
   }
   post_time(kPmSsr);
@@ -667,6 +793,9 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
   ctx_->PSSetShaderResources(15, 2, gi_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
+  ctx_->PSSetShaderResources(22, 1, &sky_rays_srv);
+  if (c.sky2[1] != 0.0f) ctx_->PSSetShaderResources(24, 1, fx_sky_.srv.GetAddressOf());
+  if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
   if (shadow) {
     ctx_->PSSetShaderResources(19, 1, &contact_srv);
     ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
@@ -674,8 +803,8 @@ bool Renderer::post_run() {
   }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   post_time(kPmComposite);
-  ID3D11ShaderResourceView* none[15] = {};
-  ctx_->PSSetShaderResources(5, 15, none);
+  ID3D11ShaderResourceView* none[21] = {};
+  ctx_->PSSetShaderResources(5, 21, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -686,6 +815,10 @@ void Renderer::post_frame_end() {
   // The first batch of a frame reused the last snapshot of the previous one when its state matched
   // (same water texture), keeping the water mark from before proj_valid_ was reset (F10 dump 2026-11-14).
   dirty_ = true;
+  planar_frame_end();
+  sky_tiles_.clear();
+  sky_ids_drawn_ = false;
+  fx_mask_drawn_ = false;
   world_drawing_ = false;
   view_valid_ = false;
   proj_valid_ = false;

@@ -343,8 +343,26 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
   return kGpu;
 }
 
+// Planar reflections mirror the plane of the nearest real water cell (lit / bright modes: mode 0x16
+// draws terrain textures and gets no water mark, so SSR never runs on it).
+void note_plane(const uint8_t* cam, const uint8_t* obj) {
+  if (((at<uint32_t>(obj, 0x170) >> 7) & 3) == 1) return;
+  uint8_t* ctl = camera_controller();
+  uint8_t* self = ctl ? at<uint8_t*>(ctl, 0xcc) : nullptr;
+  const uint8_t* mesh = at<const uint8_t*>(obj, 0x174);
+  const uint8_t* geo = mesh ? at<const uint8_t*>(mesh, 0xa8) : nullptr;
+  const uint8_t* verts = geo ? at<const uint8_t*>(geo, 0x24) : nullptr;
+  if (!self || !verts || !at<uint32_t>(geo, 0x10)) return;
+  float v0[3];
+  std::memcpy(v0, verts, 12);
+  const float* cp = reinterpret_cast<const float*>(cam + 0xc4);
+  const float dx = v0[0] - cp[0], dy = v0[1] - cp[1];
+  glide::renderer().note_water_plane(kWaterHeight(self, nullptr, v0[0], v0[1]), dx * dx + dy * dy);
+}
+
 void __fastcall hk_water(void* cam, void* edx, uint8_t* obj) {
   const int64_t t0 = now();
+  if (config().planar_reflections) note_plane(static_cast<const uint8_t*>(cam), obj);
   const Why why = try_queue(static_cast<uint8_t*>(cam), obj);
   ++g_why[why];
   if (why == kGpu) {

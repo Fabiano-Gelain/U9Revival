@@ -58,6 +58,13 @@ struct Config {
   float actor_shadows = 0.55f;
   float shadow_distance = 2000.0f;
   float shadow_softness = 1.5f;
+  // [Post] SunFacing: shade on faces turned from the sun (0..1 of the shadow darkness; 1 = as dark as a
+  // cast shadow); SunFacingRadius: world units its normals span (0 = 2-pixel normals, one per triangle).
+  float sun_facing = 0.5f;
+  float sun_facing_radius = 40.0f;
+  // [Post] ActorSelfShadow: on characters, occluders closer than this (world units toward the sun) are
+  // ignored, i.e. no shadow of the body on itself (0 = full self-shadowing).
+  float actor_self_shadow = 60.0f;
   int shadow_map_size = 2048;
   // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
   // actors; SceneShadowDistance: reach of the outer cascade from the camera.
@@ -70,8 +77,9 @@ struct Config {
   // (feet, props, folds); ContactShadowLength: ray length in world units.
   bool contact_shadows = false;
   // [Post] Volumetric: sunlight scattered in the air, shadowed by the scene (light shafts between
-  // trees and buildings, 0..2; 0 = the screen-space god rays instead).
-  float volumetric = 0.35f;  // Off: no visible gain over the 600-unit cascade (RE_NOTES M11).
+  // trees and buildings, 0..2; 0 = the screen-space god rays instead). Off: the user preferred the
+  // fog and god rays without it (2026-11-14).
+  float volumetric = 0.0f;
   float contact_shadow_length = 40.0f;
   float tree_canopy_density = 0.55f;  // [Post] ShadowAlphaTestOpaque (A/B, see renderer.h shadow_state).
   float scene_shadow_distance = 5000.0f;
@@ -105,6 +113,12 @@ struct Config {
   float reflections = 1.0f;
   float reflection_distance = 3000.0f;
   float sun_glint = 1.0f;
+  // [Post] PlanarReflections: the water plane nearest the camera reflects the frame's resident geometry
+  // drawn mirrored (parts off screen or hidden included); other water keeps the screen-space rays.
+  bool planar_reflections = true;
+  // [Post] SkySeamBlur: soften the borders between u9.exe's sky dome tiles (their textures do not
+  // continue across them) with a blur this wide, as a fraction of the screen height (0 = off).
+  float sky_seam_blur = 0.0f;  // Off: both attempts looked worse to the user (RE_NOTES Planar reflections section).
   float underwater_ssao = 0.0f;  // [Post] UnderwaterSsao: SSAO strength while the camera is under water (0..1).
   // [Post] UnderwaterLook: while the camera is under water, light absorbed with distance
   // (UnderwaterAbsorption, red first), sun caustics on the ground (UnderwaterCaustics) and light shafts
@@ -113,6 +127,9 @@ struct Config {
   float underwater_absorption = 1.0f;
   float underwater_caustics = 1.0f;
   float underwater_rays = 1.0f;
+  // [Post] UnderwaterVisibility: view distance fully hazed under water (0 = absorption only); kept
+  // inside the object fade-in distance so objects never appear in plain view.
+  float underwater_visibility = 2500.0f;
   float caustic_texel = 6.0f;  // [Post] CausticTexel: world units per caustic block (game texture look).
   // [Post] Preset: 0 Custom (the individual values above), 1 Low, 2 Medium, 3 High; overrides the
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
