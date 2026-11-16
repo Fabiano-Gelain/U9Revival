@@ -102,6 +102,12 @@ void load_post(Config& c, const wchar_t* path) {
   c.gi_water = GetPrivateProfileIntW(L"Post", L"GiWater", 1, path) != 0;
   c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
   c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"PointLights", L"1", buf, MAX_PATH, path);
+  c.point_lights = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  c.point_shadows = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadows", 8, path)), 0, 8);
+  c.point_shadow_size = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadowSize", 512, path)), 128, 2048);
+  GetPrivateProfileStringW(L"Post", L"PointShadowStrength", L"-1", buf, MAX_PATH, path);
+  c.point_shadow_strength = std::clamp(float(_wtof(buf)), -1.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"GiSky", L"0.5", buf, MAX_PATH, path);
   c.gi_sky = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   c.tonemap = GetPrivateProfileIntW(L"Post", L"Tonemap", 1, path) != 0;

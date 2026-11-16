@@ -120,6 +120,14 @@ struct Config {
   bool shadow_on_water = true;  // [Post] ShadowOnWater: water surfaces receive sun cast shadows.
   // [Post] InteriorShadow: indoors, interior surfaces are fully in shadow (no sun through openings).
   bool interior_shadow = true;
+  // [Post] PointLights: the game's torches, candles and spells lighting shadowed surfaces per pixel
+  // (0 = off, 1 = the game's own intensity, up to 3).
+  float point_lights = 1.0f;
+  int point_shadows = 8;         // [Post] PointShadows: lights nearest the camera with a shadow cube (0..8).
+  int point_shadow_size = 512;   // [Post] PointShadowSize: cube face size (restart).
+  // [Post] PointShadowStrength: darkening where a shadowed light is blocked, outside our own shadows
+  // (-1 = ActorShadows, the sun's).
+  float point_shadow_strength = -1.0f;
   // [Post] Tonemap: bloom and rays added in linear light over the inverse of a tone curve (identity up
   // to ToneKnee, a soft shoulder above), so highlights roll off instead of clipping; Exposure scales it.
   bool tonemap = true;

@@ -187,7 +187,106 @@ bool Renderer::shadow_ready() {
   U9R_LOG("shadows: %u cascades of %dx%d", kShadowCascades, shadow_size_, shadow_size_);
   shadow_failed_ = false;
   shadow_ok_ = true;
+  point_shadow_init();
   return true;
+}
+
+void Renderer::point_shadow_init() {
+  const Config& cfg = config();
+  if (cfg.point_shadows <= 0) return;
+  Com<ID3DBlob> code, errors;
+  if (FAILED(D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_shadow", nullptr, nullptr, "vs_point_shadow",
+                        "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    U9R_LOG("point shadows: vs failed: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    return;
+  }
+  point_size_ = cfg.point_shadow_size;
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = td.Height = UINT(point_size_);
+  td.MipLevels = 1;
+  td.ArraySize = kPointShadows * 6;
+  td.Format = DXGI_FORMAT_R32_TYPELESS;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+  td.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+  sv.Format = DXGI_FORMAT_R32_FLOAT;
+  sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+  sv.TextureCubeArray.MipLevels = 1;
+  sv.TextureCubeArray.NumCubes = kPointShadows;
+  // Perspective faces need near-plane clipping (the sun pass is orthographic and disables it).
+  D3D11_RASTERIZER_DESC rd{};
+  rd.FillMode = D3D11_FILL_SOLID;
+  rd.CullMode = D3D11_CULL_NONE;
+  rd.SlopeScaledDepthBias = 1.5f;
+  rd.DepthClipEnable = TRUE;
+  D3D11_BUFFER_DESC cb{32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  bool ok = SUCCEEDED(device_->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs_point_shadow_)) &&
+            SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &point_tex_)) &&
+            SUCCEEDED(device_->CreateShaderResourceView(point_tex_.Get(), &sv, &point_srv_)) &&
+            SUCCEEDED(device_->CreateRasterizerState(&rd, &point_raster_)) &&
+            SUCCEEDED(device_->CreateBuffer(&cb, nullptr, &cb_point_));
+  for (int i = 0; ok && i < kPointShadows * 6; ++i) {
+    D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+    dv.Format = DXGI_FORMAT_D32_FLOAT;
+    dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+    dv.Texture2DArray.FirstArraySlice = UINT(i);
+    dv.Texture2DArray.ArraySize = 1;
+    ok = SUCCEEDED(device_->CreateDepthStencilView(point_tex_.Get(), &dv, &point_dsv_[i]));
+  }
+  if (!ok) {
+    point_srv_.Reset();
+    U9R_LOG("point shadows: resources failed");
+    return;
+  }
+  U9R_LOG("point shadows: %d lights, cube faces %dx%d", kPointShadows, point_size_, point_size_);
+}
+
+// Cubes for the lights nearest the camera (light_scratch_ is sorted by how far the camera is outside
+// their range), with the opaque part of the list the cascades just drew; vertex buffer, resident pool
+// SRVs and depth state are still bound.
+void Renderer::point_shadow_render(UINT opaque_n) {
+  point_n_ = 0;
+  point_prev_n_ = 0;
+  point_corners_ = 0;
+  if (!point_srv_ || !opaque_n || config().point_lights <= 0.0f) return;
+  const int n = std::min({config().point_shadows, int(kPointShadows), light_count_});
+  if (n <= 0) return;
+  ctx_->VSSetShader(vs_point_shadow_.Get(), nullptr, 0);
+  ctx_->PSSetShader(nullptr, nullptr, 0);
+  ctx_->VSSetConstantBuffers(10, 1, cb_point_.GetAddressOf());
+  ctx_->RSSetState(point_raster_.Get());
+  D3D11_VIEWPORT vp{0, 0, float(point_size_), float(point_size_), 0, 1};
+  ctx_->RSSetViewports(1, &vp);
+  for (int k = 0; k < n; ++k) {
+    const LightItem& l = light_scratch_[k];
+    // Segments whose sphere reaches into the light's range, contiguous ones merged into one draw.
+    point_runs_.clear();
+    for (const PointSeg& s : point_segs_) {
+      if (s.start + s.count > opaque_n) continue;
+      if (s.r >= 0.0f) {
+        const float dx = s.c[0] - l.pos[0], dy = s.c[1] - l.pos[1], dz = s.c[2] - l.pos[2];
+        if (std::sqrt(dx * dx + dy * dy + dz * dz) - s.r > l.range) continue;
+      }
+      if (!point_runs_.empty() && point_runs_.back().first + point_runs_.back().second == s.start)
+        point_runs_.back().second += s.count;
+      else
+        point_runs_.push_back({s.start, s.count});
+    }
+    point_corners_ += [&] { UINT t = 0; for (const auto& r : point_runs_) t += r.second; return t; }();
+    for (int f = 0; f < 6; ++f) {
+      ID3D11DepthStencilView* dsv = point_dsv_[k * 6 + f].Get();
+      ctx_->OMSetRenderTargets(0, nullptr, dsv);
+      ctx_->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+      D3D11_MAPPED_SUBRESOURCE m;
+      if (FAILED(ctx_->Map(cb_point_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+      const float data[8] = {l.pos[0], l.pos[1], l.pos[2], l.range, float(f), point_near(l.range), 0, 0};
+      std::memcpy(m.pData, data, sizeof(data));
+      ctx_->Unmap(cb_point_.Get(), 0);
+      for (const auto& run : point_runs_) ctx_->Draw(run.second, run.first);
+    }
+  }
+  point_n_ = point_prev_n_ = n;
 }
 
 bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], float dir[3]) {
@@ -277,6 +376,8 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   // are drawn with the cascade matrix like everything else.
   for (const ShadowCaster& c : shadow_casters_) add(c.base, c.ntri);
   const UINT actor_corners = n;
+  point_segs_.clear();
+  if (n) point_segs_.push_back({0, n, {0, 0, 0}, -1.0f});
   uint32_t statics = 0;
   // Cutout groups, collected as (texture entry, first pool triangle, count) and written after the
   // opaque ones grouped by entry: one textured draw per entry.
@@ -308,7 +409,10 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
     // aging while the camera is in an interior space; outside, casters re-noted by their draws stay.
     const bool indoor = interior();
     gpu_mesh::for_each_caster(frame_index_, keep, [&](const gpu_mesh::Caster& c) {
-      if (!keep && !indoor && c.age > 600) return;
+      // With InteriorShadow the interior mark shades the rooms, so casters age as usual indoors: kept
+      // forever, the list grew to ~4400 casters / 1M corners in a few minutes inside the church
+      // (TraceShadows 2026-11-15), and the shadow pass to 48 ms with the point-light cubes.
+      if (!keep && !(indoor && !cfg.interior_shadow) && c.age > 600) return;
       // Only after half a second on screen without being drawn: thousands of on-screen casters per
       // 2 s missed a single frame's draw and were dropped, so their shadows (whole terrain cells too)
       // flickered and showed as missing rectangles (TraceShadows, user s423/s426, 2026-11-14).
@@ -321,7 +425,9 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
       const float dx = c.center[0] - cpos[0], dy = c.center[1] - cpos[1];
       if (std::sqrt(dx * dx + dy * dy) - c.radius > reach) return;
       ++statics;
+      const UINT seg0 = n;
       for (uint32_t r = 0; r < c.nranges; ++r) add(c.base + (c.ranges[r] >> 16), c.ranges[r] & 0xffff);
+      if (n > seg0) point_segs_.push_back({seg0, n - seg0, {c.center[0], c.center[1], c.center[2]}, c.radius});
       for (uint32_t r = 0; r < c.ncut; ++r)
         if (c.cut_keys[r] < shadow_cutouts_.size() || c.cut_keys[r] == gpu_mesh::kCanopyKey)
           cut_scratch_.push_back({c.cut_keys[r], c.base + (c.cut_ranges[r] >> 16), c.cut_ranges[r] & 0xffff});
@@ -340,11 +446,13 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   if (trace)
     U9R_LOG("shadows: actor meshes %zu (%u corners), static casters %u (%u corners, cutout %u corners in %zu textures of %zu), "
             "list %s, cascades %.0f/%.0f/%.0f, view fallbacks %u, sun continuous %u / formula mismatch %u frames; "
-            "casters dropped on screen %u, kept off screen %u (since last line), superseded %u",
+            "casters dropped on screen %u, kept off screen %u (since last line), superseded %u; "
+            "point cubes %d, corners per cube %llu (last frame)",
             shadow_casters_.size(), actor_corners, statics, opaque_n - actor_corners, n - opaque_n, cut_segments_.size(),
             shadow_cutouts_.size(), full ? "FULL" : "ok",
             half[0], half[1], half[2], shadow_fallbacks_, sun_smooth_frames_, sun_mismatch_frames_, shadow_drops_,
-            shadow_kept_, gpu_mesh::take_superseded());
+            shadow_kept_, gpu_mesh::take_superseded(), point_prev_n_,
+            point_prev_n_ > 0 ? (unsigned long long)(point_corners_ / point_prev_n_) : 0ull);
   if (trace) shadow_drops_ = shadow_kept_ = 0;
   if (!n) return false;
 
@@ -407,6 +515,7 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   }
   ctx_->PSSetShaderResources(0, 1, &none);
   ctx_->PSSetShader(nullptr, nullptr, 0);
+  point_shadow_render(opaque_n);
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);
   pipeline_bound_ = false;
   res_bound_ = false;

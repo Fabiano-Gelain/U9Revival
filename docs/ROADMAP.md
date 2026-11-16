@@ -145,6 +145,12 @@ Upgrades of effects already in place, by visual impact (user, 2026-11-14):
 - [ ] Swamp water sheets (user 2026-11-15): semi-solid sheets floating above the terrain show polygon cuts (shadow on the sheet and the ground below) and vanish at some view angles; line fix (smaller-jump normals), GiWater and ShadowOnWater done, cuts remain: re-investigate the sheet (RE_NOTES). Then: murky green SSR look for swamp water (user idea)
 - [x] Interiors (church) got sun effects: roof casters shadowed the rooms, then aged out after ~10 s leaving them sunlit with god rays (user 2026-11-15): while the camera is in an interior portal space (0xad1340 +0x10020 != -1) shadow casters do not age, interior-space surfaces are fully shadowed (InteriorShadow, interior depth mark) and god rays / scattering / GI sky light are off; user-verified 2026-11-15
 
+- [ ] Dynamic lights from the game's light sources (user 2026-11-15: candles, torches, braziers, spells): (a) per-pixel point lights with the engine's formula restoring shadowed surfaces (PointLights) — user-verified 2026-11-15 indoors and with the Torch spell (the "missing" altar candles are unlit props without a flame); second engine light list also read; (b) shadows from the nearest point lights — cube shadow maps for the 4 nearest (PointShadows), working without fps loss (user 2026-11-15); fixture self-shadow, shadows outside the sun's and one look for sun and light shadows implemented, awaiting user test; (c) outdoors at night; (d) sunlight through interior windows and open doors (user idea)
+
+- [ ] Tree leaf shadows on the ground read as squares (user 2026-11-15): new approach needed (procedural leaf pattern or rounded/broken card edges), to be designed
+
+- [x] (dropped 2026-11-15, user: the game's own data) Rooms the map's portal volumes miss (small church room, a shop) are treated as outdoors; marked-room fix reverted, see RE_NOTES
+
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 
 ## M12 — Physics and interactivity (advanced)

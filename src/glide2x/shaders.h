@@ -527,6 +527,33 @@ float4 vs_shadow(uint2 e : LIST) : SV_Position {
   return float4(dot(s_m0, p), dot(s_m1, p), dot(s_m2, p), 1.0);
 }
 
+// Point-light shadow cube faces (shadows.cpp): the same caster list, seen from the light through the
+// D3D cube face i (left-handed look-at bases, so TextureCubeArray sampling by direction matches),
+// perspective from near pf_face.y to the light's range.
+cbuffer PointFace : register(b10) {
+  float4 pf_light;  // xyz: world position, w: range (far plane)
+  float4 pf_face;   // x: face 0..5 (+x, -x, +y, -y, +z, -z), y: near plane
+};
+void cube_basis(uint i, out float3 r, out float3 u, out float3 f) {
+  if (i == 0) { f = float3(1, 0, 0);  u = float3(0, 1, 0);  r = float3(0, 0, -1); }
+  else if (i == 1) { f = float3(-1, 0, 0); u = float3(0, 1, 0);  r = float3(0, 0, 1); }
+  else if (i == 2) { f = float3(0, 1, 0);  u = float3(0, 0, -1); r = float3(1, 0, 0); }
+  else if (i == 3) { f = float3(0, -1, 0); u = float3(0, 0, 1);  r = float3(1, 0, 0); }
+  else if (i == 4) { f = float3(0, 0, 1);  u = float3(0, 1, 0);  r = float3(1, 0, 0); }
+  else { f = float3(0, 0, -1); u = float3(0, 1, 0);  r = float3(-1, 0, 0); }
+}
+float4 vs_point_shadow(uint2 e : LIST) : SV_Position {
+  uint tri = e.x >> 2;
+  if (r_tris[tri].flags & 2) return float4(2, 2, 2, 1);
+  RCorner c = r_corners[tri * 3 + (e.x & 3)];
+  float3 q = float3(c.x, c.y, c.z) - pf_light.xyz;
+  float3 r, u, f;
+  cube_basis((uint)pf_face.x, r, u, f);
+  float n = pf_face.y, fa = pf_light.w;  // pf_face.y: point_near(range), computed on the CPU.
+  float z = dot(q, f);
+  return float4(dot(q, r), dot(q, u), z * fa / (fa - n) - n * fa / (fa - n), z);
+}
+
 // Cutouts (alpha-tested leaf cards and the like): the same transform plus the texture coordinate,
 // and the scene's alpha test on the texture alpha. The leaf textures are ARGB_1555 (1-bit alpha):
 // filtered or from a small mip, the alpha averages to fractions that pass a near-zero reference
@@ -720,7 +747,7 @@ cbuffer Post : register(b5) {
   float4 p_screen;  // game px per target px (x, y), game height when the origin is lower left, matrix valid
   float4 p_fog;     // x: ln2 / FogHeight (0 = flat), y: oow scale (far / 65535), z: edge start / far, w: sin(FogHorizon)
   float4 p_color;   // rgb: the frame's fog color (shadow darkening of fogged pixels)
-  uint4 p_info;     // x: VoodooDepth, y: camera in an interior space, z: SSAO, w: SSAO debug view
+  uint4 p_info;     // x: VoodooDepth, y: InteriorShadow, z: SSAO, w: SSAO debug view
   float4 p_ao;      // x: radius (world units), y: intensity, z: fade start, w: fade end (camera depth)
   float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels, zw: AO size
   float4 p_sun;     // xy: sun position in target pixels, z: 1 = god rays, w: intensity
@@ -1663,6 +1690,70 @@ float cascade_cast(int ci, float3 P, float3 off, float bias) {
 // own surface does not shadow them while buildings and trees do.
 static const float kBackFaceBias = 30.0 / 16000.0;
 
+// The game's point lights (torches, candles, braziers, spells; lights.cpp collects them from the
+// lighting object's list each frame), evaluated per pixel with u9.exe's own vertex formula (0x4d8e70,
+// RE_NOTES "Point-light model"): t = 1.5 (R - d) / (R - near), squared above 1.5 (cap), times the
+// wrapped N.L, at most 1 per light.
+cbuffer Lights : register(b9) {
+  float4 l_info;     // x: count, y: near (0x78a984), z: t^2 cap (0x78a980), w: strength
+  float4 l_pos[48];  // xyz: world position, w: range
+  float4 l_col[48];  // rgb: color 0..1, w: wrap
+  float4 l_shadow;   // x: lights 0..x-1 have a shadow cube, y: near plane per unit of range, z: 1 / face size, w: depth bias (world)
+  float4 l_shadow2;  // x: darkening by blocked point light outside our own shadows, y: penumbra (world units, as the sun's)
+};
+// Near plane of light i's cube: far enough that the lantern or candlestick around the flame casts
+// nothing (a black hexagon under street lamps and a candle lighting only the wall behind it, user
+// s502/s507, 2026-11-15). Must match Renderer::point_near().
+float point_near(float range) { return clamp(range * l_shadow.y, 8.0, 48.0); }
+TextureCubeArray<float> p_point_shadow : register(t28);
+// Visibility of light i from Pw: the cube face's stored depth (vs_point_shadow's projection) against
+// Pw's distance along the major axis; 8 comparison taps on a Poisson disk as wide as the sun's
+// penumbra in world units (one look for every shadow, user 2026-11-15), at least 1.5 cube texels.
+static const float2 kPointDisk[8] = {float2(-0.613, 0.617), float2(0.170, -0.040), float2(-0.299, -0.792),
+                                     float2(0.645, 0.493), float2(-0.651, -0.180), float2(0.421, -0.689),
+                                     float2(0.032, 0.884), float2(0.881, -0.105)};
+float point_vis(uint i, float3 Pw) {
+  float3 q = Pw - l_pos[i].xyz;
+  float3 a = abs(q);
+  float ma = max(a.x, max(a.y, a.z));
+  float fa = l_pos[i].w, n = point_near(fa);
+  float z = max(ma - l_shadow.w, n);
+  float ref = fa / (fa - n) - n * fa / ((fa - n) * z);
+  float3 dn = q / max(length(q), 1e-3);
+  float3 t1 = normalize(cross(dn, abs(dn.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+  float3 t2 = cross(dn, t1);
+  float s = max(l_shadow2.y, ma * 2.0 * l_shadow.z * 1.5);
+  float v = 0;
+  [unroll] for (int k = 0; k < 8; ++k)
+    v += p_point_shadow.SampleCmpLevelZero(p_shadow_cmp, float4(q + (t1 * kPointDisk[k].x + t2 * kPointDisk[k].y) * s, i), ref);
+  return v * 0.125;
+}
+// Light reaching Pw (returned) and the shadowed lights' light blocked from it (occ).
+float3 point_lights(float3 Pw, float3 Nw, out float3 occ) {
+  float3 sum = 0;
+  occ = 0;
+  uint n = (uint)l_info.x;
+  for (uint i = 0; i < n; ++i) {
+    float3 v = l_pos[i].xyz - Pw;
+    float d = length(v);
+    float R = l_pos[i].w;
+    if (d >= R) continue;
+    float wv = l_col[i].w;
+    float wrap = (dot(Nw, v / max(d, 1e-3)) + wv) / (wv + 1.0);
+    if (wrap <= 0.0) continue;
+    float t = max(1.5 * (R - d) / max(R - l_info.y, 1.0), 0.0);
+    if (t > 1.5) t = min(t * t, l_info.z);
+    float vis = i < (uint)l_shadow.x ? point_vis(i, Pw + Nw * 3.0) : 1.0;
+    // The engine's min(1, wrap t) saturates over a wide radius and then falls off: smoothed by its
+    // vertices in the game, per pixel it drew a hard-edged disc on walls (shop candle, user s511/s512,
+    // 2026-11-15). Same strength near the flame, soft roll-off instead of the plateau edge.
+    float3 li = (1.0 - exp(-1.5 * wrap * t)) * l_col[i].rgb;
+    sum += li * vis;
+    occ += li * (1.0 - vis);
+  }
+  return sum;
+}
+
 // Darkening by the sun (0..1): sunlight reaching a surface is (1 - cast) x (1 - facing loss), so a
 // surface in a cast shadow stays fully shaded whatever its facing. The earlier cast x facing + facing
 // loss made faces turned away inside a building's shadow half as dark as their surroundings (light
@@ -1677,7 +1768,7 @@ float sun_shadow(int2 p, out float3 dbg) {
   // InteriorShadow: indoors, the interior's own surfaces are fully in the building's shadow: missing
   // roof casters let brief sun patches onto the church's upper walls and altar (s480 vs s481, 3 s
   // apart); this also drops the sun through doors and windows (user 2026-11-15: correct).
-  if (p_info.y != 0 && is_interior(p)) {
+  if (p_info.y != 0 && is_interior(p)) {  // p_info.y: indoors with InteriorShadow on.
     dbg = float3(1, 0, 0);
     return 1.0;
   }
@@ -1849,8 +1940,30 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   // The scene is already fogged (c = (1 - f) surface + f fog): only the surface part is shaded, so
   // c' = c (1 - k) + k f fog, with the frame's fog color (p_color).
   float k = sh * p_sh.x;
-  if (p_sky2.w >= 2.0) c.rgb = c.rgb * (1.0 - k) + k * (1.0 - vis) * p_color.rgb;
-  else c.rgb *= 1.0 - k * vis;
+  // The game's point lights give back what the shadow took: their light is already in the vertex
+  // colors (saturated under the daylight ambient, also indoors), so where a shadow darkens a surface
+  // they restore it per pixel with their color and falloff instead of adding light twice. Indoors this
+  // makes the candles and torches light their surroundings (user 2026-11-15).
+  float3 kk = k;
+  if ((k > 0.001 || p_info.w == 7 || l_shadow.x > 0) && l_info.x > 0) {
+    float ld = view_depth(p);
+    if (ld > 0.0) {
+      float3 P = view_pos(p, ld);
+      float3 N = local_normal(p, ld, P);
+      if (dot(N, P) > 0) N = -N;
+      float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+      float3 Nw = all(N == 0) ? float3(0, 0, 1) : float3(dot(p_inv0.xyz, N), dot(p_inv1.xyz, N), dot(p_inv2.xyz, N));
+      float3 occ;
+      float3 lit = saturate(point_lights(Pw, normalize(Nw), occ) * l_info.w);
+      if (p_info.w == 7) return float4(lit, 1);  // Debug: point light reaching each pixel.
+      // Inside our shadows the lights give back what was removed; elsewhere a light blocked by an
+      // object darkens by the light it loses, so a street lamp's shadow shows next to the sun's
+      // (user s501-s504, 2026-11-15).
+      kk = k * (1.0 - lit) + (1.0 - k) * saturate(occ * l_info.w * l_shadow2.x);
+    }
+  }
+  if (p_sky2.w >= 2.0) c.rgb = c.rgb * (1.0 - kk) + kk * (1.0 - vis) * p_color.rgb;
+  else c.rgb *= 1.0 - kk * vis;
   c.rgb *= ao;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
   float4 refl = 0;

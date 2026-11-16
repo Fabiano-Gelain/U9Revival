@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "core/config.h"
 #include "core/log.h"
@@ -58,6 +60,16 @@ Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADE
   }
   return code;
 }
+
+constexpr int kMaxLights = 48;
+
+struct LightConstants {
+  float info[4];
+  float pos[kMaxLights][4];
+  float col[kMaxLights][4];
+  float shadow[4];
+  float shadow2[4];
+};
 
 bool invert3(const float m[12], float out[3][4]) {
   const float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
@@ -121,7 +133,85 @@ bool Renderer::post_init() {
   md.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
   md.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   device_->CreateBlendState(&md, &blend_max_);
+  D3D11_BUFFER_DESC lb = bd;
+  lb.ByteWidth = sizeof(LightConstants);
+  device_->CreateBuffer(&lb, nullptr, &cb_lights_);
   return SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &cb_post_));
+}
+
+// The game's point lights near the camera, from the lighting object [0x78a978]: list at +0x10 (head +4;
+// node +4 next, +0xc light), RE_NOTES "Object light list" / "Point-light model". Negative lights and
+// the infinite ones (sun, moon) are skipped; the 48 whose reach comes closest to the camera are kept.
+void Renderer::lights_update() {
+  static_assert(sizeof(LightConstants) == sizeof(light_cb_), "light_cb_ mirrors LightConstants");
+  LightConstants lc{};
+  const Config& cfg = config();
+  light_count_ = 0;
+  const auto* lighting = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x78a978));
+  if (cfg.point_lights > 0.0f && lighting && view_valid_) {
+    using Item = LightItem;
+    std::vector<Item>& items = light_scratch_;
+    items.clear();
+    const float infinite = *reinterpret_cast<const float*>(uintptr_t(0x748de8));
+    const float reach = object_fade_start_ > 0.0f ? object_fade_start_ : 4000.0f;
+    // Two lists: +0x10, and the lighting object itself (+0) that 0x4d8b60 appends when +0x68 != 0
+    // (its second iterator loop runs with ecx = the lighting object; the altar candles were missing
+    // with +0x10 alone, user 2026-11-15).
+    light_seen_.clear();
+    for (const uint32_t list : {0x10u, 0x0u})
+    for (const uint8_t* node = *reinterpret_cast<const uint8_t* const*>(lighting + list + 4); node;
+         node = *reinterpret_cast<const uint8_t* const*>(node + 4)) {
+      const uint8_t* l = *reinterpret_cast<const uint8_t* const*>(node + 0xc);
+      if (!l || light_seen_.size() >= 4096) break;
+      if (std::find(light_seen_.begin(), light_seen_.end(), l) != light_seen_.end()) continue;
+      light_seen_.push_back(l);
+      const uint32_t flags = *reinterpret_cast<const uint32_t*>(l);
+      float range = *reinterpret_cast<const float*>(l + 0x28);
+      if ((flags & 2) || range == infinite || !(range > 0.0f && range < 1e6f)) continue;
+      if (flags & 0x10) range *= *reinterpret_cast<const float*>(lighting + 0x90);
+      Item it{};
+      std::memcpy(it.pos, l + 0xc, sizeof(it.pos));
+      const float dx = it.pos[0] - view_.pos[0], dy = it.pos[1] - view_.pos[1], dz = it.pos[2] - view_.pos[2];
+      it.key = std::sqrt(dx * dx + dy * dy + dz * dz) - range;
+      if (it.key > reach) continue;
+      it.range = range;
+      for (int i = 0; i < 3; ++i) it.rgb[i] = float(l[8 + i]) / 255.0f;
+      it.wrap = *reinterpret_cast<const float*>(l + 0x24);
+      items.push_back(it);
+    }
+    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
+    const int n = std::min<int>(int(items.size()), kMaxLights);
+    for (int i = 0; i < n; ++i) {
+      std::memcpy(lc.pos[i], items[i].pos, sizeof(items[i].pos));
+      lc.pos[i][3] = items[i].range;
+      std::memcpy(lc.col[i], items[i].rgb, sizeof(items[i].rgb));
+      lc.col[i][3] = items[i].wrap;
+    }
+    light_count_ = n;
+    lc.info[0] = float(n);
+    lc.info[1] = *reinterpret_cast<const float*>(uintptr_t(0x78a984));
+    lc.info[2] = *reinterpret_cast<const float*>(uintptr_t(0x78a980));
+    lc.info[3] = cfg.point_lights;
+  }
+  std::memcpy(light_cb_, &lc, sizeof(lc));
+}
+
+void Renderer::lights_upload() {
+  LightConstants lc;
+  std::memcpy(&lc, light_cb_, sizeof(lc));
+  lc.shadow[0] = float(point_n_);
+  lc.shadow[1] = kPointNearPerRange;
+  // Same opacity and penumbra as the sun's shadows unless PointShadowStrength is set (>= 0).
+  const Config& cfg = config();
+  lc.shadow2[0] = cfg.point_shadow_strength >= 0.0f ? cfg.point_shadow_strength : cfg.actor_shadows;
+  lc.shadow2[1] = shadow_size_ > 0 ? cfg.shadow_softness * 2.0f * 600.0f / float(shadow_size_) : 0.0f;
+  lc.shadow[2] = point_size_ > 0 ? 1.0f / float(point_size_) : 0.0f;
+  lc.shadow[3] = 4.0f;  // World units: keeps lit surfaces off their own stored depth.
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (cb_lights_ && SUCCEEDED(ctx_->Map(cb_lights_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+    std::memcpy(m.pData, &lc, sizeof(lc));
+    ctx_->Unmap(cb_lights_.Get(), 0);
+  }
 }
 
 // Translucent world draws without depth write (flush_verts): drawn again into fx_mask_ with their
@@ -566,6 +656,8 @@ bool Renderer::post_run() {
   c.ao3[1] = cfg.contact_shadow_length;
   post_time_collect();
   post_time(kPmScene);
+  lights_update();  // Before the shadow pass: it draws cubes for the nearest lights.
+  point_n_ = 0;
   const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
   // Volumetric light: in-scattered sunlight marched through the shadow cascades. It takes the god
   // rays' target and composite path (and replaces them), and works with the sun off screen.
@@ -588,6 +680,8 @@ bool Renderer::post_run() {
   c.fog[1] = proj_valid_ ? view_.oow_scale : 0.0f;
   c.fog[2] = cfg.fog_edge;
   c.info[0] = cfg.voodoo_depth ? 1 : 0;
+  // Only with the camera indoors: the church's outer walls belong to its interior space as well and
+  // went dark from outside when this ignored the camera (user s516, 2026-11-15).
   c.info[1] = indoor && cfg.interior_shadow ? 1 : 0;
   c.info[2] = ssao ? 1 : 0;
   c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ >= 3 ? ssao_debug_ : 0;
@@ -703,6 +797,8 @@ bool Renderer::post_run() {
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
   ctx_->PSSetConstantBuffers(1, 1, cb_fog_.GetAddressOf());
   ctx_->PSSetConstantBuffers(5, 1, cb_post_.GetAddressOf());
+  lights_upload();
+  ctx_->PSSetConstantBuffers(9, 1, cb_lights_.GetAddressOf());
   ctx_->OMSetBlendState(opaque_.Get(), nullptr, 0xffffffff);
   ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
   ctx_->RSSetState(raster_.Get());
@@ -817,8 +913,13 @@ bool Renderer::post_run() {
     ctx_->PSSetShaderResources(19, 1, &contact_srv);
     ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
     ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
+    if (point_n_ > 0) ctx_->PSSetShaderResources(28, 1, point_srv_.GetAddressOf());
   }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
+  {
+    ID3D11ShaderResourceView* none_point = nullptr;
+    ctx_->PSSetShaderResources(28, 1, &none_point);
+  }
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};
   ctx_->PSSetShaderResources(5, 21, none);
@@ -831,8 +932,12 @@ bool Renderer::post_run() {
 void Renderer::post_frame_end() {
   if (config().trace_lighting && frame_index_ % 60 == 0) {
     const auto* spaces = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0xad1340));
+    const auto* lt = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x78a978));
+    const float* amb = lt ? reinterpret_cast<const float*>(lt + 0x6c) : nullptr;
     if (spaces)
-      U9R_LOG("space: camera %d, sky captured %d", *reinterpret_cast<const int32_t*>(spaces + 0x10020), sky_captured_ ? 1 : 0);
+      U9R_LOG("space: camera %d, point lights %d, ambient %.0f %.0f %.0f, sun strength %.2f",
+              *reinterpret_cast<const int32_t*>(spaces + 0x10020), light_count_, amb ? amb[0] : -1.0f,
+              amb ? amb[1] : -1.0f, amb ? amb[2] : -1.0f, sun_strength());
   }
   // The first batch of a frame reused the last snapshot of the previous one when its state matched
   // (same water texture), keeping the water mark from before proj_valid_ was reset (F10 dump 2026-11-14).
@@ -850,9 +955,10 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 7;
+      ssao_debug_ = (ssao_debug_ + 1) % 8;
       static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "sun shadows",
-                                           "contact shadows", "volumetric (r raw, g fog cap, b added x4)"};
+                                           "contact shadows", "volumetric (r raw, g fog cap, b added x4)",
+                                           "point lights"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;

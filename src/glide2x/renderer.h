@@ -534,7 +534,16 @@ class Renderer {
   float cpu_ms_ = 0, interval_ms_ = 0;
   void post_time(int mark);
   void post_time_collect();
-  Com<ID3D11Buffer> cb_post_;
+  Com<ID3D11Buffer> cb_post_, cb_lights_;
+  void lights_update();  // Game point lights -> light_cb_ (post.cpp).
+  void lights_upload();  // light_cb_ (with point_n_) -> cb_lights_.
+  float light_cb_[4 + 48 * 8 + 8]{};
+  int light_count_ = 0;
+  struct LightItem {
+    float key, pos[3], range, rgb[3], wrap;
+  };
+  std::vector<LightItem> light_scratch_;
+  std::vector<const uint8_t*> light_seen_;
   View view_{};
   bool view_valid_ = false;  // View matrix noted this frame.
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
@@ -627,6 +636,30 @@ class Renderer {
   Com<ID3D11SamplerState> shadow_cmp_;
   bool shadow_ok_ = false, shadow_failed_ = false;
   int shadow_size_ = 0;
+  // Point-light shadow cubes (up to 8 lights x 6 faces), drawn from the sun pass's caster list.
+  static constexpr int kPointShadows = 8;
+  Com<ID3D11Texture2D> point_tex_;
+  Com<ID3D11DepthStencilView> point_dsv_[kPointShadows * 6];
+  Com<ID3D11ShaderResourceView> point_srv_;
+  Com<ID3D11VertexShader> vs_point_shadow_;
+  Com<ID3D11Buffer> cb_point_;
+  Com<ID3D11RasterizerState> point_raster_;
+  int point_size_ = 0;
+  int point_n_ = 0;  // Lights with a cube this frame (the first ones of light_scratch_).
+  static constexpr float kPointNearPerRange = 0.06f;  // shaders.h point_near()
+  static float point_near(float range) { return std::max(8.0f, std::min(range * kPointNearPerRange, 48.0f)); }
+  void point_shadow_init();
+  void point_shadow_render(UINT opaque_n);
+  // Opaque list segments with their bounds (radius < 0: actors, always drawn), so each cube draws only
+  // what lies within its light's range.
+  struct PointSeg {
+    UINT start, count;
+    float c[3], r;
+  };
+  std::vector<PointSeg> point_segs_;
+  std::vector<std::pair<UINT, UINT>> point_runs_;  // (first corner, count) drawn per cube face.
+  uint64_t point_corners_ = 0;  // TraceShadows: corners over the last frame's cubes (all faces counted once).
+  int point_prev_n_ = 0;
   bool shadow_ready();
   // Actor meshes are world-space (their matrix is the view itself), so a frame with no terrain cell
   // through the mesh path (camera at the top of its arc) takes the view from the first caster.
