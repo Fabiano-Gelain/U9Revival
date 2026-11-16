@@ -188,7 +188,66 @@ bool Renderer::shadow_ready() {
   shadow_failed_ = false;
   shadow_ok_ = true;
   point_shadow_init();
+  terrain_height_init();
   return true;
+}
+
+void Renderer::terrain_height_init() {
+  if (!config().terrain_shadows) return;
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = td.Height = kHeightSize;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R32_TYPELESS;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+  D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+  dv.Format = DXGI_FORMAT_D32_FLOAT;
+  dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+  sv.Format = DXGI_FORMAT_R32_FLOAT;
+  sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+  sv.Texture2D.MipLevels = 1;
+  if (FAILED(device_->CreateTexture2D(&td, nullptr, &height_tex_)) ||
+      FAILED(device_->CreateDepthStencilView(height_tex_.Get(), &dv, &height_dsv_)) ||
+      FAILED(device_->CreateShaderResourceView(height_tex_.Get(), &sv, &height_srv_))) {
+    height_srv_.Reset();
+    U9R_LOG("terrain shadows: resources failed");
+    return;
+  }
+  U9R_LOG("terrain shadows: heightmap %dx%d over %.0f units", kHeightSize, kHeightSize, 2.0f * kHeightHalf);
+}
+
+// Top-down orthographic view of the terrain corners around the camera, highest surface kept (depth =
+// 1 - (z - zmin) / range, LESS). Centered on the camera in whole texels so a still terrain keeps its
+// rasterization while the camera moves.
+void Renderer::terrain_height_render() {
+  height_valid_ = false;
+  if (!height_srv_ || !terrain_n_ || !view_valid_) return;
+  const float texel = 2.0f * kHeightHalf / float(kHeightSize);
+  height_center_[0] = std::floor(view_.pos[0] / texel) * texel;
+  height_center_[1] = std::floor(view_.pos[1] / texel) * texel;
+  height_zmin_ = view_.pos[2] - 0.5f * kHeightRange;
+  D3D11_MAPPED_SUBRESOURCE mc;
+  if (FAILED(ctx_->Map(cb_shadow_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mc))) return;
+  const float ih = 1.0f / kHeightHalf, ir = 1.0f / kHeightRange;
+  const float data[16] = {ih, 0, 0, -height_center_[0] * ih,
+                          0, ih, 0, -height_center_[1] * ih,
+                          0, 0, -ir, 1.0f + height_zmin_ * ir,
+                          0, 0, 0, 0};
+  std::memcpy(mc.pData, data, sizeof(data));
+  ctx_->Unmap(cb_shadow_.Get(), 0);
+  ctx_->VSSetShader(vs_shadow_.Get(), nullptr, 0);
+  ctx_->PSSetShader(nullptr, nullptr, 0);
+  ctx_->VSSetConstantBuffers(6, 1, cb_shadow_.GetAddressOf());
+  ctx_->OMSetDepthStencilState(shadow_depth_.Get(), 0);
+  ctx_->RSSetState(shadow_raster_.Get());
+  D3D11_VIEWPORT vp{0, 0, float(kHeightSize), float(kHeightSize), 0, 1};
+  ctx_->RSSetViewports(1, &vp);
+  ctx_->OMSetRenderTargets(0, nullptr, height_dsv_.Get());
+  ctx_->ClearDepthStencilView(height_dsv_.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+  ctx_->Draw(terrain_n_, terrain_start_);
+  height_valid_ = true;
 }
 
 void Renderer::point_shadow_init() {
@@ -382,6 +441,7 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   // Cutout groups, collected as (texture entry, first pool triangle, count) and written after the
   // opaque ones grouped by entry: one textured draw per entry.
   cut_scratch_.clear();
+  terrain_scratch_.clear();
   if (scene) {
     // Reach of the outer cascade around the camera: its square's corner plus the caster's own size.
     const float reach = outer * 1.42f;
@@ -412,7 +472,9 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
       // With InteriorShadow the interior mark shades the rooms, so casters age as usual indoors: kept
       // forever, the list grew to ~4400 casters / 1M corners in a few minutes inside the church
       // (TraceShadows 2026-11-15), and the shadow pass to 48 ms with the point-light cubes.
-      if (!keep && !(indoor && !cfg.interior_shadow) && c.age > 600) return;
+      // 60 s: u9.exe only draws what is in the view, so with 10 s the shadows of objects behind the camera
+      // went away and came back when turning (user 2026-11-15, effects review item 2).
+      if (!keep && !(indoor && !cfg.interior_shadow) && c.age > 3600) return;
       // Only after half a second on screen without being drawn: thousands of on-screen casters per
       // 2 s missed a single frame's draw and were dropped, so their shadows (whole terrain cells too)
       // flickered and showed as missing rectangles (TraceShadows, user s423/s426, 2026-11-14).
@@ -424,6 +486,13 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
       if (c.age > 0) ++shadow_kept_;
       const float dx = c.center[0] - cpos[0], dy = c.center[1] - cpos[1];
       if (std::sqrt(dx * dx + dy * dy) - c.radius > reach) return;
+      // Terrain goes to the heightmap: in the cascades it shaded itself (striped acne on grazing slopes)
+      // and only cast while recently drawn (user s541, 2026-11-15).
+      if (c.terrain && cfg.terrain_shadows && height_srv_) {
+        for (uint32_t r = 0; r < c.nranges; ++r)
+          terrain_scratch_.push_back({c.base + (c.ranges[r] >> 16), c.ranges[r] & 0xffff});
+        return;
+      }
       ++statics;
       const UINT seg0 = n;
       for (uint32_t r = 0; r < c.nranges; ++r) add(c.base + (c.ranges[r] >> 16), c.ranges[r] & 0xffff);
@@ -442,6 +511,9 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
     add(c.first, c.count);
     cut_segments_.back().count += n - before;
   }
+  terrain_start_ = n;
+  for (const auto& t : terrain_scratch_) add(t.first, t.second);
+  terrain_n_ = n - terrain_start_;
   ctx_->Unmap(shadow_list_.Get(), 0);
   if (trace)
     U9R_LOG("shadows: actor meshes %zu (%u corners), static casters %u (%u corners, cutout %u corners in %zu textures of %zu), "
@@ -515,6 +587,7 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   }
   ctx_->PSSetShaderResources(0, 1, &none);
   ctx_->PSSetShader(nullptr, nullptr, 0);
+  terrain_height_render();
   point_shadow_render(opaque_n);
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);
   pipeline_bound_ = false;

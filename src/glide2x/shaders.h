@@ -132,6 +132,16 @@ float voodoo_w_depth(float oow) {
   return saturate(1.0 - wf / 65536.0);
 }
 
+#ifdef FX_MASK
+// The scene's depth so far (fx_mask_draw unbinds it as DSV): effects hidden behind opaque geometry
+// must not enter the mask.
+#ifdef FX_MS
+Texture2DMS<float> fx_depth : register(t13);
+#else
+Texture2D<float> fx_depth : register(t13);
+#endif
+#endif
+
 struct PSOut {
   float4 color : SV_Target;
   float depth : SV_Depth;
@@ -334,10 +344,23 @@ PSOut ps_main(PSIn i) {
 
   if (!cmp(flags.y, round(c.a * 255.0), misc.x)) discard;
 #ifdef FX_MASK
-  // sky_id.y: 0 alpha blend (coverage = alpha), 1 additive, 2 additive scaled by alpha.
-  float fm = sky_id.y == 0 ? c.a : max(c.r, max(c.g, c.b)) * (sky_id.y == 2 ? c.a : 1.0);
+  {
+    // Drawn without a depth test, a waterfall, cobweb or lake behind a hill or tree marked its whole
+    // silhouette: the terrain in front lost its shadow and occlusion there and GiEmissive lit it, so
+    // they seemed to show through (user 2026-11-15). Same depth as ps_main writes; with Voodoo W a
+    // nearer surface has the larger value.
+    float fd = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
+#ifdef FX_MS
+    float sd = fx_depth.Load(int2(i.pos.xy), 0);
+#else
+    float sd = fx_depth.Load(int3(i.pos.xy, 0));
+#endif
+    if ((flags.x & VOODOO_W) ? fd < sd - 1.5 / 65536.0 : fd > sd + 1.5 / 65536.0) discard;
+  }
+  // sky_id.y: 0 alpha blend (a = coverage, kept as the maximum), 1 additive, 2 additive scaled by
+  // alpha (rgb = the light it adds, summed like the scene does).
   PSOut fo;
-  fo.color = float4(saturate(fm), 0, 0, 1);
+  fo.color = sky_id.y == 0 ? float4(0, 0, 0, saturate(c.a)) : float4(saturate(c.rgb * (sky_id.y == 2 ? c.a : 1.0)), 0);
   fo.depth = 0;
   return fo;
 #endif
@@ -772,6 +795,10 @@ cbuffer Post : register(b5) {
   float4 p_sky2;    // x: sky seam blur radius (seam-pass px, 0 = off), y: seam result valid, z: fx mask valid,
                     // w: +1 terrain facing shade past the shadow range, +2 fog-aware shadow darkening
   float4 p_fx2;     // x: god rays over the sky while volumetric light runs, y: sun-facing shade weight, z: its normal radius (world), w: actor self-shadow bias (light depth)
+  float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale
+  float4 p_hm;      // terrain heightmap: xy center (world), z: 1 / half size, w: z of depth 1
+  float4 p_hm2;     // x: z range, y: valid, z: texel (world), w: TerrainShadowLength
+  float4 p_hm3;     // xyz: world direction to the sun
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -800,7 +827,7 @@ Texture2D<float> p_planar_depth : register(t21);
 Texture2D<float> p_godrays : register(t22);
 Texture2D<float> p_sky_id : register(t23);     // Sky tile id at the seam-pass size (0 = no sky tile).
 Texture2D<float4> p_sky_seam : register(t24);
-Texture2D<float> p_fx_mask : register(t25);  // Coverage of translucent draws without depth (fx_mask_draw).  // Blurred sky near tile seams, premultiplied by its weight.  // Screen-space god rays while the rays target holds volumetric light.  // Contact shadows at AO resolution (ps_contact), 1 = shadowed.
+Texture2D<float4> p_fx_mask : register(t25);  // Coverage of translucent draws without depth (fx_mask_draw).  // Blurred sky near tile seams, premultiplied by its weight.  // Screen-space god rays while the rays target holds volumetric light.  // Contact shadows at AO resolution (ps_contact), 1 = shadowed.
 Texture2DArray<float> p_shadow_map : register(t18);  // Sun shadow cascades (shadows.cpp), depth from the sun.
 SamplerComparisonState p_shadow_cmp : register(s1);
 
@@ -1230,6 +1257,10 @@ float4 ps_gi_color(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
 #else
     c += p_scene.Load(int3(q, 0)).rgb;
 #endif
+    // Additive effects (spells, the moongate, flames) emit: their light enters the bounce with
+    // GiEmissive's weight, so the ground, stones and the Avatar near the moongate turn purple (user
+    // 2026-11-15). They have no depth, so they bounce from the surface behind them.
+    if (p_sky2.z != 0 && p_fx3.x > 0) c += p_fx_mask.Load(int3(q, 0)).rgb * p_fx3.x;
   }
   return float4(c * 0.25, 1);
 }
@@ -1622,8 +1653,11 @@ float contact_at(int2 p) {
 // (a depth-difference test let it through and tilted the ground's normal around the feet).
 float3 local_normal(int2 p, float d, float3 P) {
   float3 ax[2];
+  // 2 output pixels: at InternalScale 2 a 2-pixel step is within the Voodoo W depth quantization and the
+  // facing shade turned into a 1-pixel checker inside shadows (user s530/s531, 2026-11-15).
+  int step = 2 * max((int)p_fx3.y, 1);
   [unroll] for (int k = 0; k < 2; ++k) {
-    int2 o = k == 0 ? int2(2, 0) : int2(0, 2);
+    int2 o = k == 0 ? int2(step, 0) : int2(0, step);
     float da = view_depth(p + o), db = view_depth(p - o);
     // The side with the smaller depth jump (not across a silhouette).
     bool a_ok = da > 0.0 && (db <= 0.0 || abs(da - d) <= abs(db - d));
@@ -1670,15 +1704,24 @@ float3 shade_normal(int2 p, float d, float3 P) {
 )hlsl" R"hlsl(
 // Occlusion (0 lit .. 1 shadowed) of P in cascade ci; the lookup is pushed off the surface by 1.5
 // texels along off, and occluders closer than bias (light depth) toward the sun are ignored.
-float cascade_cast(int ci, float3 P, float3 off, float bias) {
+// tanv: tangent of the angle between the surface and the sun direction (0 = facing it).
+float cascade_cast(int ci, float3 P, float3 off, float bias, float tanv) {
   float4 cs = p_casc[ci];
-  float4 Q = float4(P + off * (cs.w * 1.5), 1.0);
+  // The same blur in world units in every cascade (the near cascade's), at least 0.75 texel.
+  float rt = max(p_sh.w * p_casc[0].w / cs.w, 0.75);
+  // Normal offset of 1.5 texels plus the filter radius: the outer taps of a wide filter compared the
+  // surface against its own depth a few texels away and striped flat ground with 1-pixel diagonal
+  // acne once ShadowSoftness 3 met a 2048 map (user s530, 2026-11-15).
+  float4 Q = float4(P + off * (cs.w * (1.5 + rt)), 1.0);
   float3 l = float3(dot(p_sh0, Q), dot(p_sh1, Q), dot(p_sh2, Q));
   if (l.z >= 1.0) return 0.0;
   float2 c = (l.xy - cs.xy) * cs.z;
   float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-  // The same blur in world units in every cascade (the near cascade's), at least 0.75 texel.
-  float r = p_sh.y * max(p_sh.w * p_casc[0].w / cs.w, 0.75);
+  float r = p_sh.y * rt;
+  // Receiver slope bias: across the filter's radius a surface tilted from the sun changes light depth
+  // by (radius x tan); without it tree trunks, walls and big rocks kept the striped acne the normal
+  // offset removed from flat ground (user 2026-11-15). Light depth spans 2 x 8000 units.
+  bias += cs.w * (1.0 + rt) * min(tanv, 6.0) / 16000.0;
   float lit = 0.0;
   [unroll] for (int k = 0; k < 12; ++k)
     lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z - bias);
@@ -1754,11 +1797,46 @@ float3 point_lights(float3 Pw, float3 Nw, out float3 occ) {
   return sum;
 }
 
+// Terrain heightmap (shadows.cpp terrain_height_render): highest terrain surface per texel around the
+// camera, from the terrain cells' own triangles. -1e9 outside it or where no terrain was drawn.
+Texture2D<float> p_hm_tex : register(t29);
+float hm_height(float2 xy) {
+  float2 c = (xy - p_hm.xy) * p_hm.z;
+  if (any(abs(c) >= 1.0)) return -1e9;
+  float d = p_hm_tex.SampleLevel(p_lin_smp, float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5), 0);
+  return d >= 1.0 ? -1e9 : p_hm.w + (1.0 - d) * p_hm2.x;
+}
+// Smooth terrain normal (world): height differences over 48 units, across the big triangles' edges.
+float3 hm_normal(float2 xy) {
+  const float e = 48.0;
+  float hx0 = hm_height(xy - float2(e, 0)), hx1 = hm_height(xy + float2(e, 0));
+  float hy0 = hm_height(xy - float2(0, e)), hy1 = hm_height(xy + float2(0, e));
+  if (min(min(hx0, hx1), min(hy0, hy1)) < -1e8) return 0;
+  return normalize(float3(hx0 - hx1, hy0 - hy1, 2.0 * e));
+}
+// Hill shadow on world point Pw: march toward the sun over the heightmap; the terrain rising above the
+// ray by more than a distance-proportional margin occludes (softer the farther the hill, like a sun
+// disc). 20 steps, exponentially spaced up to TerrainShadowLength.
+float terrain_cast(float3 Pw) {
+  if (p_hm2.y == 0 || p_hm3.z <= 0.01) return 0.0;
+  float3 L = p_hm3.xyz;
+  float occ = 0.0;
+  float t = 2.0 * p_hm2.z + 8.0;
+  float grow = pow(max(p_hm2.w / t, 1.0001), 1.0 / 19.0);
+  [loop] for (int k = 0; k < 20 && occ < 1.0; ++k) {
+    float3 S = Pw + L * t;
+    float h = hm_height(S.xy);
+    occ = max(occ, saturate((h - S.z - 4.0) / (t * 0.05 + 6.0)));
+    t *= grow;
+  }
+  return occ;
+}
+
 // Darkening by the sun (0..1): sunlight reaching a surface is (1 - cast) x (1 - facing loss), so a
 // surface in a cast shadow stays fully shaded whatever its facing. The earlier cast x facing + facing
 // loss made faces turned away inside a building's shadow half as dark as their surroundings (light
 // patches around the boots and on terrain bumps, s410/s415, effects review 2026-11-14).
-float sun_shadow(int2 p, out float3 dbg) {
+float sun_shadow_core(int2 p, out float3 dbg) {
   dbg = 0;
   float d = view_depth(p);
   // Water takes cast shadows (ShadowOnWater): skipping it cut tree shadows along the straight polygon
@@ -1781,6 +1859,16 @@ float sun_shadow(int2 p, out float3 dbg) {
   if (d >= p_sh_dir.w && !terrain) return 0.0;
   float3 P = view_pos(p, d);
   float3 N = shade_normal(p, d, P);
+  // Terrain: the heightmap's smooth normal instead of the triangle's flat one (each big triangle showed
+  // as one facet, faces turned from the sun fully black, user s541, 2026-11-15). World -> camera with the
+  // transpose of the camera -> world rows.
+  if (p_hm2.y != 0 && is_terrain(p)) {
+    float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+    float3 Nw = hm_normal(Pw.xy);
+    if (any(Nw != 0)) N = float3(p_inv0.x * Nw.x + p_inv1.x * Nw.y + p_inv2.x * Nw.z,
+                                 p_inv0.y * Nw.x + p_inv1.y * Nw.y + p_inv2.y * Nw.z,
+                                 p_inv0.z * Nw.x + p_inv1.z * Nw.y + p_inv2.z * Nw.z);
+  }
   float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
   // Characters (actor mark, only drawn with ActorSelfShadow > 0): no facing shade. Their normals come
   // from the depth buffer, one flat normal per low-poly face, so the body showed its polygons as
@@ -1809,7 +1897,8 @@ float sun_shadow(int2 p, out float3 dbg) {
       // On characters the low-poly body shading itself through a 2048 map read as blotches (user
       // 2026-11-14, "o self shadow"): their nearest p_fx2.w of occluders (their own body) is ignored.
       float bias = max(is_actor(p) ? p_fx2.w : 0.0, back ? kBackFaceBias : 0.0);
-      cast = cascade_cast(ci, P, off, bias);
+      float ndl = abs(dot(N, p_sh_dir.xyz));
+      cast = cascade_cast(ci, P, off, bias, sqrt(saturate(1.0 - ndl * ndl)) / max(ndl, 0.15));
       // The outer cascade fades out toward its edge instead of ending in a line.
       if (ci == 2) cast *= saturate((0.95 - edge) / 0.15);
       cast = max(cast, contact_at(p));
@@ -1825,6 +1914,22 @@ float sun_shadow(int2 p, out float3 dbg) {
   }
   dbg.r = cast;
   return 1.0 - (1.0 - cast) * (1.0 - loss);
+}
+
+// Sun darkening with the hill shadows of the terrain heightmap on top (any receiver, out to the
+// heightmap's edge, not only the cascades' range).
+float sun_shadow(int2 p, out float3 dbg) {
+  float s = sun_shadow_core(p, dbg);
+  if (p_hm2.y == 0) return s;
+  float d = view_depth(p);
+  if (d <= 0.0 || is_no_fx(p) || (is_water(p) && p_gi2.w == 0)) return s;
+  float3 P = view_pos(p, d);
+  float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+  float2 off = abs(Pw.xy - p_hm.xy) * p_hm.z;
+  float fade = 1.0 - smoothstep(0.8, 0.98, max(off.x, off.y));
+  float tc = terrain_cast(Pw) * fade;
+  dbg.r = max(dbg.r, tc);
+  return max(s, tc);
 }
 
 )hlsl" R"hlsl(
@@ -1932,10 +2037,16 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   if (p_info.w == 5) return float4(p_sh.x > 0 && p_ao3.z != 0 ? contact_at(p).xxx : float3(0.2, 0, 0.2), 1);
   // Translucent draws without depth (glows, fire, particles; fx mask) show the surface behind in the
   // depth buffer: neither its shadow nor its occlusion applies to them.
+  // Additive effects (glows, the moongate's ground ring) are taken out before shadow and occlusion and
+  // added back after, so only the surface under them is darkened; alpha-blended ones by coverage.
+  // With one coverage value for both, shadows still crossed the glows (user s530, 2026-11-15).
+  float3 fx_add = 0;
   if (p_sky2.z != 0) {
-    float m = p_fx_mask.Load(int3(p, 0));
-    sh *= 1.0 - m;
-    ao = lerp(ao, 1.0, m);
+    float4 fm = p_fx_mask.Load(int3(p, 0));
+    fx_add = min(fm.rgb, c.rgb);
+    c.rgb -= fx_add;
+    sh *= 1.0 - fm.a;
+    ao = lerp(ao, 1.0, fm.a);
   }
   // The scene is already fogged (c = (1 - f) surface + f fog): only the surface part is shaded, so
   // c' = c (1 - k) + k f fog, with the frame's fog color (p_color).
@@ -1965,6 +2076,7 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   if (p_sky2.w >= 2.0) c.rgb = c.rgb * (1.0 - kk) + kk * (1.0 - vis) * p_color.rgb;
   else c.rgb *= 1.0 - kk * vis;
   c.rgb *= ao;
+  c.rgb += fx_add;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
   float4 refl = 0;
   if (p_ssr.x > 0 && is_water(p)) {

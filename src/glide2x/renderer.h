@@ -649,6 +649,20 @@ class Renderer {
   static constexpr float kPointNearPerRange = 0.06f;  // shaders.h point_near()
   static float point_near(float range) { return std::max(8.0f, std::min(range * kPointNearPerRange, 48.0f)); }
   void point_shadow_init();
+  // Terrain heightmap (shadows.cpp): the terrain part of the caster list drawn top-down each frame into a
+  // depth map around the camera; read by the composite for hill shadows and smooth terrain normals.
+  void terrain_height_init();
+  void terrain_height_render();
+  static constexpr int kHeightSize = 2048;
+  static constexpr float kHeightHalf = 8192.0f;  // World units from the center to an edge.
+  static constexpr float kHeightRange = 16000.0f;
+  Com<ID3D11Texture2D> height_tex_;
+  Com<ID3D11DepthStencilView> height_dsv_;
+  Com<ID3D11ShaderResourceView> height_srv_;
+  bool height_valid_ = false;
+  float height_center_[2] = {}, height_zmin_ = 0.0f;
+  UINT terrain_start_ = 0, terrain_n_ = 0;  // Terrain corners in the shadow list (after the cutouts).
+  std::vector<std::pair<uint32_t, uint32_t>> terrain_scratch_;  // (first pool triangle, count).
   void point_shadow_render(UINT opaque_n);
   // Opaque list segments with their bounds (radius < 0: actors, always drawn), so each cube draws only
   // what lies within its light's range.
@@ -709,7 +723,7 @@ class Renderer {
   // Translucent draws without depth (fx_mask_draw): their coverage, so the post shadow and occlusion
   // skip them (they show the surface behind in the depth buffer).
   FxTarget fx_mask_;
-  Com<ID3D11PixelShader> ps_fx_mask_;
+  Com<ID3D11PixelShader> ps_fx_mask_, ps_fx_mask_ms_;
   Com<ID3D11BlendState> blend_max_;
   bool fx_mask_drawn_ = false;
   void fx_mask_draw(UINT count, UINT first);

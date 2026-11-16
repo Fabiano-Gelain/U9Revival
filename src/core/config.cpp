@@ -71,7 +71,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.sun_facing_radius = std::clamp(float(_wtof(buf)), 0.0f, 200.0f);
   GetPrivateProfileStringW(L"Post", L"ActorSelfShadow", L"60", buf, MAX_PATH, path);
   c.actor_self_shadow = std::clamp(float(_wtof(buf)), 0.0f, 500.0f);
-  c.fx_mask = GetPrivateProfileIntW(L"Post", L"FxMask", 0, path) != 0;
+  c.fx_mask = GetPrivateProfileIntW(L"Post", L"FxMask", 1, path) != 0;
   c.shadow_keep_casters = GetPrivateProfileIntW(L"Post", L"ShadowKeepCasters", 0, path) != 0;
   c.sun_facing_far = GetPrivateProfileIntW(L"Post", L"SunFacingFar", 0, path) != 0;
   c.shadow_fog_aware = GetPrivateProfileIntW(L"Post", L"ShadowFogAware", 0, path) != 0;
@@ -100,8 +100,13 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"GiDistance", L"8000", buf, MAX_PATH, path);
   c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
   c.gi_water = GetPrivateProfileIntW(L"Post", L"GiWater", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"GiEmissive", L"4", buf, MAX_PATH, path);
+  c.gi_emissive = std::clamp(float(_wtof(buf)), 0.0f, 16.0f);
   c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
   c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 1, path) != 0;
+  c.terrain_shadows = GetPrivateProfileIntW(L"Post", L"TerrainShadows", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"TerrainShadowLength", L"6000", buf, MAX_PATH, path);
+  c.terrain_shadow_length = std::clamp(float(_wtof(buf)), 500.0f, 8000.0f);
   GetPrivateProfileStringW(L"Post", L"PointLights", L"1", buf, MAX_PATH, path);
   c.point_lights = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   c.point_shadows = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadows", 8, path)), 0, 8);

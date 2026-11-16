@@ -33,6 +33,7 @@ struct Caster {
   const uint16_t* cut_keys;
   uint32_t ncut;
   float center[3], radius;
+  bool terrain;  // Terrain cell geometry (drawn into the terrain heightmap instead of the cascades).
 };
 template <class F>
 void for_each_caster(uint32_t frame, uint32_t max_age, F&& f);
@@ -48,6 +49,7 @@ struct CasterView {  // Points into the live entry (unordered_map elements do no
   const std::vector<uint32_t>* cut_ranges;
   const std::vector<uint16_t>* cut_keys;
   const float* bounds;
+  const bool* terrain;
 };
 // Snapshot of the caster entries (rebuilt on demand, invalid after the next prepare).
 const std::vector<CasterView>& casters();
@@ -68,7 +70,7 @@ void for_each_caster(uint32_t frame, bool drop_superseded, F&& f) {
     }
     f(Caster{*c.base, c.last_cast, frame - *c.last_cast, c.ranges->data(), uint32_t(c.ranges->size()),
              c.cut_ranges->data(), c.cut_keys->data(), uint32_t(c.cut_ranges->size()),
-             {c.bounds[0], c.bounds[1], c.bounds[2]}, c.bounds[3]});
+             {c.bounds[0], c.bounds[1], c.bounds[2]}, c.bounds[3], *c.terrain});
   }
 }
 

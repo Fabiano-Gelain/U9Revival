@@ -27,7 +27,7 @@ struct Config {
   // the camera moves; Nearest crawls even up close (tavern stairs, M8).
   enum class Filter { Game, Nearest, Sharp, Bilinear, Anisotropic };
   int msaa = 4;            // Samples per pixel for the 3D scene: 1, 2, 4 or 8.
-  int internal_scale = 1;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
+  int internal_scale = 2;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
   // [Graphics] Taa: temporal anti-aliasing (taa.cpp), sub-pixel jitter + reprojected history. Meant
   // to replace MSAA / InternalScale (MSAA=1, InternalScale=1); needs SeparateUI so the HUD is not jittered.
   bool taa = false;
@@ -74,7 +74,7 @@ struct Config {
   // ShadowKeepCasters (off-screen casters kept; 0 = 10-second age), SunFacingFar (terrain facing shade
   // past the shadow range), ShadowFogAware (darken only the surface part of fogged pixels).
   // Defaults are the pre-volumetric behavior (0dedcf8), which the user confirmed as working.
-  bool fx_mask = false;
+  bool fx_mask = true;
   bool shadow_keep_casters = false;
   bool sun_facing_far = false;
   bool shadow_fog_aware = false;
@@ -117,9 +117,14 @@ struct Config {
   float gi_distance = 8000.0f;
   float gi_sky = 0.5f;  // GiSky: weight of the light from samples that reach the open sky (0..2).
   bool gi_water = true;  // [Post] GiWater: water surfaces receive bounce light (never occlude or emit it).
+  float gi_emissive = 4.0f;  // [Post] GiEmissive: how strongly spells, flames and glows light their surroundings (0 = off).
   bool shadow_on_water = true;  // [Post] ShadowOnWater: water surfaces receive sun cast shadows.
   // [Post] InteriorShadow: indoors, interior surfaces are fully in shadow (no sun through openings).
   bool interior_shadow = true;
+  // [Post] TerrainShadows: hills shade from a heightmap of the terrain cells (ray-marched toward the sun)
+  // instead of the cascades; TerrainShadowLength: how far a hill's shadow reaches (world units).
+  bool terrain_shadows = true;
+  float terrain_shadow_length = 6000.0f;
   // [Post] PointLights: the game's torches, candles and spells lighting shadowed surfaces per pixel
   // (0 = off, 1 = the game's own intensity, up to 3).
   float point_lights = 1.0f;

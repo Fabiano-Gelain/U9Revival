@@ -38,6 +38,7 @@ struct Entry {
   float bounds[4] = {};            // Bounding sphere of the positions (center, radius).
   uint32_t last_cast = 0;          // Frame it was last drawn with casting groups (0 = never / dropped).
   const void* obj = nullptr;       // Object it was last drawn for (object_fade's current object).
+  bool terrain = false;            // That object is a terrain cell (no entry at +0x14).
   std::vector<uint32_t> ranges;    // Casting triangle ranges, first << 16 | count, merged.
   std::vector<uint32_t> cut_ranges;  // Cutout groups (first << 16 | count) and their texture entries.
   std::vector<uint16_t> cut_keys;
@@ -264,6 +265,7 @@ static void note_cast_frame(Entry* e, uint32_t frame) {
   if (e->last_cast == 0) g_casters_dirty = true;
   e->last_cast = frame;
   e->obj = object_fade::current_object();
+  e->terrain = e->obj && !*reinterpret_cast<const void* const*>(static_cast<const uint8_t*>(e->obj) + 0x14);
   if (e->obj) g_obj_cast[e->obj] = frame;
 }
 
@@ -313,7 +315,7 @@ const std::vector<CasterView>& casters() {
     for (const auto& [geo, e] : g_entries)
         if (e.last_cast)
           g_caster_views.push_back({&e.base, const_cast<uint32_t*>(&e.last_cast), &e.obj, &e.ranges, &e.cut_ranges,
-                                    &e.cut_keys, e.bounds});
+                                    &e.cut_keys, e.bounds, &e.terrain});
     g_casters_dirty = false;
   }
   return g_caster_views;

@@ -667,7 +667,9 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   if (actor_mark) glide::renderer().set_actor(true);
   // Terrain cells: objects without an entry (classify).
   const auto* cur = static_cast<const uint8_t*>(object_fade::current_object());
-  const bool terrain = oc == kStatic && cur && !at<const uint8_t*>(cur, 0x14) && cfg.use_d3d11 && cfg.sun_facing_far;
+  // Always marked: the terrain shadow pass gives terrain pixels heightmap normals; the terrain facing
+  // shade past the shadow range stays behind SunFacingFar (p_sky2.w).
+  const bool terrain = oc == kStatic && cur && !at<const uint8_t*>(cur, 0x14) && cfg.use_d3d11;
   if (terrain) glide::renderer().set_terrain(true);
   // Objects in an interior portal space (object +0x1c != -1, RE_NOTES "Portals").
   const bool in_space = oc == kStatic && cur && at<int32_t>(cur, 0x1c) != -1 && cfg.use_d3d11;

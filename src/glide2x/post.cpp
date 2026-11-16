@@ -48,6 +48,10 @@ struct PostConstants {
   float planar[4];
   float sky2[4];
   float fx2[4];
+  float fx3[4];
+  float hm[4];
+  float hm2[4];
+  float hm3[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -95,6 +99,7 @@ bool Renderer::post_init() {
   const D3D_SHADER_MACRO vert[] = {{"BLOOM_V", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO skyid[] = {{"SKY_ID", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO fxmask[] = {{"FX_MASK", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO fxmask_ms[] = {{"FX_MASK", "1"}, {"FX_MS", "1"}, {nullptr, nullptr}};
   struct {
     const char* entry;
     const D3D_SHADER_MACRO* defines;
@@ -111,7 +116,8 @@ bool Renderer::post_init() {
               {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_},
               {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_},
               {"ps_main", skyid, &ps_sky_id_},                 {"ps_sky_seam", nullptr, &ps_sky_seam_},
-              {"ps_sky_seam", ms, &ps_sky_seam_ms_},           {"ps_main", fxmask, &ps_fx_mask_}};
+              {"ps_sky_seam", ms, &ps_sky_seam_ms_},           {"ps_main", fxmask, &ps_fx_mask_},
+              {"ps_main", fxmask_ms, &ps_fx_mask_ms_}};
   for (auto& e : list) {
     auto code = compile_post(e.entry, e.defines);
     if (!code) return false;
@@ -128,7 +134,7 @@ bool Renderer::post_init() {
   D3D11_BLEND_DESC md{};
   md.RenderTarget[0].BlendEnable = TRUE;
   md.RenderTarget[0].SrcBlend = md.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
-  md.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
+  md.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;  // fx mask: additive light summed, coverage (alpha) as maximum.
   md.RenderTarget[0].SrcBlendAlpha = md.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
   md.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
   md.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -217,7 +223,8 @@ void Renderer::lights_upload() {
 // Translucent world draws without depth write (flush_verts): drawn again into fx_mask_ with their
 // visible coverage (alpha for blends, brightness for additive ones), kept as the maximum per pixel.
 void Renderer::fx_mask_draw(UINT count, UINT first) {
-  if (!fx_mask_.rtv || !ps_fx_mask_ || !cb_sky_id_ || !blend_max_) return;
+  ID3D11PixelShader* ps = msaa_ > 1 ? ps_fx_mask_ms_.Get() : ps_fx_mask_.Get();
+  if (!fx_mask_.rtv || !ps || !cb_sky_id_ || !blend_max_ || !depth_srv_) return;
   const uint32_t src = snap_.blend & 0xff, dst = (snap_.blend >> 8) & 0xff;
   const float mode = dst == GR_BLEND_ONE ? (src == GR_BLEND_SRC_ALPHA ? 2.0f : 1.0f) : 0.0f;
   const float v[4] = {0.0f, mode, 0.0f, 0.0f};
@@ -235,9 +242,12 @@ void Renderer::fx_mask_draw(UINT count, UINT first) {
   ctx_->OMSetRenderTargets(1, fx_mask_.rtv.GetAddressOf(), nullptr);
   ctx_->OMSetBlendState(blend_max_.Get(), nullptr, 0xffffffff);
   ctx_->OMSetDepthStencilState(no_depth_.Get(), 0);
-  ctx_->PSSetShader(ps_fx_mask_.Get(), nullptr, 0);
+  ctx_->PSSetShader(ps, nullptr, 0);
   ctx_->PSSetConstantBuffers(7, 1, cb_sky_id_.GetAddressOf());
+  ctx_->PSSetShaderResources(13, 1, depth_srv_.GetAddressOf());
   ctx_->Draw(count, first);
+  ID3D11ShaderResourceView* none = nullptr;
+  ctx_->PSSetShaderResources(13, 1, &none);
   bound_target_ = 0;
   bound_ps_ = nullptr;
   om_valid_ = false;
@@ -330,7 +340,7 @@ void Renderer::post_targets() {
   fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
   fx_target(fx_skyid_, ssr_w_, ssr_h_, DXGI_FORMAT_R8_UNORM);
   fx_target(fx_sky_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
-  fx_target(fx_mask_, rt_w_, rt_h_, DXGI_FORMAT_R8_UNORM);
+  fx_target(fx_mask_, rt_w_, rt_h_, DXGI_FORMAT_R8G8B8A8_UNORM);
   if (cfg.post_fog) {
     td.Width = rt_w_;
     td.Height = rt_h_;
@@ -659,6 +669,13 @@ bool Renderer::post_run() {
   lights_update();  // Before the shadow pass: it draws cubes for the nearest lights.
   point_n_ = 0;
   const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
+  if (shadow && height_valid_) {
+    c.hm[0] = height_center_[0], c.hm[1] = height_center_[1], c.hm[2] = 1.0f / kHeightHalf, c.hm[3] = height_zmin_;
+    c.hm2[0] = kHeightRange, c.hm2[1] = 1.0f, c.hm2[2] = 2.0f * kHeightHalf / float(kHeightSize);
+    c.hm2[3] = cfg.terrain_shadow_length;
+    const float l = std::sqrt(sun_world_[0] * sun_world_[0] + sun_world_[1] * sun_world_[1] + sun_world_[2] * sun_world_[2]);
+    for (int i = 0; i < 3; ++i) c.hm3[i] = l > 0.0f ? sun_world_[i] / l : 0.0f;
+  }
   // Volumetric light: in-scattered sunlight marched through the shadow cascades. It takes the god
   // rays' target and composite path (and replaces them), and works with the sun off screen.
   const bool vol = shadow && !indoor && cfg.volumetric > 0.0f && targets && ps_volumetric_ && fx_rays_.rtv && fx_rays2_.rtv;
@@ -707,6 +724,8 @@ bool Renderer::post_run() {
   c.sun[3] = (uw ? cfg.underwater_rays : vol ? cfg.volumetric : cfg.god_rays) * sun_strength();
   c.fx2[0] = sky_rays ? cfg.god_rays * sun_strength() : 0.0f;
   c.sky2[2] = cfg.fx_mask && fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
+  c.fx3[0] = cfg.gi_emissive;
+  c.fx3[1] = float(scale_);
   c.sky2[3] = (cfg.sun_facing_far ? 1.0f : 0.0f) + (cfg.shadow_fog_aware ? 2.0f : 0.0f);
   // Sky seams: radius in seam-pass pixels from the fraction of the screen height.
   if (cfg.sky_seam_blur > 0.0f && sky_ids_drawn_ && fx_sky_.rtv && fx_skyid_.srv && ps_sky_seam_ && ps_sky_seam_ms_) {
@@ -875,6 +894,7 @@ bool Renderer::post_run() {
   post_time(kPmSsr);
   ID3D11ShaderResourceView* gi_srv[2] = {};
   if (gi) {
+    if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
     post_pass(fx_gi_col_.rtv.Get(), ms ? ps_gi_color_ms_.Get() : ps_gi_color_.Get(), nullptr);
     ctx_->OMSetRenderTargets(1, fx_gi_[0].rtv.GetAddressOf(), nullptr);
     ctx_->PSSetShaderResources(15, 1, fx_gi_col_.srv.GetAddressOf());
@@ -909,6 +929,9 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(22, 1, &sky_rays_srv);
   if (c.sky2[1] != 0.0f) ctx_->PSSetShaderResources(24, 1, fx_sky_.srv.GetAddressOf());
   if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
+  if (shadow && height_valid_) {
+    ctx_->PSSetShaderResources(29, 1, height_srv_.GetAddressOf());
+  }
   if (shadow) {
     ctx_->PSSetShaderResources(19, 1, &contact_srv);
     ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
@@ -917,8 +940,8 @@ bool Renderer::post_run() {
   }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   {
-    ID3D11ShaderResourceView* none_point = nullptr;
-    ctx_->PSSetShaderResources(28, 1, &none_point);
+    ID3D11ShaderResourceView* none_point[2] = {};
+    ctx_->PSSetShaderResources(28, 2, none_point);
   }
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};

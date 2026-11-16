@@ -151,6 +151,8 @@ Upgrades of effects already in place, by visual impact (user, 2026-11-14):
 
 - [x] (dropped 2026-11-15, user: the game's own data) Rooms the map's portal volumes miss (small church room, a shop) are treated as outdoors; marked-room fix reverted, see RE_NOTES
 
+- [x] Terrain shadows (user 2026-11-15: hills cast only sometimes): heightmap rendered from the terrain cells' own triangles (the engine has no terrain height table), ray-marched toward the sun, terrain out of the cascades, smooth heightmap normals; user-verified "super estáveis" 2026-11-15
+
 - [ ] High framerate via frame interpolation (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges, see RE_NOTES M4); render thread if it needs the headroom
 
 ## M12 — Physics and interactivity (advanced)
