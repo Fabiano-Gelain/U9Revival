@@ -53,6 +53,8 @@ add_library(glide2x SHARED
   src/glide2x/post.cpp
   src/glide2x/shadows.cpp
   src/glide2x/taa.cpp
+  src/glide2x/hbao.cpp
+  src/glide2x/xegtao.cpp
   src/glide2x/planar.cpp
   src/glide2x/textures.cpp
   src/glide2x/world_probe.cpp
@@ -88,4 +90,6 @@ add_library(glide2x SHARED
   src/glide2x/glide2x.def
 )
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm shlwapi)
+# NVIDIA HBAO+ (SsaoMode=hbao): header only at build time, GFSDK_SSAO_D3D11.win32.dll loaded at run time.
+target_include_directories(glide2x PRIVATE third_party/hbaoplus third_party/xegtao)
 set_target_properties(glide2x PROPERTIES OUTPUT_NAME glide2x)

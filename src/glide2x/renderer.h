@@ -687,6 +687,27 @@ class Renderer {
   float sun_world_[3]{}, sun_color_[3]{};
   void read_sun();
   bool sun_view(float out[3]) const;
+  // NVIDIA HBAO+ (hbao.cpp, SsaoMode=hbao): full-resolution AO from a linear depth copy into ao_[0].ao.
+  bool hbao_run();
+  void hbao_release();
+  void* hbao_ctx_ = nullptr;  // GFSDK_SSAO_Context_D3D11.
+  bool hbao_failed_ = false;
+  Com<ID3D11Texture2D> hbao_depth_;
+  Com<ID3D11RenderTargetView> hbao_depth_rtv_;
+  Com<ID3D11ShaderResourceView> hbao_depth_srv_;
+  Com<ID3D11PixelShader> ps_hbao_depth_, ps_hbao_depth_ms_;
+  // Intel XeGTAO (xegtao.cpp, SsaoMode=xegtao): compute passes at full resolution into ao_[0].ao.
+  bool xegtao_run();
+  bool xg_failed_ = false;
+  UINT xg_w_ = 0, xg_h_ = 0;
+  Com<ID3D11Texture2D> xg_raw_, xg_depth_, xg_ao_[2], xg_edges_, xg_final_;
+  Com<ID3D11RenderTargetView> xg_raw_rtv_;
+  Com<ID3D11ShaderResourceView> xg_raw_srv_, xg_depth_srv_, xg_ao_srv_[2], xg_edges_srv_, xg_final_srv_;
+  Com<ID3D11UnorderedAccessView> xg_depth_uav_[5], xg_ao_uav_[2], xg_edges_uav_, xg_final_uav_;
+  Com<ID3D11ComputeShader> cs_xg_prefilter_, cs_xg_main_, cs_xg_denoise_, cs_xg_denoise_last_;
+  Com<ID3D11Buffer> cb_xg_;
+  Com<ID3D11SamplerState> xg_point_clamp_;
+  Com<ID3D11PixelShader> ps_xg_depth_, ps_xg_depth_ms_, ps_xg_resolve_;
   bool interior() const;  // Camera in an interior portal space (post.cpp).
   mutable uint32_t interior_frame_ = 0;  // Last frame the camera was in a space (interior() hold).
   mutable bool interior_seen_ = false;

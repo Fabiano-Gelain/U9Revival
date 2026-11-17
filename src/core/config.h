@@ -107,7 +107,14 @@ struct Config {
   // [Post] SsaoHalfRes: occlusion computed at half the scene resolution and upsampled by depth (AO is
   // low-frequency and blurred anyway); SsaoMaxScreen caps the radius on screen (fraction of the height).
   bool ssao_half_res = true;
-  int ssao_mode = 1;
+  int ssao_mode = 1;  // [Post] SsaoMode: 0 classic, 1 gtao, 2 hbao (NVIDIA HBAO+), 3 xegtao (Intel XeGTAO); 2-3 full resolution.
+  // [Post] XeGtaoQuality 0..3 (low, medium, high, ultra: 1/2/3/9 slices) and XeGtaoDenoise passes (0..3).
+  int xegtao_quality = 2;
+  int xegtao_denoise = 1;
+  // [Post] XeGtaoThin: thin-occluder compensation (0..1; 0 = everything solid behind its silhouette,
+  // which darkened the sides of the characters' legs); XeGtaoPower: final AO curve (XeGTAO default 2.2).
+  float xegtao_thin = 0.5f;
+  float xegtao_power = 2.2f;
   float ssao_thickness = 0.7f;  // [Post] SsaoThickness: GTAO thin-occluder compensation (0 = off, 0..4).  // [Post] SsaoMode: gtao (1, horizon-based) or classic (0, hemisphere kernel).
   float ssao_max_screen = 0.5f;
   // [Post] GlobalIllumination: one screen-space diffuse bounce (0 = off, up to 3), gathered over

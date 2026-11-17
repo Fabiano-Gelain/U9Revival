@@ -107,6 +107,9 @@ bool Renderer::post_init() {
     Com<ID3D11PixelShader>* out;
   } list[] = {{"ps_post_fog", nullptr, &ps_post_fog_},         {"ps_post_fog", ms, &ps_post_fog_ms_},
               {"ps_ssao_depth", nullptr, &ps_ssao_depth_},     {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
+              {"ps_hbao_depth", nullptr, &ps_hbao_depth_},     {"ps_hbao_depth", ms, &ps_hbao_depth_ms_},
+              {"ps_xegtao_depth", nullptr, &ps_xg_depth_},     {"ps_xegtao_depth", ms, &ps_xg_depth_ms_},
+              {"ps_xegtao_resolve", nullptr, &ps_xg_resolve_},
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
               {"ps_gtao", nullptr, &ps_gtao_},                 {"ps_contact", nullptr, &ps_contact_},
               {"ps_volumetric", nullptr, &ps_volumetric_},
@@ -735,6 +738,8 @@ bool Renderer::post_run() {
   const AoTargets& at = ao_[ao_half ? 1 : 0];
   const bool targets = at.ao_rtv && at.lin_rtv && at.raw_rtv && ps_ssao_depth_ && ps_ssao_depth_ms_;
   const bool ssao = cfg.ssao && proj_valid_ && targets && ps_ssao_ && ps_ssao_blur_;
+  bool hbao = cfg.ssao_mode == 2 && !hbao_failed_ && ao_[0].ao_rtv && ps_hbao_depth_ && ps_hbao_depth_ms_;
+  bool xg = cfg.ssao_mode == 3 && !xg_failed_ && ao_[0].ao_rtv && ps_xg_depth_ && ps_xg_depth_ms_ && ps_xg_resolve_;
   // God rays: the sun in front of the camera and above the horizon, and the sky captured this frame
   // (the ray mask is the sky's brightness where the final depth is still sky).
   float sun_cam[3]{}, sun_px[2]{};
@@ -807,7 +812,7 @@ bool Renderer::post_run() {
   // Only with the camera indoors: the church's outer walls belong to its interior space as well and
   // went dark from outside when this ignored the camera (user s516, 2026-11-15).
   c.info[1] = indoor && cfg.interior_shadow ? 1 : 0;
-  c.info[2] = ssao ? 1 : 0;
+  c.info[2] = ssao ? (hbao || xg ? 2 : 1) : 0;  // 2: HBAO+ / XeGTAO result at full resolution in ao_[0].ao.
   c.info[3] = (ssao_debug_ == 1 && ssao) || (ssao_debug_ == 2 && gi) || ssao_debug_ >= 3 ? ssao_debug_ : 0;
   c.ao[0] = cfg.ssao_radius;
   // Under water the light is diffuse and the flat sand under the game's fog showed every crease
@@ -937,7 +942,19 @@ bool Renderer::post_run() {
     ID3D11ShaderResourceView* lin = at.lin_srv.Get();
     ctx_->PSSetShaderResources(8, 1, &lin);
   }
-  if (ssao) {
+  if (ssao && hbao) {
+    if (!hbao_run()) hbao = false;
+    ctx_->RSSetViewports(1, &avp);
+    ID3D11ShaderResourceView* lin = at.lin_srv.Get();
+    ctx_->PSSetShaderResources(8, 1, &lin);
+  }
+  if (ssao && xg) {
+    if (!xegtao_run()) xg = false;
+    ctx_->RSSetViewports(1, &avp);
+    ID3D11ShaderResourceView* lin = at.lin_srv.Get();
+    ctx_->PSSetShaderResources(8, 1, &lin);
+  }
+  if (ssao && !hbao && !xg) {
     post_pass(at.raw_rtv.Get(), cfg.ssao_mode == 1 && ps_gtao_ ? ps_gtao_.Get() : ps_ssao_.Get(), nullptr);
     post_pass(at.ao_rtv.Get(), ps_ssao_blur_.Get(), at.raw_srv.Get());
   }
@@ -1046,7 +1063,8 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
   ctx_->PSSetShaderResources(22, 1, &sky_rays_srv);
   if (c.sky2[1] != 0.0f) ctx_->PSSetShaderResources(24, 1, fx_sky_.srv.GetAddressOf());
-  post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
+  post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(),
+            ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr);
   {
     ID3D11ShaderResourceView* none_point[2] = {};
     ctx_->PSSetShaderResources(28, 2, none_point);

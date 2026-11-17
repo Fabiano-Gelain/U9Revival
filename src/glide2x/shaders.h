@@ -898,6 +898,27 @@ float ps_ssao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
   return is_water(p) || is_no_fx(p) ? -d : d;
 }
 
+// HBAO+ input (hbao.cpp): camera depth at full resolution. Sky, water and effects without depth are
+// pushed far away so they neither receive nor cast occlusion (water's sheet roofed the shore).
+float ps_hbao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = view_depth(p);
+  return d <= 0.0 || is_water(p) || is_no_fx(p) ? 1e6 : d;
+}
+
+// XeGTAO input (xegtao.cpp): -1 / camera depth, which its depth unpack (DepthUnpackConsts 1, 0) turns
+// back into the exact depth; sky, water and no-fx pixels far away as for HBAO+.
+float ps_xegtao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  float d = view_depth(p);
+  return -1.0 / (d <= 0.0 || is_water(p) || is_no_fx(p) ? 1e6 : d);
+}
+// XeGTAO's final term (R8_UINT, visibility x 255) into the AO target the composite reads.
+Texture2D<uint> p_xegtao : register(t30);
+float ps_xegtao_resolve(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  return p_xegtao.Load(int3(pos.xy, 0)) / 255.0;
+}
+
 float ao_depth(int2 q) { return p_lin.Load(int3(q, 0)); }  // Out of range reads 0.
 float3 ao_pos(int2 q, float d) { return ray_at(game_xy((float2(q) + 0.5) * p_ao2.x)) * d; }
 
@@ -1099,7 +1120,9 @@ float ps_ssao_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
 float ao_at(int2 p) {
   float r = 1.0;
   float d = view_depth(p);
-  if (p_ao2.x <= 1.0) {
+  if (p_info.z == 2) {  // HBAO+ / XeGTAO: full resolution, faded out with distance like ours.
+    r = d > 0.0 ? lerp(p_ao_tex.Load(int3(p, 0)), 1.0, smoothstep(p_ao.z, p_ao.w, d)) : 1.0;
+  } else if (p_ao2.x <= 1.0) {
     r = p_ao_tex.Load(int3(p, 0));
   } else if (d > 0.0) {
     float2 c = (float2(p) + 0.5) / p_ao2.x - 0.5;

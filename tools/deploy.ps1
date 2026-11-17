@@ -23,6 +23,10 @@ foreach ($f in $files) {
   Copy-Item "$root\build\bin\$Config\$f" "$GameDir\$f" -Force
   "deployed $f"
 }
+# NVIDIA HBAO+ for [Post] SsaoMode=hbao (loaded at run time; its license must ship with it).
+Copy-Item "$root\third_party\hbaoplus\GFSDK_SSAO_D3D11.win32.dll" "$GameDir\GFSDK_SSAO_D3D11.win32.dll" -Force
+Copy-Item "$root\third_party\hbaoplus\LICENSE.txt" "$GameDir\GFSDK_SSAO_LICENSE.txt" -Force
+"deployed GFSDK_SSAO_D3D11.win32.dll"
 # Our glide2x.dll forwards to the original nGlide under this name (see [Glide] RealDll).
 if ((Test-Path "$backup\glide2x.dll") -and -not (Test-Path "$GameDir\glide2x_nglide.dll")) {
   Copy-Item "$backup\glide2x.dll" "$GameDir\glide2x_nglide.dll"; "deployed glide2x_nglide.dll"

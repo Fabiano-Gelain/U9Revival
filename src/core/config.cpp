@@ -43,7 +43,16 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
   c.fog_edge = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoMode", L"gtao", buf, MAX_PATH, path);
-  c.ssao_mode = _wcsicmp(buf, L"classic") == 0 || _wcsicmp(buf, L"0") == 0 ? 0 : 1;
+  c.ssao_mode = _wcsicmp(buf, L"classic") == 0 || _wcsicmp(buf, L"0") == 0 ? 0
+                : _wcsicmp(buf, L"hbao") == 0                             ? 2
+                : _wcsicmp(buf, L"xegtao") == 0                           ? 3
+                                                                          : 1;
+  c.xegtao_quality = std::clamp(int(GetPrivateProfileIntW(L"Post", L"XeGtaoQuality", 2, path)), 0, 3);
+  c.xegtao_denoise = std::clamp(int(GetPrivateProfileIntW(L"Post", L"XeGtaoDenoise", 1, path)), 0, 3);
+  GetPrivateProfileStringW(L"Post", L"XeGtaoThin", L"0.5", buf, MAX_PATH, path);
+  c.xegtao_thin = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  GetPrivateProfileStringW(L"Post", L"XeGtaoPower", L"2.2", buf, MAX_PATH, path);
+  c.xegtao_power = std::clamp(float(_wtof(buf)), 0.5f, 4.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoThickness", L"0.7", buf, MAX_PATH, path);
   c.ssao_thickness = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoRadius", L"100", buf, MAX_PATH, path);
