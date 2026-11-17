@@ -56,8 +56,14 @@ Kept in the code but off in the chosen look (user 2026-11-16: the look without s
 - [ ] Defaults and presets match the chosen look: `dist/u9remaster.ini` and config.h (MSAA 4 + Taa 1 + InternalScale 1, WorldFilter/UIFilter sharp, SsaoMode xegtao, GpuMeshes 1, GpuWater 1, DrawDistance 8000 / ObjectDistance 4000, LodDistanceScale / TerrainLodScale 100, ObjectCullSize 2, TextureMemoryMB 128, scene/terrain/point shadows off); decide `LightingBudget` (user INI has 0) and `IndoorLamps` side effects (light through floors, street lamps indoors) with a user check
 - [ ] Remove refuted / long-range-only experiments from code and INI after a user decision on each: `WakeDistance`, `WakeBudget`, `CellKeepSeconds`/`CellKeepMax`, `ActivationBudgetMs`, `CellStreamUs`, `CellRadius`, `ContactShadows`, `Volumetric`, `SkySeamBlur`, the effects-review switches (`ShadowKeepCasters`, `SunFacingFar`, `ShadowFogAware`, `SunFacing*`, `ShadowAlphaTestOpaque`), and the shadow features above if they will not return; keep the trace/diagnostic tools
 - [ ] Install/readme for the drop-in DLL (files, INI keys, hotkeys, third-party licenses: HBAO+, XeGTAO)
+- [ ] Launcher for the game and U9Remaster options (graphics presets and keys of `u9remaster.ini`, the relevant Options.ini settings such as draw distance), then starts the game
 
-## M14 — Visual polish
+## M14 — Widescreen UI
+Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen space (0x589f50, +0x44/+0x48 = 640x480) and the free cursor is clamped to 0..639 in UI units (0x4990cf / 0x49913b), with the edges only moved to the real screen edges for camera turning (RE_NOTES §6, §7).
+- [ ] Cursor drawn and usable across the whole widescreen width (outside the 4:3 area), not only at its edges
+- [ ] Bags (backpack/containers) and HUD panels draggable and interactive outside the 4:3 area: RE the UI coordinate space, the 640x480 clip and the hit tests so panels placed in the side areas draw, receive clicks and drag items like inside it
+
+## M15 — Visual polish
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Underwater caustics from the water surface's own wave normals (current ones look odd)
 - [ ] Bloom: dual-filter / 13-tap downsample chain (wider glow, no flicker on small highlights)
@@ -66,10 +72,10 @@ Kept in the code but off in the chosen look (user 2026-11-16: the look without s
 - [ ] Re-check with the final look: harsh black-and-white image when facing the sun (backlit Avatar with AO against bloom/rays)
 - [ ] Optional: DLAA through a 64-bit helper process (no 32-bit DLSS libraries); decision pending (user)
 
-## M15 — High framerate
+## M16 — High framerate
 - [ ] Frame interpolation above 60 fps (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges); render thread if it needs the headroom
 
-## M16 — Engine and gameplay (optional)
+## M17 — Engine and gameplay (optional)
 - [ ] Evaluate: live world behind the open journal instead of the frozen capture (journal mode stops world rendering in 0x561f40)
 - [ ] Exact sweep-and-prune index for the collision lists (remaining dialog/area-transition hitches: 0x56eab0 park/unpark, 0x565800 / 0x566360 scans), verified against the stock walk
 - [ ] Targeted gameplay fixes (object pickup/drop, collision bugs, falling through the world)
