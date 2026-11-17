@@ -57,8 +57,8 @@ Study each area first (measure, record in RE_NOTES), then implement. Measurement
 
 Stability
 - [x] Minidump on crash (dbghelp `MiniDumpWriteDump` from crash_log, next to the log) so a rare crash is diagnosed from its first occurrence
-- [ ] Guard hit counters: every crash guard (0x4f3bb0, 0x4f7280, 0x61de8a) logs how often it fired and for which actor; establishes whether they fire at the default distance
-- [ ] Actor consistency checker (diagnostic, opt-in): every few seconds walk the 512 actor records ([0x98f31c]) and log actors without a world object or whose object's cell record (0x4cd220) is missing, before they crash (0x4b5f99 family)
+- [x] Guard hit counters: every crash guard (0x4f3bb0, 0x4f7280, 0x61de8a) logs how often it fired and for which actor; establishes whether they fire at the default distance
+- [x] Actor consistency checker (diagnostic, opt-in): every few seconds walk the 512 actor records ([0x98f31c]) and log actors without a world object or whose object's cell record (0x4cd220) is missing, before they crash (0x4b5f99 family)
 - [ ] Save compatibility: a save made with our build loads and plays 10 minutes on stock nGlide (saves carry simulation state)
 - [ ] Edge cases: Alt+Tab, minimize/restore, device removed/reset (`DXGI_ERROR_DEVICE_REMOVED`): define and test the behavior
 - [ ] Long soak session (1-2 h of normal play, lightweight logging) with no crash and no growth in memory or frame time

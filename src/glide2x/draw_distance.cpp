@@ -1,6 +1,7 @@
 #include "glide2x/draw_distance.h"
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -36,6 +37,65 @@ constexpr uintptr_t kLodScaleText = 0x990efc;
 constexpr uintptr_t kTerrainLodThresholds = 0x74ce58;
 
 namespace {
+
+// Crash guard statistics (RE_NOTES "Engine crashes and guards"): how often each guard fired, for
+// which actor records and from which callers, to tell whether they fire at the default distance.
+struct GuardStats {
+  const char* name;
+  uint32_t total = 0, logged_total = 0;
+  uint32_t per_actor[513] = {};  // 512 actor records, [512] = no record
+  uint32_t callers[8] = {};
+  uint32_t caller_hits[8] = {};
+};
+GuardStats g_guard_pos{"actor position 0x4f3bb0"}, g_guard_init{"actor init 0x4f7280"},
+    g_guard_walk{"actor list walk 0x61de8a"};
+DWORD g_guard_log = 0;
+
+void guard_hit(GuardStats& g, int actor, uint32_t caller) {
+  ++g.total;
+  ++g.per_actor[actor >= 0 && actor < 512 ? actor : 512];
+  for (int i = 0; i < 8; ++i) {
+    if (g.callers[i] == caller || g.callers[i] == 0) {
+      g.callers[i] = caller;
+      ++g.caller_hits[i];
+      break;
+    }
+  }
+  if (g.total <= 8)
+    U9R_LOG("guard %s fired: actor %d caller %08x (hit %u, DrawDistance %d)", g.name, actor, caller, g.total,
+            config().draw_distance);
+}
+
+int actor_index(const void* record) {
+  const uintptr_t base = *reinterpret_cast<const uintptr_t*>(0x98f31c);
+  const uintptr_t r = reinterpret_cast<uintptr_t>(record);
+  if (!base || r < base || r >= base + 512 * 0x13c) return -1;
+  return int((r - base) / 0x13c);
+}
+
+void log_guard(GuardStats& g, bool force) {
+  if (g.total == g.logged_total && !force) return;
+  g.logged_total = g.total;
+  char line[512];
+  int len = std::snprintf(line, sizeof(line), "guard %s: %u hits; actors", g.name, g.total);
+  uint32_t shown[5] = {};
+  for (int k = 0; k < 5; ++k) {
+    int best = -1;
+    for (int a = 0; a < 513; ++a)
+      if (g.per_actor[a] && (best < 0 || g.per_actor[a] > g.per_actor[best]) &&
+          std::find(shown, shown + k, uint32_t(a + 1)) == shown + k)
+        best = a;
+    if (best < 0) break;
+    shown[k] = uint32_t(best + 1);
+    if (best == 512) len += std::snprintf(line + len, sizeof(line) - len, " none x%u", g.per_actor[best]);
+    else len += std::snprintf(line + len, sizeof(line) - len, " %d x%u", best, g.per_actor[best]);
+  }
+  len += std::snprintf(line + len, sizeof(line) - len, "; callers");
+  for (int i = 0; i < 8 && g.callers[i]; ++i)
+    len += std::snprintf(line + len, sizeof(line) - len, " %08x x%u", g.callers[i], g.caller_hits[i]);
+  U9R_LOG("%s", line);
+}
+
 
 using LoadOptionsFn = void(__fastcall*)(void*, void*);
 LoadOptionsFn orig_load_options = nullptr;
@@ -131,14 +191,13 @@ void* __fastcall spaces_ctor(void* self, void* edx) {
 // unset (actor[0x17..0x19]).
 using ActorPosFn = uint32_t*(__fastcall*)(uint32_t* actor, void*, uint32_t* out);
 ActorPosFn orig_actor_pos;
-int g_actor_fallbacks = 0;
 
 uint32_t* __fastcall actor_pos(uint32_t* actor, void* edx, uint32_t* out) {
   const uintptr_t base = *reinterpret_cast<const uintptr_t*>(0x98f31c);
   const uint32_t index = uint32_t((reinterpret_cast<uintptr_t>(actor) - base) / 0x13c) & 0xffff;
   const auto* objects = *reinterpret_cast<const uint32_t* const*>(0x98f320);
   if (objects[index + 1] == 0 && actor[0] == 0) {
-    if (g_actor_fallbacks++ < 8) U9R_LOG("actor %u has no world object: using its stored position", index);
+    guard_hit(g_guard_pos, int(index), uint32_t(reinterpret_cast<uintptr_t>(_ReturnAddress())));
     out[0] = actor[0x17];
     out[1] = actor[0x18];
     out[2] = actor[0x19];
@@ -260,11 +319,10 @@ void install_wake_limit() {
 // [0+0x20] when that object had no actor record. Skip the init in that case.
 using ActorInitFn = void(__fastcall*)(void* table, void*, uint8_t* actor);
 ActorInitFn orig_actor_init;
-int g_actor_init_skips = 0;
 
 void __fastcall actor_init(void* table, void* edx, uint8_t* actor) {
   if (!actor) {
-    if (g_actor_init_skips++ < 8) U9R_LOG("actor init (0x4f7280) without an actor record: skipped");
+    guard_hit(g_guard_init, -1, uint32_t(reinterpret_cast<uintptr_t>(_ReturnAddress())));
     return;
   }
   orig_actor_init(table, edx, actor);
@@ -274,9 +332,9 @@ void __fastcall actor_init(void* table, void* edx, uint8_t* actor) {
 // with 0x4f1d90 and compares the object's type ([0xae7c7c] + type * 0x10 + 4) with the wanted one.
 // 0x4f1d90 returns 0 for an actor with no world object (the out-of-sync state of 0x4f3bb0), and
 // 0x61de92 read [0+0xa] (user crash 2026-11-12). A missing object cannot match: go to the next entry.
-uint32_t g_null_owner_skips = 0;
-void note_null_owner() {
-  if (g_null_owner_skips++ < 8) U9R_LOG("actor list walk (0x61de40): actor without world object skipped");
+// slot = esi (current entry of the +0x248 list), caller = 0x61de40's return address.
+void __stdcall note_null_owner(const void* const* slot, uint32_t caller) {
+  guard_hit(g_guard_walk, actor_index(*slot), caller);
 }
 const void* g_owner_continue = reinterpret_cast<const void*>(0x61de96);
 const void* g_owner_next = reinterpret_cast<const void*>(0x61dea4);
@@ -290,12 +348,21 @@ __declspec(naked) void owner_null_stub() {
     mov cx, word ptr [eax + 0xa]
     jmp g_owner_continue
   skip:
+    push dword ptr [esp + 0x34]
+    push esi
     call note_null_owner
     jmp g_owner_next
   }
 }
 
 }  // namespace
+
+void log_guards(bool final) {
+  const DWORD t = GetTickCount();
+  if (!final && t - g_guard_log < 60000) return;
+  g_guard_log = t;
+  for (GuardStats* g : {&g_guard_pos, &g_guard_init, &g_guard_walk}) log_guard(*g, final);
+}
 
 void install() {
   if (config().draw_distance > 0 && (config().wake_distance > 0 || config().wake_budget > 0 || config().trace_frames))

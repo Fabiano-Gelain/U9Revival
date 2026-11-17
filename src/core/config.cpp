@@ -231,6 +231,7 @@ Config load() {
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));
   c.crash_dump = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"CrashDump", c.crash_dump, path), 0, 2);
   c.dump_key = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"DumpKey", c.dump_key, path), 0, 255);
+  c.actor_check_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"ActorCheck", c.actor_check_s, path), 0, 3600);
   c.trace_conversation = GetPrivateProfileIntW(L"Debug", L"TraceConversation", c.trace_conversation, path) != 0;
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   c.trace_pops = GetPrivateProfileIntW(L"Debug", L"TracePops", c.trace_pops, path) != 0;
