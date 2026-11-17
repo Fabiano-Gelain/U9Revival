@@ -12,6 +12,7 @@
 #include "glide2x/input_inject.h"
 #include "glide2x/game_timing.h"
 #include "glide2x/lighting_budget.h"
+#include "glide2x/night_lights.h"
 #include "glide2x/bitmap_ids.h"
 #include "glide2x/cell_cache.h"
 #include "glide2x/cell_stream.h"
@@ -43,6 +44,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::game_timing::install();
       u9r::mesh_path::install();
       u9r::lighting_budget::install();
+      u9r::night_lights::install();
       u9r::collision_fast::install();
       u9r::sound_pump::install();
       u9r::cell_cache::install();

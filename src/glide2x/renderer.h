@@ -536,6 +536,7 @@ class Renderer {
   void post_time_collect();
   Com<ID3D11Buffer> cb_post_, cb_lights_;
   void lights_update();  // Game point lights -> light_cb_ (post.cpp).
+  void lights_trace();   // TraceLighting: engine lights near the camera, logged on change (post.cpp).
   void lights_upload();  // light_cb_ (with point_n_) -> cb_lights_.
   float light_cb_[4 + 48 * 8 + 8]{};
   int light_count_ = 0;
@@ -687,6 +688,8 @@ class Renderer {
   void read_sun();
   bool sun_view(float out[3]) const;
   bool interior() const;  // Camera in an interior portal space (post.cpp).
+  mutable uint32_t interior_frame_ = 0;  // Last frame the camera was in a space (interior() hold).
+  mutable bool interior_seen_ = false;
   float sun_strength() const;
   float shadow_sun() const;  // Sun shadow strength, 0 at the horizon (post.cpp).
   static constexpr uintptr_t kSkyObject = 0x13206d8;

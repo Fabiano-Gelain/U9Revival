@@ -121,6 +121,9 @@ struct Config {
   bool shadow_on_water = true;  // [Post] ShadowOnWater: water surfaces receive sun cast shadows.
   // [Post] InteriorShadow: indoors, interior surfaces are fully in shadow (no sun through openings).
   bool interior_shadow = true;
+  // [Post] IndoorLamps: night lights (house lamps) keep their night range by day while the camera is in an
+  // interior (night_lights.cpp); the game gives them zero range from 7:30 to 16:30.
+  bool indoor_lamps = true;
   // [Post] TerrainShadows: hills shade from a heightmap of the terrain cells (ray-marched toward the sun)
   // instead of the cascades; TerrainShadowLength: how far a hill's shadow reaches (world units).
   bool terrain_shadows = true;

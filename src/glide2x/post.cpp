@@ -10,6 +10,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/night_lights.h"
 #include "glide2x/shaders.h"
 
 // Post-processing over the 3D scene before the UI layer is composed (M8). The scene depth holds
@@ -200,6 +201,104 @@ void Renderer::lights_update() {
     lc.info[3] = cfg.point_lights;
   }
   std::memcpy(light_cb_, &lc, sizeof(lc));
+}
+
+// TraceLighting, lamp diagnosis (2026-11-16): lighting cache state of the meshes of the objects within
+// 600 units of the camera, from the list a new light dirties (0x4d7ec0: [[0xad127c]+0x60]+0x11c, node +4
+// next). Meshes: obj +0x174, next +0xc8; cache at mesh +0xa8: +0 bit 0 dirty, bit 1 lit once, bit 2
+// lit by 0x4d9ee0 (no point lights), +4 frame of the last relight (lighting +0x78 = current frame).
+// Logged when the counts change.
+static void mesh_light_census(const float* cam) {
+  const auto* lt = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x78a978));
+  if (!cam || !lt || !*reinterpret_cast<const uint32_t*>(lt + 0x50)) return;
+  int objs = 0, meshes = 0, cached = 0, dirty = 0, lit = 0, bit2 = 0, never = 0, recent = 0;
+  const uint32_t frame = *reinterpret_cast<const uint32_t*>(lt + 0x78);
+  __try {
+    const auto* map = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0xad127c));
+    const auto* holder = map ? *reinterpret_cast<const uint8_t* const*>(map + 0x60) : nullptr;
+    if (!holder) return;
+    int guard = 0;
+    for (const uint8_t* o = *reinterpret_cast<const uint8_t* const*>(holder + 0x11c); o && guard < 100000;
+         o = *reinterpret_cast<const uint8_t* const*>(o + 4), ++guard) {
+      const float* p = reinterpret_cast<const float*>(o + 0x1bc);
+      const float dx = p[0] - cam[0], dy = p[1] - cam[1], dz = p[2] - cam[2];
+      if (dx * dx + dy * dy + dz * dz > 600.0f * 600.0f) continue;
+      ++objs;
+      int mg = 0;
+      for (const uint8_t* m = *reinterpret_cast<const uint8_t* const*>(o + 0x174); m && mg < 64;
+           m = *reinterpret_cast<const uint8_t* const*>(m + 0xc8), ++mg) {
+        ++meshes;
+        const auto* c = *reinterpret_cast<const uint32_t* const*>(m + 0xa8);
+        if (!c) continue;
+        ++cached;
+        if (c[0] & 1) ++dirty;
+        if (c[0] & 2) ++lit;
+        if (c[0] & 4) ++bit2;
+        if (c[1] == 0) ++never;
+        else if (frame - c[1] < 30) ++recent;
+      }
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return;
+  }
+  static int last[8] = {-1};
+  const int now[8] = {objs, meshes, cached, dirty, lit, bit2, never, recent};
+  if (std::equal(now, now + 8, last)) return;
+  std::copy(now, now + 8, last);
+  U9R_LOG("mesh lighting near camera: %d objects, %d meshes (%d cached): dirty %d, lit once %d, bit2 %d, never lit %d, "
+          "relit in last 30 frames %d (frame %u)", objs, meshes, cached, dirty, lit, bit2, never, recent, frame);
+}
+
+// TraceLighting: every engine light within 1500 units of the camera, from both lists and unfiltered,
+// logged whenever that set or any light's fields change (a lamp switched in the Avatar's house lit
+// its shade but emitted nothing in the saves that had passed the gypsy, user 2026-11-16).
+void Renderer::lights_trace() {
+  const auto* lighting = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x78a978));
+  if (!lighting || !view_valid_ || !*reinterpret_cast<const uint32_t*>(lighting + 0x50)) return;
+  struct Row {
+    const uint8_t* l;
+    unsigned lists;
+    int index;  // Position in list +0x10 (0x4d8e70 applies only the first lighting +0x30).
+  };
+  std::vector<Row> rows;
+  for (const uint32_t list : {0x10u, 0x0u}) {
+    int guard = 0;
+    for (const uint8_t* node = *reinterpret_cast<const uint8_t* const*>(lighting + list + 4); node && guard < 100000;
+         node = *reinterpret_cast<const uint8_t* const*>(node + 4), ++guard) {
+      const uint8_t* l = *reinterpret_cast<const uint8_t* const*>(node + 0xc);
+      if (!l) break;
+      const float* p = reinterpret_cast<const float*>(l + 0xc);
+      const float dx = p[0] - view_.pos[0], dy = p[1] - view_.pos[1], dz = p[2] - view_.pos[2];
+      if (dx * dx + dy * dy + dz * dz > 1500.0f * 1500.0f) continue;
+      const unsigned bit = list == 0x10u ? 1u : 2u;
+      auto it = std::find_if(rows.begin(), rows.end(), [&](const Row& r) { return r.l == l; });
+      Row* row;
+      if (it != rows.end()) {
+        it->lists |= bit;
+        row = &*it;
+      } else {
+        rows.push_back({l, bit, -1});
+        row = &rows.back();
+      }
+      if (bit == 1u) row->index = guard;
+    }
+  }
+  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.l < b.l; });
+  std::string s;
+  char buf[256];
+  for (const Row& r : rows) {
+    const uint8_t* l = r.l;
+    const float* p = reinterpret_cast<const float*>(l + 0xc);
+    snprintf(buf, sizeof buf, "\n  light %p list%u #%d flags %08x rgb %u %u %u pos %.0f %.0f %.0f wrap %.2f range %.0f", l,
+             r.lists, r.index, *reinterpret_cast<const uint32_t*>(l), l[8], l[9], l[10], p[0], p[1], p[2],
+             *reinterpret_cast<const float*>(l + 0x24), *reinterpret_cast<const float*>(l + 0x28));
+    s += buf;
+  }
+  static std::string last;
+  if (s == last) return;
+  last = s;
+  U9R_LOG("lights near camera (%.0f %.0f %.0f): %d%s", view_.pos[0], view_.pos[1], view_.pos[2], int(rows.size()),
+          s.c_str());
 }
 
 void Renderer::lights_upload() {
@@ -584,9 +683,17 @@ bool Renderer::sun_view(float out[3]) const {
 
 // Camera inside an interior space: the portal spaces object (0xad1340) keeps the camera's space at
 // +0x10020, -1 outdoors (TraceLighting walk 2026-11-15: -1 outside, 125 / 132 in the church rooms).
+// Camera in an interior space, held for 90 frames after it leaves all of them: inside the Avatar's house
+// the camera crosses a gap between the map's volumes (space -1 between 222 and 212, user s625,
+// 2026-11-16), which switched the lamps (night_lights) and the interior look off for that moment.
 bool Renderer::interior() const {
   const auto* spaces = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0xad1340));
-  return spaces && *reinterpret_cast<const int32_t*>(spaces + 0x10020) != -1;
+  if (spaces && *reinterpret_cast<const int32_t*>(spaces + 0x10020) != -1) {
+    interior_frame_ = frame_index_;
+    interior_seen_ = true;
+    return true;
+  }
+  return interior_seen_ && frame_index_ - interior_frame_ < 90;
 }
 
 // Fades scattering and rays out as the sun sets (sin of its elevation from -0.1 to +0.1).
@@ -904,6 +1011,17 @@ bool Renderer::post_run() {
     gi_srv[1] = fx_gi_[1].srv.Get();
   }
   post_time(kPmGi);
+  // Shadow inputs before the bloom too: its bright pass measures the shaded image (ps_bloom_bright).
+  if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
+  if (shadow && height_valid_) {
+    ctx_->PSSetShaderResources(29, 1, height_srv_.GetAddressOf());
+  }
+  if (shadow) {
+    ctx_->PSSetShaderResources(19, 1, &contact_srv);
+    ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
+    ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
+    if (point_n_ > 0) ctx_->PSSetShaderResources(28, 1, point_srv_.GetAddressOf());
+  }
   ID3D11ShaderResourceView* bloom_srv[2] = {};
   if (bloom) {
     // bright -> b1[0], blur h -> b1[1], v -> b1[0]; down -> b2[0], blur h -> b2[1], v -> b2[0].
@@ -928,16 +1046,6 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
   ctx_->PSSetShaderResources(22, 1, &sky_rays_srv);
   if (c.sky2[1] != 0.0f) ctx_->PSSetShaderResources(24, 1, fx_sky_.srv.GetAddressOf());
-  if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
-  if (shadow && height_valid_) {
-    ctx_->PSSetShaderResources(29, 1, height_srv_.GetAddressOf());
-  }
-  if (shadow) {
-    ctx_->PSSetShaderResources(19, 1, &contact_srv);
-    ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
-    ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
-    if (point_n_ > 0) ctx_->PSSetShaderResources(28, 1, point_srv_.GetAddressOf());
-  }
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), ssao ? at.ao_srv.Get() : nullptr);
   {
     ID3D11ShaderResourceView* none_point[2] = {};
@@ -953,6 +1061,7 @@ bool Renderer::post_run() {
 }
 
 void Renderer::post_frame_end() {
+  night_lights::frame(interior());
   if (config().trace_lighting && frame_index_ % 60 == 0) {
     const auto* spaces = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0xad1340));
     const auto* lt = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x78a978));
@@ -961,6 +1070,20 @@ void Renderer::post_frame_end() {
       U9R_LOG("space: camera %d, point lights %d, ambient %.0f %.0f %.0f, sun strength %.2f",
               *reinterpret_cast<const int32_t*>(spaces + 0x10020), light_count_, amb ? amb[0] : -1.0f,
               amb ? amb[1] : -1.0f, amb ? amb[2] : -1.0f, sun_strength());
+    // Lamp diagnosis (2026-11-16): 0x5bc6f0 sets lighting +0x90 (range scale of lights with flag 0x10:
+    // house lamps, street lamps) = 1 - sky +0x9c x daylight + sky +0x6c, daylight from sky +4 (seconds:
+    // 0 at night, 1 from 7:30 to 16:30, ramps between); sky +0x1c != 0 forces 1.
+    const auto* sky = reinterpret_cast<const uint8_t*>(uintptr_t(0x13206d8));
+    if (lt)
+      U9R_LOG("light scale: lighting +90 %.3f +94 %.3f, sky time %d (%02d:%02d) +1c %d +6c %.3f +9c %.3f",
+              *reinterpret_cast<const float*>(lt + 0x90), *reinterpret_cast<const float*>(lt + 0x94),
+              *reinterpret_cast<const int32_t*>(sky + 4), *reinterpret_cast<const int32_t*>(sky + 4) / 3600,
+              *reinterpret_cast<const int32_t*>(sky + 4) / 60 % 60, *reinterpret_cast<const int32_t*>(sky + 0x1c),
+              *reinterpret_cast<const float*>(sky + 0x6c), *reinterpret_cast<const float*>(sky + 0x9c));
+  }
+  if (config().trace_lighting && frame_index_ % 15 == 0) {
+    lights_trace();
+    mesh_light_census(view_valid_ ? view_.pos : nullptr);
   }
   // The first batch of a frame reused the last snapshot of the previous one when its state matched
   // (same water texture), keeping the water mark from before proj_valid_ was reset (F10 dump 2026-11-14).

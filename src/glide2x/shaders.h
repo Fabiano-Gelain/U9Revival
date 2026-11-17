@@ -1197,26 +1197,6 @@ float ps_godrays(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   return saturate(sum * (3.0 / N));
 }
 
-// Bloom: bright parts of the scene at 1/p_fx.x (multisample 0, 2x2 taps per texel), blurred at two
-// sizes and added in the composite.
-float4 ps_bloom_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  int2 base = int2(pos.xy * p_fx.x);
-  int o = max(int(p_fx.x * 0.25), 1);
-  float3 c = 0;
-  [unroll] for (int k = 0; k < 4; ++k) {
-    int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
-#ifdef POST_MS
-    c += p_scene.Load(q, 0).rgb;
-#else
-    c += p_scene.Load(int3(q, 0)).rgb;
-#endif
-  }
-  c *= 0.25;
-  float lum = dot(c, float3(0.299, 0.587, 0.114));
-  float w = saturate((lum - p_fx.z) / max(1.0 - p_fx.z, 1e-3));
-  return float4(c * w, 1);
-}
-
 float4 ps_bloom_down(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float w, h;
   p_src.GetDimensions(w, h);
@@ -1990,6 +1970,68 @@ float4 ps_sky_seam(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   return float4((wide / nw - own / no) * w, w);
 }
 
+// Darkening the shadows apply at p (c' = c (1 - kk) before fog), from the sun/interior term k, with the
+// game's point lights giving back what they light (lit: their light at p, for debug view 7).
+float3 shadow_kk(int2 p, float k, out float3 lit) {
+  lit = 0;
+  float3 kk = k;
+  if ((k > 0.001 || p_info.w == 7 || l_shadow.x > 0) && l_info.x > 0) {
+    float ld = view_depth(p);
+    if (ld > 0.0) {
+      float3 P = view_pos(p, ld);
+      float3 N = local_normal(p, ld, P);
+      if (dot(N, P) > 0) N = -N;
+      float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+      float3 Nw = all(N == 0) ? float3(0, 0, 1) : float3(dot(p_inv0.xyz, N), dot(p_inv1.xyz, N), dot(p_inv2.xyz, N));
+      float3 occ;
+      lit = saturate(point_lights(Pw, normalize(Nw), occ) * l_info.w);
+      // Inside our shadows the lights give back what was removed; elsewhere a light blocked by an
+      // object darkens by the light it loses, so a street lamp's shadow shows next to the sun's
+      // (user s501-s504, 2026-11-15).
+      kk = k * (1.0 - lit) + (1.0 - k) * saturate(occ * l_info.w * l_shadow2.x);
+    }
+  }
+  return kk;
+}
+
+)hlsl" R"hlsl(
+// Bloom: bright parts of the scene at 1/p_fx.x (multisample 0, 2x2 taps per texel), blurred at two
+// sizes and added in the composite. Measured on the shaded image: the raw scene is near white indoors
+// by day (daylight ambient), so the dark rooms bloomed their wall texture into a cloudy veil over
+// everything, the Avatar included (user s629, 2026-11-16); the texel's center gets the composite's
+// shadow, fx and fog terms.
+float4 ps_bloom_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 base = int2(pos.xy * p_fx.x);
+  int o = max(int(p_fx.x * 0.25), 1);
+  float3 c = 0;
+  [unroll] for (int k = 0; k < 4; ++k) {
+    int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
+#ifdef POST_MS
+    c += p_scene.Load(q, 0).rgb;
+#else
+    c += p_scene.Load(int3(q, 0)).rgb;
+#endif
+  }
+  c *= 0.25;
+  int2 q0 = base + int2(2 * o, 2 * o);
+  float3 dbg;
+  float sh = p_sh.x > 0 ? sun_shadow(q0, dbg) : 0.0;
+  float3 fx_add = 0;
+  if (p_sky2.z != 0) {
+    float4 fm = p_fx_mask.Load(int3(q0, 0));
+    fx_add = min(fm.rgb, c);
+    sh *= 1.0 - fm.a;
+  }
+  float3 lit;
+  float3 kk = shadow_kk(q0, sh * p_sh.x, lit);
+  float oow = oow_from_depth(depth_at(q0));
+  float vis = oow > 0.0 ? 1.0 - fog_extended(oow, float2(q0) + 0.5) : 1.0;
+  c = (c - fx_add) * (1.0 - kk * vis) + fx_add;
+  float lum = dot(c, float3(0.299, 0.587, 0.114));
+  float w = saturate((lum - p_fx.z) / max(1.0 - p_fx.z, 1e-3));
+  return float4(c * w, 1);
+}
+
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
   // The scene is already fogged per fragment (ps_main): occlusion and bounce only on what the fog
@@ -2055,24 +2097,9 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   // colors (saturated under the daylight ambient, also indoors), so where a shadow darkens a surface
   // they restore it per pixel with their color and falloff instead of adding light twice. Indoors this
   // makes the candles and torches light their surroundings (user 2026-11-15).
-  float3 kk = k;
-  if ((k > 0.001 || p_info.w == 7 || l_shadow.x > 0) && l_info.x > 0) {
-    float ld = view_depth(p);
-    if (ld > 0.0) {
-      float3 P = view_pos(p, ld);
-      float3 N = local_normal(p, ld, P);
-      if (dot(N, P) > 0) N = -N;
-      float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
-      float3 Nw = all(N == 0) ? float3(0, 0, 1) : float3(dot(p_inv0.xyz, N), dot(p_inv1.xyz, N), dot(p_inv2.xyz, N));
-      float3 occ;
-      float3 lit = saturate(point_lights(Pw, normalize(Nw), occ) * l_info.w);
-      if (p_info.w == 7) return float4(lit, 1);  // Debug: point light reaching each pixel.
-      // Inside our shadows the lights give back what was removed; elsewhere a light blocked by an
-      // object darkens by the light it loses, so a street lamp's shadow shows next to the sun's
-      // (user s501-s504, 2026-11-15).
-      kk = k * (1.0 - lit) + (1.0 - k) * saturate(occ * l_info.w * l_shadow2.x);
-    }
-  }
+  float3 lit;
+  float3 kk = shadow_kk(p, k, lit);
+  if (p_info.w == 7) return float4(lit, 1);  // Debug: point light reaching each pixel.
   if (p_sky2.w >= 2.0) c.rgb = c.rgb * (1.0 - kk) + kk * (1.0 - vis) * p_color.rgb;
   else c.rgb *= 1.0 - kk * vis;
   c.rgb *= ao;

@@ -104,6 +104,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.gi_emissive = std::clamp(float(_wtof(buf)), 0.0f, 16.0f);
   c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
   c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 1, path) != 0;
+  c.indoor_lamps = GetPrivateProfileIntW(L"Post", L"IndoorLamps", 1, path) != 0;
   c.terrain_shadows = GetPrivateProfileIntW(L"Post", L"TerrainShadows", 1, path) != 0;
   GetPrivateProfileStringW(L"Post", L"TerrainShadowLength", L"6000", buf, MAX_PATH, path);
   c.terrain_shadow_length = std::clamp(float(_wtof(buf)), 500.0f, 8000.0f);

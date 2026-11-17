@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <intrin.h>
 
 #include "core/config.h"
 #include "core/hook.h"
@@ -100,9 +101,64 @@ __declspec(naked) void gate_stub() {
   }
 }
 
+
+// TraceLighting, lamp diagnosis (2026-11-16): switching a lamp on cleared the "lit once" bit of ~75
+// meshes in the broken save but of none in the working one, so the calls that dirty meshes after a
+// light change are logged with their arguments and caller. 0x4d7ec0 thiscall(lighting, light, a,
+// flags) ret 0xc dirties objects in the light's range; 0x4d7d50 (a, flags) ret 8 every listed object;
+// 0x4d80a0 (object, flags) ret 8 one object (flags bit 0 zero the relight frame, bit 1 clear lit once).
+using DirtyLightFn = void(__fastcall*)(void* lighting, void* edx, const uint8_t* light, int a, uint32_t flags);
+using DirtyAllFn = void(__fastcall*)(void* ecx, void* edx, int a, uint32_t flags);
+using DirtyObjFn = void(__fastcall*)(void* ecx, void* edx, const uint8_t* obj, uint32_t flags);
+DirtyLightFn orig_dirty_light;
+DirtyAllFn orig_dirty_all;
+DirtyObjFn orig_dirty_obj;
+DWORD g_obj_window = 0;
+int g_obj_calls = 0, g_obj_logged = 0;
+
+void __fastcall dirty_light(void* lighting, void* edx, const uint8_t* light, int a, uint32_t flags) {
+  const void* ret = _ReturnAddress();
+  if (light) {
+    const float* p = reinterpret_cast<const float*>(light + 0xc);
+    U9R_LOG("dirty by light (0x4d7ec0) from %p: light %p flags %08x rgb %u %u %u pos %.0f %.0f %.0f range %.0f, a %d, "
+            "flags %x", ret, light, *reinterpret_cast<const uint32_t*>(light), light[8], light[9], light[10], p[0], p[1],
+            p[2], *reinterpret_cast<const float*>(light + 0x28), a, flags);
+  }
+  orig_dirty_light(lighting, edx, light, a, flags);
+}
+
+void __fastcall dirty_all(void* ecx, void* edx, int a, uint32_t flags) {
+  U9R_LOG("dirty all (0x4d7d50) from %p: a %d, flags %x", _ReturnAddress(), a, flags);
+  orig_dirty_all(ecx, edx, a, flags);
+}
+
+void __fastcall dirty_obj(void* ecx, void* edx, const uint8_t* obj, uint32_t flags) {
+  const DWORD t = GetTickCount();
+  if (t - g_obj_window > 1000) {
+    if (g_obj_calls) U9R_LOG("dirty object (0x4d80a0): %d calls in the last second", g_obj_calls);
+    g_obj_window = t;
+    g_obj_calls = 0;
+    g_obj_logged = 0;
+  }
+  ++g_obj_calls;
+  if (obj && g_obj_logged++ < 6) {
+    const float* p = reinterpret_cast<const float*>(obj + 0x1bc);
+    U9R_LOG("dirty object (0x4d80a0) from %p: object %p at %.0f %.0f %.0f, flags %x", _ReturnAddress(), obj, p[0], p[1],
+            p[2], flags);
+  }
+  orig_dirty_obj(ecx, edx, obj, flags);
+}
+
 }  // namespace
 
 void install() {
+  if (config().trace_lighting) {
+    static const uint8_t k_seh[] = {0x6a, 0xff, 0x68};  // push -1; push <handler>
+    hook::install(0x4d7ec0, k_seh, &dirty_light, &orig_dirty_light, "dirty by light (0x4d7ec0, trace)");
+    hook::install(0x4d7d50, k_seh, &dirty_all, &orig_dirty_all, "dirty all (0x4d7d50, trace)");
+    static const uint8_t k_obj[] = {0x8b, 0x44, 0x24, 0x04, 0x56};  // mov eax, [esp+4]; push esi
+    hook::install(0x4d80a0, k_obj, &dirty_obj, &orig_dirty_obj, "dirty object (0x4d80a0, trace)");
+  }
   if (config().lighting_budget <= 0 && !config().trace_lighting) return;
   static const uint8_t k_gate_end[] = {0x8b, 0x45, 0xe4, 0x85, 0xc0};  // mov eax, [ebp-0x1c]; test eax, eax
   uint8_t jmp[5] = {0xe9};
