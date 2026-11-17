@@ -343,6 +343,7 @@ PSOut ps_main(PSIn i) {
   float4 c = saturate(float4(rgb, a));
 
   if (!cmp(flags.y, round(c.a * 255.0), misc.x)) discard;
+
 #ifdef FX_MASK
   {
     // Drawn without a depth test, a waterfall, cobweb or lake behind a hill or tree marked its whole

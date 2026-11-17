@@ -131,6 +131,9 @@ struct Config {
   // [Post] IndoorLamps: night lights (house lamps) keep their night range by day while the camera is in an
   // interior (night_lights.cpp); the game gives them zero range from 7:30 to 16:30.
   bool indoor_lamps = true;
+  // [Post] SwampLayer: the swamp's mud layer (water mode 0x16) drawn opaque at every distance (1) instead of
+  // the game's per-triangle alpha near the camera (0), whose edge showed as a sawtooth line (gpu_water.cpp).
+  bool swamp_layer = true;
   // [Post] TerrainShadows: hills shade from a heightmap of the terrain cells (ray-marched toward the sun)
   // instead of the cascades; TerrainShadowLength: how far a hill's shadow reaches (world units).
   bool terrain_shadows = true;

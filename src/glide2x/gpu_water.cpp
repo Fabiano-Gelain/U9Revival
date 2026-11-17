@@ -255,6 +255,11 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
   const uint32_t mode = (at<uint32_t>(obj, 0x170) >> 7) & 3;
   const bool tex16 = mode == 1;  // 0x16: per-face texture and frame, alpha 0xc0, ambient color.
   const bool bright = mode == 2;
+  // SwampLayer: every swamp cell on the GPU, opaque at any distance. The engine path near the camera
+  // (per-triangle alpha 0xc0 + 0.1 x distance) met the opaque GPU cells in a sawtooth line that our AO and
+  // shadows on the terrain seen through it made stand out (user s660-s666, 2026-11-17). A depth fade to
+  // show wading legs revealed the lower parts of grass and stakes standing in the mud; dropped.
+  const bool soft16 = tex16 && config().swamp_layer;
   if (!tex16) {
     int& opaque = bright ? g_opaque_bright : g_opaque_lit;
     if (opaque < 0) opaque = check_opaque(r, bright) ? 1 : 0;
@@ -291,7 +296,7 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
   // +0x4c (0x587e80) transforms with its own camera ([r+0x10]) +0x44, as set for this object.
   const float* m = reinterpret_cast<const float*>(at<uint8_t*>(r, 0x10) + 0x44);
   const float* cpos = reinterpret_cast<const float*>(cam + 0xc4);
-  if (!bright) {
+  if (!bright && !soft16) {
     const float dx = std::max({s.lo[0] - cpos[0], 0.0f, cpos[0] - s.hi[0]});
     const float dy = std::max({s.lo[1] - cpos[1], 0.0f, cpos[1] - s.hi[1]});
     const float lim = tex16 ? kOpaqueDistance16 : kOpaqueDistance;
@@ -304,7 +309,8 @@ Why try_queue(uint8_t* cam, const uint8_t* obj) {
     const double p[3] = {(c & 1) ? s.hi[0] : s.lo[0], (c & 2) ? s.hi[1] : s.lo[1], (c & 4) ? s.hi[2] : s.lo[2]};
     dmin = std::min(dmin, double(m[4]) * p[0] + double(m[5]) * p[1] + double(m[6]) * p[2] + m[7]);
   }
-  if (dmin < double(near_d) + 1.0) return kNear;
+  // The swamp layer may cross it: vs_water drops each triangle not wholly in front of the near plane.
+  if (!soft16 && dmin < double(near_d) + 1.0) return kNear;
 
   Renderer::WaterCell c{};
   for (int row = 0; row < 3; ++row) {
