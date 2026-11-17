@@ -9,6 +9,9 @@ void install();
 // The game window lost the foreground: key releases may never arrive, forget the held keys.
 void focus_lost();
 
+// Once per frame: forgets held keys and the diagonal facing while a conversation freezes the Avatar.
+void frame();
+
 // TraceInput: one line per frame with the Avatar's movement state (axes, facing, direction, queue).
 void trace_frame();
 

@@ -10,6 +10,7 @@
 #include "core/config.h"
 #include "core/crash_log.h"
 #include "core/log.h"
+#include "glide2x/strafe.h"
 #include "glide2x/glide_api.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/input_trace.h"
@@ -172,6 +173,8 @@ void __stdcall buffer_swap_hook(int swap_interval) {
   input_trace_on_swap();
   screenshot_poll();
   crash_log::dump_poll();
+  strafe::frame();
+  strafe::trace_conversation();
   frame_trace::swap_begin();
   g_real_buffer_swap(swap_interval);
   frame_trace::swap_end();

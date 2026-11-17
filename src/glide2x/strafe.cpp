@@ -241,6 +241,19 @@ int __fastcall hk_keymap(void* self, void* edx, const uint32_t* ev) {
 
 void focus_lost() { g_held = 0; }
 
+// A conversation freezes the Avatar (0x61da60: record [0x98f31c] +0x48 |= 0x10000000) and the
+// keyboard gate 0x49a6a0 then drops every key, releases included, so g_held and the 45 degree
+// facing offset would outlive it and mouse look would keep the body turned (TraceConversation
+// 2026-11-17: held 6, offset -0.79 after the troll's toll dialogue).
+void frame() {
+  if (!config().diagonal_movement) return;
+  const auto* records = *reinterpret_cast<const uint8_t* const*>(0x98f31c);
+  if (!records || !(*reinterpret_cast<const uint32_t*>(records + 0x48) & 0x10000000)) return;
+  g_held = 0;
+  g_modified = false;
+  g_face_offset = 0.0f;
+}
+
 namespace {
 
 // The conversation pointer at [[0xad127c]+0xb0] is set by the conversation begin 0x61da60 and not

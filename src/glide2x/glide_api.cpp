@@ -103,6 +103,7 @@ static void __stdcall impl_grBufferClear(GrColor_t color, FxU32 alpha, FxU32 dep
 }
 static void __stdcall impl_grBufferSwap(int) {
   u9r::crash_log::dump_poll();
+  u9r::strafe::frame();
   u9r::strafe::trace_conversation();
   r().swap();
 }
