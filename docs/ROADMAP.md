@@ -52,18 +52,42 @@ Game bug fixes
 
 Kept in the code but off in the chosen look (user 2026-11-16: the look without scene sun shadows reads "coherent, with depth"): scene sun shadows (cascades, tree canopy), terrain heightmap shadows, per-pixel point lights and their cube shadows, interior shadow mark, contact shadows, volumetric light, sky seam softening. See RE_NOTES §27 for what each taught.
 
-## M13 — Release defaults and cleanup
+## M13 — Stability, memory and regression protection
+Study each area first (measure, record in RE_NOTES), then implement. Measurements use the user's current INI (the chosen look).
+
+Stability
+- [ ] Minidump on crash (dbghelp `MiniDumpWriteDump` from crash_log, next to the log) so a rare crash is diagnosed from its first occurrence
+- [ ] Guard hit counters: every crash guard (0x4f3bb0, 0x4f7280, 0x61de8a) logs how often it fired and for which actor; establishes whether they fire at the default distance
+- [ ] Actor consistency checker (diagnostic, opt-in): every few seconds walk the 512 actor records ([0x98f31c]) and log actors without a world object or whose object's cell record (0x4cd220) is missing, before they crash (0x4b5f99 family)
+- [ ] Save compatibility: a save made with our build loads and plays 10 minutes on stock nGlide (saves carry simulation state)
+- [ ] Edge cases: Alt+Tab, minimize/restore, device removed/reset (`DXGI_ERROR_DEVICE_REMOVED`): define and test the behavior
+- [ ] Long soak session (1-2 h of normal play, lightweight logging) with no crash and no growth in memory or frame time
+
+32-bit address space (u9.exe is not large-address-aware: 2 GB)
+- [ ] Memory log every 60 s: address space used, peak, largest free block (fragmentation), private bytes
+- [ ] Cost table per resource at the chosen look (render targets, shadow maps, texture arrays, resident geometry pool, staging, driver allocations); record in RE_NOTES
+- [ ] Reduce what the measurement points to: fixed-size pools allocated at start, staging released, LRU caps on the geometry pool and texture arrays, no CPU-side copies
+- [ ] Decision (user, only if the measurement shows pressure): large-address-aware through a patched copy of u9.exe started by the launcher (the original is never modified)
+
+Regression protection
+- [ ] `tools/check.ps1`: build + `shader_check` + static checks in one command, run before every user test
+- [ ] Hook integrity: every patch checks the original bytes at install; on a mismatch (another u9.exe build) it disables itself and logs instead of patching
+- [ ] Offline image tests: record the Glide call stream of representative frames (town, tavern, church, beach, swamp, under water, journal) and replay it through the DLL in a small test host, compared against reference images with a tolerance (no game needed)
+- [ ] Verify modes for the exact engine patches (like `VerifyMeshPath`): CollisionShortcut contact lists and the other replacements compared against the stock path, opt-in before each release
+- [ ] Manual release checklist: fixed places and what to check in each (town, tavern, church, beach, swamp, under water, dialogue, journal, save/load)
+
+## M14 — Release defaults and cleanup
 - [ ] Defaults and presets match the chosen look: `dist/u9remaster.ini` and config.h (MSAA 4 + Taa 1 + InternalScale 1, WorldFilter/UIFilter sharp, SsaoMode xegtao, GpuMeshes 1, GpuWater 1, DrawDistance 8000 / ObjectDistance 4000, LodDistanceScale / TerrainLodScale 100, ObjectCullSize 2, TextureMemoryMB 128, scene/terrain/point shadows off); decide `LightingBudget` (user INI has 0) and `IndoorLamps` side effects (light through floors, street lamps indoors) with a user check
 - [ ] Remove refuted / long-range-only experiments from code and INI after a user decision on each: `WakeDistance`, `WakeBudget`, `CellKeepSeconds`/`CellKeepMax`, `ActivationBudgetMs`, `CellStreamUs`, `CellRadius`, `ContactShadows`, `Volumetric`, `SkySeamBlur`, the effects-review switches (`ShadowKeepCasters`, `SunFacingFar`, `ShadowFogAware`, `SunFacing*`, `ShadowAlphaTestOpaque`), and the shadow features above if they will not return; keep the trace/diagnostic tools
 - [ ] Install/readme for the drop-in DLL (files, INI keys, hotkeys, third-party licenses: HBAO+, XeGTAO)
 - [ ] Launcher for the game and U9Remaster options (graphics presets and keys of `u9remaster.ini`, the relevant Options.ini settings such as draw distance), then starts the game
 
-## M14 — Widescreen UI
+## M15 — Widescreen UI
 Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen space (0x589f50, +0x44/+0x48 = 640x480) and the free cursor is clamped to 0..639 in UI units (0x4990cf / 0x49913b), with the edges only moved to the real screen edges for camera turning (RE_NOTES §6, §7).
 - [ ] Cursor drawn and usable across the whole widescreen width (outside the 4:3 area), not only at its edges
 - [ ] Bags (backpack/containers) and HUD panels draggable and interactive outside the 4:3 area: RE the UI coordinate space, the 640x480 clip and the hit tests so panels placed in the side areas draw, receive clicks and drag items like inside it
 
-## M15 — Visual polish
+## M16 — Visual polish
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Underwater caustics from the water surface's own wave normals (current ones look odd)
 - [ ] Bloom: dual-filter / 13-tap downsample chain (wider glow, no flicker on small highlights)
@@ -72,10 +96,10 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
 - [ ] Re-check with the final look: harsh black-and-white image when facing the sun (backlit Avatar with AO against bloom/rays)
 - [ ] Optional: DLAA through a 64-bit helper process (no 32-bit DLSS libraries); decision pending (user)
 
-## M16 — High framerate
+## M17 — High framerate
 - [ ] Frame interpolation above 60 fps (game logic stays at 60 Hz: object simulation 0x57def0 is tied to GetTickCount edges); render thread if it needs the headroom
 
-## M17 — Engine and gameplay (optional)
+## M18 — Engine and gameplay (optional)
 - [ ] Evaluate: live world behind the open journal instead of the frozen capture (journal mode stops world rendering in 0x561f40)
 - [ ] Exact sweep-and-prune index for the collision lists (remaining dialog/area-transition hitches: 0x56eab0 park/unpark, 0x565800 / 0x566360 scans), verified against the stock walk
 - [ ] Targeted gameplay fixes (object pickup/drop, collision bugs, falling through the world)
