@@ -12,4 +12,8 @@ void focus_lost();
 // TraceInput: one line per frame with the Avatar's movement state (axes, facing, direction, queue).
 void trace_frame();
 
+// [Debug] TraceConversation: logs the input/freeze state and the bridge troll's conversation
+// (state, waited actors and their activity) whenever it changes. Called once per frame.
+void trace_conversation();
+
 }  // namespace u9r::strafe

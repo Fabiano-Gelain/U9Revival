@@ -316,6 +316,9 @@ struct Config {
   bool trace_shadows = false;  // [Debug] TraceShadows: actor shadow map state every 2 s (shadows.cpp).
   bool trace_set_group = false;  // [Debug] TraceSetGroup: engine callers of the rasterizer set_group in frame dumps.
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
+  int crash_dump = 1;  // [Debug] CrashDump: minidump on a fatal exception (0 off, 1 small, 2 full memory).
+  int dump_key = 0x13;  // [Debug] DumpKey: full-memory snapshot of the live process (0x13 = Pause); 0 = off.
+  bool trace_conversation = false;  // [Debug] TraceConversation: conversation/freeze state changes (strafe.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.

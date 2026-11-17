@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/config.h"
+#include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/glide_api.h"
 #include "glide2x/frame_trace.h"
@@ -170,6 +171,7 @@ void __stdcall buffer_swap_hook(int swap_interval) {
   on_frame();
   input_trace_on_swap();
   screenshot_poll();
+  crash_log::dump_poll();
   frame_trace::swap_begin();
   g_real_buffer_swap(swap_interval);
   frame_trace::swap_end();

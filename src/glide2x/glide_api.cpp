@@ -10,9 +10,11 @@
 #include <unordered_map>
 
 #include "core/config.h"
+#include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/renderer.h"
+#include "glide2x/strafe.h"
 #include "glide2x/texture_slots.h"
 #include "glide2x/textures.h"
 
@@ -86,7 +88,9 @@ static FxBool __stdcall impl_grSstWinOpen(FxU32 hwnd, int res, int refresh, int 
                                           int naux) {
   U9R_LOG("glide: grSstWinOpen(hwnd=%08x res=%d refresh=%d cformat=%d origin=%d buffers=%d aux=%d)", hwnd, res,
           refresh, cformat, origin, ncolor, naux);
-  return r().open(reinterpret_cast<HWND>(uintptr_t(hwnd)), res, refresh, cformat, origin) ? 1 : 0;
+  const bool ok = r().open(reinterpret_cast<HWND>(uintptr_t(hwnd)), res, refresh, cformat, origin);
+  u9r::crash_log::check_filter();
+  return ok ? 1 : 0;
 }
 
 static void __stdcall impl_grSstWinClose() {
@@ -97,7 +101,11 @@ static void __stdcall impl_grSstWinClose() {
 static void __stdcall impl_grBufferClear(GrColor_t color, FxU32 alpha, FxU32 depth) {
   r().clear(color, uint8_t(alpha), uint16_t(depth));
 }
-static void __stdcall impl_grBufferSwap(int) { r().swap(); }
+static void __stdcall impl_grBufferSwap(int) {
+  u9r::crash_log::dump_poll();
+  u9r::strafe::trace_conversation();
+  r().swap();
+}
 
 static void __stdcall impl_grAlphaBlendFunction(int rs, int rd, int as, int ad) {
   GlideState& s = st();

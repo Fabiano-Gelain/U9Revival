@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/config.h"
 #include "core/log.h"
 
 namespace u9r::crash_log {
@@ -90,8 +91,126 @@ LONG CALLBACK handler(EXCEPTION_POINTERS* ep) {
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// dbghelp's MiniDumpWriteDump, declared here so the DLL is loaded only when a crash happens.
+using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, int, const void*, const void*, const void*);
+constexpr int kDumpNormal = 0x0, kDumpWithDataSegs = 0x1, kDumpWithFullMemory = 0x2, kDumpWithHandleData = 0x4,
+              kDumpWithUnloadedModules = 0x20, kDumpWithIndirectlyReferencedMemory = 0x40,
+              kDumpWithThreadInfo = 0x1000;
+
+struct ExceptionParam {  // MINIDUMP_EXCEPTION_INFORMATION
+  DWORD thread_id;
+  EXCEPTION_POINTERS* pointers;
+  BOOL client_pointers;
+};
+
+LPTOP_LEVEL_EXCEPTION_FILTER g_previous = nullptr;
+std::atomic<bool> g_dumped{false};
+bool g_key_down = false;
+
+struct DumpJob {
+  EXCEPTION_POINTERS* ep;  // null for an on-demand dump
+  DWORD tid;
+  bool full;
+  wchar_t path[MAX_PATH];
+};
+
+void dump_path(wchar_t* out, const wchar_t* tag) {
+  GetModuleFileNameW(nullptr, out, MAX_PATH);
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  wchar_t name[80];
+  swprintf_s(name, L"u9remaster_%s%04u%02u%02u_%02u%02u%02u.dmp", tag, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+             t.wSecond);
+  if (wchar_t* slash = wcsrchr(out, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - out), name);
+}
+
+// Runs on its own thread: the faulting thread may have overflowed its stack, and dbghelp walks
+// the requesting thread more reliably when it is suspended in the wait in run_dump.
+DWORD WINAPI write_dump(void* arg) {
+  const DumpJob& job = *static_cast<const DumpJob*>(arg);
+  wchar_t sys[MAX_PATH];
+  GetSystemDirectoryW(sys, MAX_PATH);
+  wcscat_s(sys, L"\\dbghelp.dll");
+  HMODULE dbghelp = LoadLibraryW(sys);
+  auto fn = dbghelp ? reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dbghelp, "MiniDumpWriteDump")) : nullptr;
+  if (!fn) return 1;
+  HANDLE f = CreateFileW(job.path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return 2;
+  // Small keeps u9.exe's globals (actor tables, engine state) and the memory pointed to from the
+  // stacks: ~60 MB in game, but not the heap (actor objects). Full is the whole address space.
+  const int type = job.full
+                       ? kDumpWithFullMemory | kDumpWithHandleData | kDumpWithThreadInfo | kDumpWithUnloadedModules
+                       : kDumpWithDataSegs | kDumpWithHandleData | kDumpWithThreadInfo | kDumpWithUnloadedModules |
+                             kDumpWithIndirectlyReferencedMemory;
+  ExceptionParam ex{job.tid, job.ep, FALSE};
+  const BOOL ok = fn(GetCurrentProcess(), GetCurrentProcessId(), f, type, job.ep ? &ex : nullptr, nullptr, nullptr);
+  CloseHandle(f);
+  return ok ? 0 : 3;
+}
+
+void run_dump(EXCEPTION_POINTERS* ep, bool full, const wchar_t* tag) {
+  static DumpJob job;  // static: a stack-overflow crash leaves little stack
+  job.ep = ep;
+  job.tid = GetCurrentThreadId();
+  job.full = full;
+  dump_path(job.path, tag);
+  const DWORD t0 = GetTickCount();
+  DWORD rc = 4;
+  if (HANDLE t = CreateThread(nullptr, 0, write_dump, &job, 0, nullptr)) {
+    WaitForSingleObject(t, 120000);
+    GetExitCodeThread(t, &rc);
+    CloseHandle(t);
+  }
+  char path[MAX_PATH];
+  WideCharToMultiByte(CP_UTF8, 0, job.path, -1, path, MAX_PATH, nullptr, nullptr);
+  if (rc == 0) U9R_LOG("minidump written in %lu ms: %s", GetTickCount() - t0, path);
+  else U9R_LOG("minidump failed (%lu): %s", static_cast<unsigned long>(rc), path);
+}
+
+LONG WINAPI unhandled(EXCEPTION_POINTERS* ep) {
+  if (config().crash_dump > 0 && !g_dumped.exchange(true)) {
+    char at[160];
+    where(DWORD(uintptr_t(ep->ExceptionRecord->ExceptionAddress)), at, sizeof(at));
+    U9R_LOG("unhandled exception %08lx at %s thread %lu: writing minidump",
+            static_cast<unsigned long>(ep->ExceptionRecord->ExceptionCode), at, GetCurrentThreadId());
+    run_dump(ep, config().crash_dump >= 2, L"");
+  }
+  return g_previous ? g_previous(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+
 }  // namespace
 
-void install() { AddVectoredExceptionHandler(0, handler); }
+// u9.exe's CRT installs its filter 0x71d030 (C++ exceptions, then chains) from its initializer
+// 0x71d090 before this DLL loads, and restores the previous one at exit (0x71d0b0); ours goes on top
+// and chains to it, so the CRT's behavior is unchanged.
+void install() {
+  AddVectoredExceptionHandler(0, handler);
+  g_previous = SetUnhandledExceptionFilter(unhandled);
+}
+
+void check_filter() {
+  LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(unhandled);
+  if (cur == unhandled) return;
+  char at[160];
+  where(DWORD(uintptr_t(cur)), at, sizeof(at));
+  U9R_LOG("crash_log: unhandled-exception filter had been replaced by %s; restored ours on top", cur ? at : "null");
+  g_previous = cur;
+}
+
+void dump_poll() {
+  const int vk = config().dump_key;
+  if (!vk) return;
+  const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+  if (down && !g_key_down) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (pid == GetCurrentProcessId()) {
+      U9R_LOG("dump key: writing full-memory snapshot");
+      run_dump(nullptr, true, L"snap_");
+      MessageBeep(MB_OK);
+    }
+  }
+  g_key_down = down;
+}
 
 }  // namespace u9r::crash_log

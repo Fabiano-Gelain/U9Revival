@@ -2,7 +2,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "core/config.h"
@@ -76,6 +78,9 @@ void __fastcall hk_handler(void* ecx, void* edx, uint32_t a1, uint32_t a2, uint3
   if (config().trace_input)
     glide::input_trace_note("move cmd %d keys %x latch %d lat %d fwd %d held %x mod %d", int(C), keys, c[0x1d], lateral(c),
                      forward(c), g_held, int(g_modified));
+  if (config().trace_conversation)
+    U9R_LOG("conv trace: move cmd %d keys %x latch %d lat %d fwd %d block %d/%d held %x mod %d", int(C), keys, c[0x1d],
+            lateral(c), forward(c), c[0x1c], *reinterpret_cast<int*>(c + 0x50), g_held, int(g_modified));
   if (keys & kKeyDown) {
     // Blocked states (+0x1c, +0x50) are left to the game, which ignores the key.
     if (c[0x1c] || *reinterpret_cast<int*>(c + 0x50)) return orig();
@@ -235,6 +240,57 @@ int __fastcall hk_keymap(void* self, void* edx, const uint32_t* ev) {
 }  // namespace
 
 void focus_lost() { g_held = 0; }
+
+namespace {
+
+// The conversation pointer at [[0xad127c]+0xb0] is set by the conversation begin 0x61da60 and not
+// cleared by its end, so it can dangle: every read is guarded.
+int conversation_state(char* out, size_t n) {
+  __try {
+    auto rd = [](uintptr_t a) { return *reinterpret_cast<uint32_t*>(a); };
+    auto rd16 = [](uintptr_t a) { return *reinterpret_cast<int16_t*>(a); };
+    const uintptr_t map = rd(0xad127c), conv = map ? rd(map + 0xb0) : 0;
+    const uintptr_t recs = rd(0x98f31c), cam = rd(0x850228);
+    const uintptr_t inp = cam ? rd(cam + 0xc8) : 0;
+    uint8_t* c = controller();
+    int len = std::snprintf(out, n, "input mode %d avatar flags %08x latch %d lat %d fwd %d moving %d held %x off %.2f",
+                            inp ? int(rd(inp + 8)) : -1, recs ? rd(recs + 0x48) : 0, c ? c[0x1d] : -1,
+                            c ? lateral(c) : 0, c ? forward(c) : 0, c ? c[0x1e] : -1, g_held, g_face_offset);
+    if (uint8_t* a = c ? avatar_actor(c) : nullptr)
+      len += std::snprintf(out + len, n - len, " mode %d dir %d", *reinterpret_cast<uint16_t*>(a + 0x144),
+                           *reinterpret_cast<uint16_t*>(a + 0x148));
+    if (conv && rd(conv) == 0x759c80) {  // UghConversationProcess (bridge troll)
+      len += std::snprintf(out + len, n - len, " | ugh conv %08x state %d prev %d begun %d wait camera %d waits %d",
+                           unsigned(conv), int(rd(conv + 0x218)), int(rd(conv + 0x214)), int(rd(conv + 0x298)),
+                           int(rd(conv + 0x2f4)), int(rd(conv + 0x2dc)));
+      const int waits = std::min<int>(int(rd(conv + 0x2dc)), 4);
+      for (int i = 0; i < waits && len < int(n) - 64; ++i) {
+        const uintptr_t r = rd(conv + 0x2bc + 4 * i);
+        len += std::snprintf(out + len, n - len, " [rec %d act %d next %d alive %d area %d]",
+                             recs ? int((r - recs) / 0x13c) : -1, rd16(r + 0x4c), int(rd(r + 0xf4)), rd16(r + 0x34),
+                             int(rd(r + 0x58)));
+      }
+    } else if (conv) {
+      len += std::snprintf(out + len, n - len, " | conv %08x vtable %08x", unsigned(conv), unsigned(rd(conv)));
+    }
+    return len;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return std::snprintf(out, n, "conv trace: unreadable state");
+  }
+}
+
+char g_last_conv[512];
+
+}  // namespace
+
+void trace_conversation() {
+  if (!config().trace_conversation) return;
+  char line[512];
+  conversation_state(line, sizeof(line));
+  if (std::strcmp(line, g_last_conv) == 0) return;
+  std::memcpy(g_last_conv, line, sizeof(line));
+  U9R_LOG("conv trace: %s", line);
+}
 
 void trace_frame() {
   uint8_t* c = controller();

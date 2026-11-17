@@ -56,7 +56,7 @@ Kept in the code but off in the chosen look (user 2026-11-16: the look without s
 Study each area first (measure, record in RE_NOTES), then implement. Measurements use the user's current INI (the chosen look).
 
 Stability
-- [ ] Minidump on crash (dbghelp `MiniDumpWriteDump` from crash_log, next to the log) so a rare crash is diagnosed from its first occurrence
+- [x] Minidump on crash (dbghelp `MiniDumpWriteDump` from crash_log, next to the log) so a rare crash is diagnosed from its first occurrence
 - [ ] Guard hit counters: every crash guard (0x4f3bb0, 0x4f7280, 0x61de8a) logs how often it fired and for which actor; establishes whether they fire at the default distance
 - [ ] Actor consistency checker (diagnostic, opt-in): every few seconds walk the 512 actor records ([0x98f31c]) and log actors without a world object or whose object's cell record (0x4cd220) is missing, before they crash (0x4b5f99 family)
 - [ ] Save compatibility: a save made with our build loads and plays 10 minutes on stock nGlide (saves carry simulation state)
@@ -93,6 +93,7 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
 - [ ] Bloom: dual-filter / 13-tap downsample chain (wider glow, no flicker on small highlights)
 - [ ] Water interaction: expanding ripples where the Avatar and actors move through water (actor positions per frame are known; the GPU water vertex shader and the SSR ripples can take a list of sources)
 - [ ] Bubbles under water around the Avatar while diving
+- [ ] Bug (user 2026-11-17, d3d11_679/680.bmp): at the altar in the forest, in rain at night, a blurry overexposed teal glow on the ground and the altar stones (suspected GI / bounce light; 680 looks like a debug view of the same spot). Isolate first (GI, AO, bloom, rain/fog on/off)
 - [ ] Re-check with the final look: harsh black-and-white image when facing the sun (backlit Avatar with AO against bloom/rays)
 - [ ] Optional: DLAA through a 64-bit helper process (no 32-bit DLSS libraries); decision pending (user)
 
