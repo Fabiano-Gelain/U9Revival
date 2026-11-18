@@ -54,7 +54,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.xegtao_thin = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"XeGtaoPower", L"2.2", buf, MAX_PATH, path);
   c.xegtao_power = std::clamp(float(_wtof(buf)), 0.5f, 4.0f);
-  GetPrivateProfileStringW(L"Post", L"XeGtaoHistory", L"0.95", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"XeGtaoHistory", L"0.98", buf, MAX_PATH, path);
   c.xegtao_history = std::clamp(float(_wtof(buf)), 0.0f, 0.98f);
   GetPrivateProfileStringW(L"Post", L"SsaoThickness", L"0.7", buf, MAX_PATH, path);
   c.ssao_thickness = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
