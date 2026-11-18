@@ -50,9 +50,6 @@ struct PostConstants {
   float sky2[4];
   float fx2[4];
   float fx3[4];
-  float hm[4];
-  float hm2[4];
-  float hm3[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -72,8 +69,6 @@ struct LightConstants {
   float info[4];
   float pos[kMaxLights][4];
   float col[kMaxLights][4];
-  float shadow[4];
-  float shadow2[4];
 };
 
 bool invert3(const float m[12], float out[3][4]) {
@@ -304,14 +299,6 @@ void Renderer::lights_trace() {
 void Renderer::lights_upload() {
   LightConstants lc;
   std::memcpy(&lc, light_cb_, sizeof(lc));
-  lc.shadow[0] = float(point_n_);
-  lc.shadow[1] = kPointNearPerRange;
-  // Same opacity and penumbra as the sun's shadows unless PointShadowStrength is set (>= 0).
-  const Config& cfg = config();
-  lc.shadow2[0] = cfg.point_shadow_strength >= 0.0f ? cfg.point_shadow_strength : cfg.actor_shadows;
-  lc.shadow2[1] = shadow_size_ > 0 ? cfg.shadow_softness * 2.0f * 600.0f / float(shadow_size_) : 0.0f;
-  lc.shadow[2] = point_size_ > 0 ? 1.0f / float(point_size_) : 0.0f;
-  lc.shadow[3] = 4.0f;  // World units: keeps lit surfaces off their own stored depth.
   D3D11_MAPPED_SUBRESOURCE m;
   if (cb_lights_ && SUCCEEDED(ctx_->Map(cb_lights_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     std::memcpy(m.pData, &lc, sizeof(lc));
@@ -740,15 +727,7 @@ bool Renderer::post_run() {
   post_time_collect();
   post_time(kPmScene);
   lights_update();  // Before the shadow pass: it draws cubes for the nearest lights.
-  point_n_ = 0;
   const bool shadow = !uw && shadow_render(c.sh, c.sh_casc, c.sh_dir);
-  if (shadow && height_valid_) {
-    c.hm[0] = height_center_[0], c.hm[1] = height_center_[1], c.hm[2] = 1.0f / kHeightHalf, c.hm[3] = height_zmin_;
-    c.hm2[0] = kHeightRange, c.hm2[1] = 1.0f, c.hm2[2] = 2.0f * kHeightHalf / float(kHeightSize);
-    c.hm2[3] = cfg.terrain_shadow_length;
-    const float l = std::sqrt(sun_world_[0] * sun_world_[0] + sun_world_[1] * sun_world_[1] + sun_world_[2] * sun_world_[2]);
-    for (int i = 0; i < 3; ++i) c.hm3[i] = l > 0.0f ? sun_world_[i] / l : 0.0f;
-  }
   post_time(kPmShadow);
   const bool planar = ssr && !uw && planar_render(c.planar);
   post_time(kPmPlanar);
@@ -968,14 +947,10 @@ bool Renderer::post_run() {
   post_time(kPmGi);
   // Shadow inputs before the bloom too: its bright pass measures the shaded image (ps_bloom_bright).
   if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
-  if (shadow && height_valid_) {
-    ctx_->PSSetShaderResources(29, 1, height_srv_.GetAddressOf());
-  }
   if (shadow) {
     ctx_->PSSetShaderResources(19, 1, &contact_srv);
     ctx_->PSSetShaderResources(18, 1, shadow_srv_.GetAddressOf());
     ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
-    if (point_n_ > 0) ctx_->PSSetShaderResources(28, 1, point_srv_.GetAddressOf());
   }
   ID3D11ShaderResourceView* bloom_srv[2] = {};
   if (bloom) {

@@ -93,10 +93,6 @@ class Renderer {
   void set_actor(bool on) {
     if (actor_ != on) actor_ = on, dirty_ = true;
   }
-  // Draws while set carry the TERRAIN depth mark: the sun-facing shade continues past the shadow range.
-  void set_terrain(bool on) {
-    if (terrain_ != on) terrain_ = on, dirty_ = true;
-  }
   // Draws while set carry the INTERIOR depth mark: indoors they are fully in the building's shadow.
   void set_interior_obj(bool on) {
     if (interior_obj_ != on) interior_obj_ = on, dirty_ = true;
@@ -202,24 +198,11 @@ class Renderer {
   }
   // The shadow map replaces the game's blob shadows this frame (enabled, sun up, post running).
   bool shadows_on() const;
-  // Whether the current Glide state casts scene shadows: 0 yes, 1 alpha test, 2 chroma key, 3 texture
-  // format with alpha (cutouts such as leaves wait for a textured shadow pass).
   int tmu0_format() const { return st_.tmu[0].format; }
   static bool format_has_alpha(int f) {
     return !(f == GR_TEXFMT_RGB_332 || f == GR_TEXFMT_YIQ_422 || f == GR_TEXFMT_INTENSITY_8 || f == GR_TEXFMT_P_8 ||
              f == GR_TEXFMT_RGB_565);
   }
-  int shadow_state(bool textured) const {
-    if (st_.chroma) return 2;
-    const bool tex_alpha = textured && format_has_alpha(st_.tmu[0].format);
-    // Alpha test, with or without texture alpha (tree crown parts are RGB_565, tree dump 2026-11-14):
-    // a cutout caster; as opaque they cast square crown shadows.
-    if (st_.alpha_test_func != GR_CMP_ALWAYS) return 1;
-    return tex_alpha ? 3 : 0;
-  }
-  // Cutout shadow casters: entry for the current Glide state's TMU0 texture and alpha test (s/t
-  // scale: the group's texture info +0x24/+0x28), or -1 when the state is not a textured cutout.
-  int shadow_cutout_key(float s_scale, float t_scale);
   // Queues triangles tri_base .. +ntri of instance inst with the current Glide state (same rules as
   // push_fast_tri); s/t scale 0 = untextured.
   void res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale);
@@ -540,8 +523,8 @@ class Renderer {
   Com<ID3D11Buffer> cb_post_, cb_lights_;
   void lights_update();  // Game point lights -> light_cb_ (post.cpp).
   void lights_trace();   // TraceLighting: engine lights near the camera, logged on change (post.cpp).
-  void lights_upload();  // light_cb_ (with point_n_) -> cb_lights_.
-  float light_cb_[4 + 48 * 8 + 8]{};
+  void lights_upload();  // light_cb_ -> cb_lights_.
+  float light_cb_[4 + 48 * 8]{};
   int light_count_ = 0;
   struct LightItem {
     float key, pos[3], range, rgb[3], wrap;
@@ -570,7 +553,6 @@ class Renderer {
   bool sun_valid_ = false;
   bool no_fx_ = false;
   bool actor_ = false;
-  bool terrain_ = false;
   bool interior_obj_ = false;
   // Camera depth where the rasterizer's distance fade of objects starts (vertex alpha, still writing
   // depth); 0 until a faded draw was seen. Sun shadows end before it.
@@ -617,67 +599,11 @@ class Renderer {
   Com<ID3D11VertexShader> vs_shadow_;
   Com<ID3D11InputLayout> shadow_layout_;
   Com<ID3D11Buffer> shadow_list_, cb_shadow_;
-  Com<ID3D11VertexShader> vs_shadow_cut_;
-  Com<ID3D11PixelShader> ps_shadow_cut_, ps_shadow_canopy_;
-  Com<ID3D11SamplerState> shadow_wrap_;
-  struct ShadowCutout {
-    Com<ID3D11ShaderResourceView> srv;  // Held: the texture memory slot may be reused meanwhile.
-    float uv[2], ref;
-  };
-  std::vector<ShadowCutout> shadow_cutouts_;
-  struct CutRange {
-    uint16_t key;
-    uint32_t first, count;
-  };
-  struct CutSegment {
-    uint16_t key;
-    UINT start, count;  // In list corners.
-  };
-  std::vector<CutRange> cut_scratch_;
-  std::vector<CutSegment> cut_segments_;
   Com<ID3D11RasterizerState> shadow_raster_;
   Com<ID3D11DepthStencilState> shadow_depth_;
   Com<ID3D11SamplerState> shadow_cmp_;
   bool shadow_ok_ = false, shadow_failed_ = false;
   int shadow_size_ = 0;
-  // Point-light shadow cubes (up to 8 lights x 6 faces), drawn from the sun pass's caster list.
-  static constexpr int kPointShadows = 8;
-  Com<ID3D11Texture2D> point_tex_;
-  Com<ID3D11DepthStencilView> point_dsv_[kPointShadows * 6];
-  Com<ID3D11ShaderResourceView> point_srv_;
-  Com<ID3D11VertexShader> vs_point_shadow_;
-  Com<ID3D11Buffer> cb_point_;
-  Com<ID3D11RasterizerState> point_raster_;
-  int point_size_ = 0;
-  int point_n_ = 0;  // Lights with a cube this frame (the first ones of light_scratch_).
-  static constexpr float kPointNearPerRange = 0.06f;  // shaders.h point_near()
-  static float point_near(float range) { return std::max(8.0f, std::min(range * kPointNearPerRange, 48.0f)); }
-  void point_shadow_init();
-  // Terrain heightmap (shadows.cpp): the terrain part of the caster list drawn top-down each frame into a
-  // depth map around the camera; read by the composite for hill shadows and smooth terrain normals.
-  void terrain_height_init();
-  void terrain_height_render();
-  static constexpr int kHeightSize = 2048;
-  static constexpr float kHeightHalf = 8192.0f;  // World units from the center to an edge.
-  static constexpr float kHeightRange = 16000.0f;
-  Com<ID3D11Texture2D> height_tex_;
-  Com<ID3D11DepthStencilView> height_dsv_;
-  Com<ID3D11ShaderResourceView> height_srv_;
-  bool height_valid_ = false;
-  float height_center_[2] = {}, height_zmin_ = 0.0f;
-  UINT terrain_start_ = 0, terrain_n_ = 0;  // Terrain corners in the shadow list (after the cutouts).
-  std::vector<std::pair<uint32_t, uint32_t>> terrain_scratch_;  // (first pool triangle, count).
-  void point_shadow_render(UINT opaque_n);
-  // Opaque list segments with their bounds (radius < 0: actors, always drawn), so each cube draws only
-  // what lies within its light's range.
-  struct PointSeg {
-    UINT start, count;
-    float c[3], r;
-  };
-  std::vector<PointSeg> point_segs_;
-  std::vector<std::pair<UINT, UINT>> point_runs_;  // (first corner, count) drawn per cube face.
-  uint64_t point_corners_ = 0;  // TraceShadows: corners over the last frame's cubes (all faces counted once).
-  int point_prev_n_ = 0;
   bool shadow_ready();
   // Actor meshes are world-space (their matrix is the view itself), so a frame with no terrain cell
   // through the mesh path (camera at the top of its arc) takes the view from the first caster.

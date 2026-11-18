@@ -65,7 +65,7 @@ Stability
 
 32-bit address space (u9.exe is not large-address-aware: 2 GB)
 - [x] Memory log every 60 s: address space used, peak, largest free block (fragmentation), private bytes
-- [ ] (instrumented: MemoryMap prints the live D3D resource table per creator; the table fills in from the next normal session) Cost table per resource at the chosen look (render targets, shadow maps, texture arrays, resident geometry pool, staging, driver allocations); record in RE_NOTES
+- [x] (D3D side measured, RE_NOTES; MemoryMap keeps printing it) Cost table per resource at the chosen look (render targets, shadow maps, texture arrays, resident geometry pool, staging, driver allocations); record in RE_NOTES
 - [ ] Reduce what the measurement points to: fixed-size pools allocated at start, staging released, LRU caps on the geometry pool and texture arrays, no CPU-side copies
 - [ ] Decision (user, only if the measurement shows pressure): large-address-aware through a patched copy of u9.exe started by the launcher (the original is never modified)
 
@@ -77,8 +77,8 @@ Regression protection
 - [x] Manual release checklist (docs/RELEASE_CHECKLIST.md): fixed places and what to check in each (town, tavern, church, beach, swamp, under water, dialogue, journal, save/load)
 
 ## M14 — Release defaults and cleanup
-- [ ] Defaults and presets match the chosen look: `dist/u9remaster.ini` and config.h (MSAA 4 + Taa 1 + InternalScale 1, WorldFilter/UIFilter sharp, SsaoMode xegtao, GpuMeshes 1, GpuWater 1, DrawDistance 8000 / ObjectDistance 4000, LodDistanceScale / TerrainLodScale 100, ObjectCullSize 2, TextureMemoryMB 128, scene/terrain/point shadows off); decide `LightingBudget` (user INI has 0) and `IndoorLamps` side effects (light through floors, street lamps indoors) with a user check
-- [ ] Remove refuted / long-range-only experiments from code and INI after a user decision on each: `WakeDistance`, `WakeBudget`, `CellKeepSeconds`/`CellKeepMax`, `ActivationBudgetMs`, `CellStreamUs`, `CellRadius`, `ContactShadows`, `Volumetric`, `SkySeamBlur`, the effects-review switches (`ShadowKeepCasters`, `SunFacingFar`, `ShadowFogAware`, `SunFacing*`, `ShadowAlphaTestOpaque`), and the shadow features above if they will not return; keep the trace/diagnostic tools
+- [x] Defaults and presets match the chosen look: `dist/u9remaster.ini` and config.h (MSAA 4 + Taa 1 + InternalScale 1, WorldFilter/UIFilter sharp, SsaoMode xegtao, GpuMeshes 1, GpuWater 1, DrawDistance 8000 / ObjectDistance 4000, LodDistanceScale / TerrainLodScale 100, ObjectCullSize 2, TextureMemoryMB 128, scene/terrain/point shadows off); decide `LightingBudget` (user INI has 0) and `IndoorLamps` side effects (light through floors, street lamps indoors) with a user check
+- [x] Remove refuted / long-range-only experiments from code and INI after a user decision on each: `WakeDistance`, `WakeBudget`, `CellKeepSeconds`/`CellKeepMax`, `ActivationBudgetMs`, `CellStreamUs`, `CellRadius`, `ContactShadows`, `Volumetric`, `SkySeamBlur`, the effects-review switches (`ShadowKeepCasters`, `SunFacingFar`, `ShadowFogAware`, `SunFacing*`, `ShadowAlphaTestOpaque`), and the shadow features above if they will not return; keep the trace/diagnostic tools
 - [x] Install/readme for the drop-in DLL (dist/README.md, tools/package.ps1 -> build/package/U9Remaster.zip; user to confirm the HBAO+ license allows redistributing the DLL) (files, INI keys, hotkeys, third-party licenses: HBAO+, XeGTAO)
 - [x] Launcher for the game and U9Remaster options (U9Launcher.exe, src/launcher: preset, draw distance, MSAA, TAA, supersampling, texture filter, diagonal movement, smooth mouse look, overlay; Play sets Options.ini Game Rasterizer=3 and starts u9.exe) (graphics presets and keys of `u9remaster.ini`, the relevant Options.ini settings such as draw distance), then starts the game
 

@@ -78,12 +78,6 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"ActorSelfShadow", L"60", buf, MAX_PATH, path);
   c.actor_self_shadow = std::clamp(float(_wtof(buf)), 0.0f, 500.0f);
   c.fx_mask = GetPrivateProfileIntW(L"Post", L"FxMask", 1, path) != 0;
-  c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 0, path) != 0;
-  c.tree_canopy_shadows = GetPrivateProfileIntW(L"Post", L"TreeCanopyShadows", 0, path) != 0;
-  GetPrivateProfileStringW(L"Post", L"TreeCanopyDensity", L"0.55", buf, MAX_PATH, path);
-  c.tree_canopy_density = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"SceneShadowDistance", L"7500", buf, MAX_PATH, path);
-  c.scene_shadow_distance = std::clamp(float(_wtof(buf)), 1000.0f, 20000.0f);
   GetPrivateProfileStringW(L"Post", L"Bloom", L"0.6", buf, MAX_PATH, path);
   c.bloom = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"BloomThreshold", L"0.65", buf, MAX_PATH, path);
@@ -106,15 +100,8 @@ void load_post(Config& c, const wchar_t* path) {
   c.contact_shadow_length = std::clamp(float(_wtof(buf)), 5.0f, 300.0f);
   c.indoor_lamps = GetPrivateProfileIntW(L"Post", L"IndoorLamps", 0, path) != 0;
   c.swamp_layer = GetPrivateProfileIntW(L"Post", L"SwampLayer", 1, path) != 0;
-  c.terrain_shadows = GetPrivateProfileIntW(L"Post", L"TerrainShadows", 0, path) != 0;
-  GetPrivateProfileStringW(L"Post", L"TerrainShadowLength", L"6000", buf, MAX_PATH, path);
-  c.terrain_shadow_length = std::clamp(float(_wtof(buf)), 500.0f, 8000.0f);
   GetPrivateProfileStringW(L"Post", L"PointLights", L"0", buf, MAX_PATH, path);
   c.point_lights = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  c.point_shadows = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadows", 0, path)), 0, 8);
-  c.point_shadow_size = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadowSize", 512, path)), 128, 2048);
-  GetPrivateProfileStringW(L"Post", L"PointShadowStrength", L"-1", buf, MAX_PATH, path);
-  c.point_shadow_strength = std::clamp(float(_wtof(buf)), -1.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"GiSky", L"0.5", buf, MAX_PATH, path);
   c.gi_sky = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   c.tonemap = GetPrivateProfileIntW(L"Post", L"Tonemap", 1, path) != 0;

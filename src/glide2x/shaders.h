@@ -84,7 +84,7 @@ PSIn vs_main(VSIn v) {
 }
 
 static const uint INV_CC = 1, INV_AC = 2, INV_T0_RGB = 4, INV_T0_A = 8, INV_T1_RGB = 16, INV_T1_A = 32, CHROMA = 64,
-                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048, ACTOR = 4096, TERRAIN = 8192,
+                  VOODOO_W = 128, SHARP = 256, TEX_ARRAY = 512, WATER = 1024, NO_FX = 2048, ACTOR = 4096,
                   INTERIOR = 16384;
 
 // [Graphics] WorldFilter=sharp: texels stay hard-edged blocks, but each edge between two texels is
@@ -395,9 +395,6 @@ PSOut ps_main(PSIn i) {
   else if ((flags.x & (VOODOO_W | NO_FX)) == (VOODOO_W | NO_FX)) o.depth = max(o.depth - 0.4 / 65536.0, 0.0);
   // Actor mark (characters, mesh_path.cpp): 1/16 of a step, for the sun shadow's self-shadow bias.
   else if ((flags.x & (VOODOO_W | ACTOR)) == (VOODOO_W | ACTOR)) o.depth = max(o.depth - 0.0625 / 65536.0, 0.0);
-  // Terrain mark (terrain cells, mesh_path.cpp): 1/8 of a step; its sun-facing shade continues past
-  // the shadow range (objects fade by vertex alpha there, terrain does not).
-  else if ((flags.x & (VOODOO_W | TERRAIN)) == (VOODOO_W | TERRAIN)) o.depth = max(o.depth - 0.125 / 65536.0, 0.0);
   // Interior mark (objects in an interior portal space, mesh_path.cpp): 3/16 of a step; indoors they
   // are in the building's shadow whatever the shadow map holds.
   else if ((flags.x & (VOODOO_W | INTERIOR)) == (VOODOO_W | INTERIOR)) o.depth = max(o.depth - 0.1875 / 65536.0, 0.0);
@@ -533,7 +530,6 @@ PSInMirror vs_res_mirror(uint2 e : LIST) {
 // clip volume.
 cbuffer ShadowCascade : register(b6) {
   float4 s_m0, s_m1, s_m2;  // world -> (light x, y in -1..1, depth 0..1)
-  float4 s_cut;             // cutouts: xy engine u/v -> texture uv, z alpha test reference (0..1); canopy: z density
 };
 
 float4 vs_shadow(uint2 e : LIST) : SV_Position {
@@ -547,99 +543,6 @@ float4 vs_shadow(uint2 e : LIST) : SV_Position {
 // Point-light shadow cube faces (shadows.cpp): the same caster list, seen from the light through the
 // D3D cube face i (left-handed look-at bases, so TextureCubeArray sampling by direction matches),
 // perspective from near pf_face.y to the light's range.
-cbuffer PointFace : register(b10) {
-  float4 pf_light;  // xyz: world position, w: range (far plane)
-  float4 pf_face;   // x: face 0..5 (+x, -x, +y, -y, +z, -z), y: near plane
-};
-void cube_basis(uint i, out float3 r, out float3 u, out float3 f) {
-  if (i == 0) { f = float3(1, 0, 0);  u = float3(0, 1, 0);  r = float3(0, 0, -1); }
-  else if (i == 1) { f = float3(-1, 0, 0); u = float3(0, 1, 0);  r = float3(0, 0, 1); }
-  else if (i == 2) { f = float3(0, 1, 0);  u = float3(0, 0, -1); r = float3(1, 0, 0); }
-  else if (i == 3) { f = float3(0, -1, 0); u = float3(0, 0, 1);  r = float3(1, 0, 0); }
-  else if (i == 4) { f = float3(0, 0, 1);  u = float3(0, 1, 0);  r = float3(1, 0, 0); }
-  else { f = float3(0, 0, -1); u = float3(0, 1, 0);  r = float3(-1, 0, 0); }
-}
-float4 vs_point_shadow(uint2 e : LIST) : SV_Position {
-  uint tri = e.x >> 2;
-  if (r_tris[tri].flags & 2) return float4(2, 2, 2, 1);
-  RCorner c = r_corners[tri * 3 + (e.x & 3)];
-  float3 q = float3(c.x, c.y, c.z) - pf_light.xyz;
-  float3 r, u, f;
-  cube_basis((uint)pf_face.x, r, u, f);
-  float n = pf_face.y, fa = pf_light.w;  // pf_face.y: point_near(range), computed on the CPU.
-  float z = dot(q, f);
-  return float4(dot(q, r), dot(q, u), z * fa / (fa - n) - n * fa / (fa - n), z);
-}
-
-// Cutouts (alpha-tested leaf cards and the like): the same transform plus the texture coordinate,
-// and the scene's alpha test on the texture alpha. The leaf textures are ARGB_1555 (1-bit alpha):
-// filtered or from a small mip, the alpha averages to fractions that pass a near-zero reference
-// everywhere and each card cast a solid square (user 2026-11-14), so the top mip is read unfiltered
-// and cut at max(reference, 0.5), which is the scene's own test for 1-bit alpha.
-struct SCutIn {
-  float4 pos : SV_Position;
-  float2 uv : TEXCOORD0;
-  float3 w : TEXCOORD1;  // World position (canopy pattern).
-  nointerpolation float4 plate : TEXCOORD2;  // Canopy: center and radius of the corner's plate.
-};
-SCutIn vs_shadow_cut(uint2 e : LIST) {
-  SCutIn o;
-  uint tri = e.x >> 2;
-  RCorner c = r_corners[tri * 3 + (e.x & 3)];
-  float4 p = float4(c.x, c.y, c.z, 1.0);
-  o.pos = (r_tris[tri].flags & 2) ? float4(2, 2, 2, 1) : float4(dot(s_m0, p), dot(s_m1, p), dot(s_m2, p), 1.0);
-  o.uv = float2(c.u, c.v) * s_cut.xy;
-  o.w = p.xyz;
-  // Tree crowns are groups of many small plates (one group spans the whole tree, RE_NOTES M11 census);
-  // a plate is a quad made of two consecutive triangles sharing an edge. Its center and radius round
-  // the canopy pattern per plate; a triangle without such a partner is its own plate.
-  float3 q[6];
-  [unroll] for (uint k = 0; k < 3; ++k) {
-    RCorner a = r_corners[tri * 3 + k], b = r_corners[(tri ^ 1) * 3 + k];
-    q[k] = float3(a.x, a.y, a.z);
-    q[k + 3] = float3(b.x, b.y, b.z);
-  }
-  uint common = 0;
-  [unroll] for (uint i = 0; i < 3; ++i)
-    [unroll] for (uint j = 3; j < 6; ++j) common += all(abs(q[i] - q[j]) < 0.01) ? 1 : 0;
-  uint n = common == 2 ? 6 : 3;
-  float3 center = 0;
-  for (uint m = 0; m < n; ++m) center += q[m];
-  center /= n;
-  float radius = 0;
-  for (uint m2 = 0; m2 < n; ++m2) radius = max(radius, length(q[m2] - center));
-  o.plate = float4(center, radius);
-  return o;
-}
-Texture2D s_cut_tex : register(t0);
-// Tree crowns are solid leaf-painted plates in u9.exe (RGB_565, alpha only from the vertices), so
-// their faithful shadow is a solid square (user 2026-11-14). They cast a generic canopy instead:
-// world-space leaf clusters (~40 units, two octaves of value noise) with gaps, so the shade is dappled
-// for every tree model; s_cut.z is the share of the plate that casts.
-float canopy_hash(float3 p) { return frac(sin(dot(p, float3(127.1, 311.7, 74.7))) * 43758.5453); }
-float canopy_noise(float3 p) {
-  float3 i = floor(p), f = frac(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float n000 = canopy_hash(i), n100 = canopy_hash(i + float3(1, 0, 0)), n010 = canopy_hash(i + float3(0, 1, 0));
-  float n110 = canopy_hash(i + float3(1, 1, 0)), n001 = canopy_hash(i + float3(0, 0, 1)), n101 = canopy_hash(i + float3(1, 0, 1));
-  float n011 = canopy_hash(i + float3(0, 1, 1)), n111 = canopy_hash(i + float3(1, 1, 1));
-  return lerp(lerp(lerp(n000, n100, f.x), lerp(n010, n110, f.x), f.y), lerp(lerp(n001, n101, f.x), lerp(n011, n111, f.x), f.y), f.z);
-}
-void ps_shadow_canopy(SCutIn i) {
-  float n = canopy_noise(i.w / 40.0) * 0.65 + canopy_noise(i.w / 13.0 + 17.0) * 0.35;
-  // Density falls off inside the circle inscribed in the plate (its corners lie at the radius, its edge
-  // midpoints at ~0.7 of it), with a noisy edge, so no plate shows its square outline.
-  float r = length(i.w - i.plate.xyz) / max(i.plate.w, 1e-3) + (canopy_noise(i.w / 60.0 + 5.0) - 0.5) * 0.3;
-  float edge = saturate((0.68 - r) / 0.3);
-  clip(s_cut.z * edge - n);
-}
-
-void ps_shadow_cut(SCutIn i) {
-  uint w, h, levels;
-  s_cut_tex.GetDimensions(0, w, h, levels);
-  int2 t = int2(floor(frac(i.uv) * float2(w, h)));
-  clip(s_cut_tex.Load(int3(t, 0)).a - max(s_cut.z, 0.5));
-}
 
 )hlsl" R"hlsl(
 // GPU water (gpu_water.cpp): the vertex math of u9.exe's water pass 0x560680 over terrain cell
@@ -786,13 +689,9 @@ cbuffer Post : register(b5) {
   float4 p_ao3;     // x: GTAO thin-occluder compensation, y: contact ray length (world), z: contact shadows on, w: their end (camera depth)
   float4 p_casc[3]; // per cascade: light-space center x, y, 1 / half-size, texel size (world units)
   float4 p_planar;  // x: planar reflection drawn, y: its water height, z: height tolerance, w: depth clear value
-  float4 p_sky2;    // x: sky seam blur radius (seam-pass px, 0 = off), y: seam result valid, z: fx mask valid,
-                    // w: +1 terrain facing shade past the shadow range, +2 fog-aware shadow darkening
+  float4 p_sky2;    // z: fx mask valid; xyw unused
   float4 p_fx2;     // xyz: unused, w: actor self-shadow bias (light depth)
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale
-  float4 p_hm;      // terrain heightmap: xy center (world), z: 1 / half size, w: z of depth 1
-  float4 p_hm2;     // x: z range, y: valid, z: texel (world), w: TerrainShadowLength
-  float4 p_hm3;     // xyz: world direction to the sun
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -857,7 +756,7 @@ float depth_mark(int2 p) {
   float s = (1.0 - depth_at(p)) * 65536.0;
   return s - round(s);
 }
-// Marks (fraction of a Voodoo W step, rounded away by the decode): actor 1/16, terrain 1/8,
+// Marks (fraction of a Voodoo W step, rounded away by the decode): actor 1/16,
 // interior 3/16, water 1/4, no-fx 0.4.
 bool is_water(int2 p) {
   float m = depth_mark(p);
@@ -871,10 +770,6 @@ bool is_no_fx(int2 p) { return depth_mark(p) >= 0.3125; }
 bool is_actor(int2 p) {
   float m = depth_mark(p);
   return m > 0.03 && m < 0.09;
-}
-bool is_terrain(int2 p) {
-  float m = depth_mark(p);
-  return m >= 0.09 && m <= 0.15625;
 }
 
 // Normal-oriented hemisphere SSAO. The Voodoo W depth steps by ~2.4e-4 of the distance, so normals
@@ -1641,40 +1536,10 @@ cbuffer Lights : register(b9) {
   float4 l_info;     // x: count, y: near (0x78a984), z: t^2 cap (0x78a980), w: strength
   float4 l_pos[48];  // xyz: world position, w: range
   float4 l_col[48];  // rgb: color 0..1, w: wrap
-  float4 l_shadow;   // x: lights 0..x-1 have a shadow cube, y: near plane per unit of range, z: 1 / face size, w: depth bias (world)
-  float4 l_shadow2;  // x: darkening by blocked point light outside our own shadows, y: penumbra (world units, as the sun's)
 };
-// Near plane of light i's cube: far enough that the lantern or candlestick around the flame casts
-// nothing (a black hexagon under street lamps and a candle lighting only the wall behind it, user
-// s502/s507, 2026-11-15). Must match Renderer::point_near().
-float point_near(float range) { return clamp(range * l_shadow.y, 8.0, 48.0); }
-TextureCubeArray<float> p_point_shadow : register(t28);
-// Visibility of light i from Pw: the cube face's stored depth (vs_point_shadow's projection) against
-// Pw's distance along the major axis; 8 comparison taps on a Poisson disk as wide as the sun's
-// penumbra in world units (one look for every shadow, user 2026-11-15), at least 1.5 cube texels.
-static const float2 kPointDisk[8] = {float2(-0.613, 0.617), float2(0.170, -0.040), float2(-0.299, -0.792),
-                                     float2(0.645, 0.493), float2(-0.651, -0.180), float2(0.421, -0.689),
-                                     float2(0.032, 0.884), float2(0.881, -0.105)};
-float point_vis(uint i, float3 Pw) {
-  float3 q = Pw - l_pos[i].xyz;
-  float3 a = abs(q);
-  float ma = max(a.x, max(a.y, a.z));
-  float fa = l_pos[i].w, n = point_near(fa);
-  float z = max(ma - l_shadow.w, n);
-  float ref = fa / (fa - n) - n * fa / ((fa - n) * z);
-  float3 dn = q / max(length(q), 1e-3);
-  float3 t1 = normalize(cross(dn, abs(dn.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
-  float3 t2 = cross(dn, t1);
-  float s = max(l_shadow2.y, ma * 2.0 * l_shadow.z * 1.5);
-  float v = 0;
-  [unroll] for (int k = 0; k < 8; ++k)
-    v += p_point_shadow.SampleCmpLevelZero(p_shadow_cmp, float4(q + (t1 * kPointDisk[k].x + t2 * kPointDisk[k].y) * s, i), ref);
-  return v * 0.125;
-}
-// Light reaching Pw (returned) and the shadowed lights' light blocked from it (occ).
-float3 point_lights(float3 Pw, float3 Nw, out float3 occ) {
+// Light reaching Pw.
+float3 point_lights(float3 Pw, float3 Nw) {
   float3 sum = 0;
-  occ = 0;
   uint n = (uint)l_info.x;
   for (uint i = 0; i < n; ++i) {
     float3 v = l_pos[i].xyz - Pw;
@@ -1686,50 +1551,13 @@ float3 point_lights(float3 Pw, float3 Nw, out float3 occ) {
     if (wrap <= 0.0) continue;
     float t = max(1.5 * (R - d) / max(R - l_info.y, 1.0), 0.0);
     if (t > 1.5) t = min(t * t, l_info.z);
-    float vis = i < (uint)l_shadow.x ? point_vis(i, Pw + Nw * 3.0) : 1.0;
     // The engine's min(1, wrap t) saturates over a wide radius and then falls off: smoothed by its
     // vertices in the game, per pixel it drew a hard-edged disc on walls (shop candle, user s511/s512,
     // 2026-11-15). Same strength near the flame, soft roll-off instead of the plateau edge.
     float3 li = (1.0 - exp(-1.5 * wrap * t)) * l_col[i].rgb;
-    sum += li * vis;
-    occ += li * (1.0 - vis);
+    sum += li;
   }
   return sum;
-}
-
-// Terrain heightmap (shadows.cpp terrain_height_render): highest terrain surface per texel around the
-// camera, from the terrain cells' own triangles. -1e9 outside it or where no terrain was drawn.
-Texture2D<float> p_hm_tex : register(t29);
-float hm_height(float2 xy) {
-  float2 c = (xy - p_hm.xy) * p_hm.z;
-  if (any(abs(c) >= 1.0)) return -1e9;
-  float d = p_hm_tex.SampleLevel(p_lin_smp, float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5), 0);
-  return d >= 1.0 ? -1e9 : p_hm.w + (1.0 - d) * p_hm2.x;
-}
-// Smooth terrain normal (world): height differences over 48 units, across the big triangles' edges.
-float3 hm_normal(float2 xy) {
-  const float e = 48.0;
-  float hx0 = hm_height(xy - float2(e, 0)), hx1 = hm_height(xy + float2(e, 0));
-  float hy0 = hm_height(xy - float2(0, e)), hy1 = hm_height(xy + float2(0, e));
-  if (min(min(hx0, hx1), min(hy0, hy1)) < -1e8) return 0;
-  return normalize(float3(hx0 - hx1, hy0 - hy1, 2.0 * e));
-}
-// Hill shadow on world point Pw: march toward the sun over the heightmap; the terrain rising above the
-// ray by more than a distance-proportional margin occludes (softer the farther the hill, like a sun
-// disc). 20 steps, exponentially spaced up to TerrainShadowLength.
-float terrain_cast(float3 Pw) {
-  if (p_hm2.y == 0 || p_hm3.z <= 0.01) return 0.0;
-  float3 L = p_hm3.xyz;
-  float occ = 0.0;
-  float t = 2.0 * p_hm2.z + 8.0;
-  float grow = pow(max(p_hm2.w / t, 1.0001), 1.0 / 19.0);
-  [loop] for (int k = 0; k < 20 && occ < 1.0; ++k) {
-    float3 S = Pw + L * t;
-    float h = hm_height(S.xy);
-    occ = max(occ, saturate((h - S.z - 4.0) / (t * 0.05 + 6.0)));
-    t *= grow;
-  }
-  return occ;
 }
 
 // Darkening by the sun (0..1): sunlight reaching a surface is (1 - cast) x (1 - facing loss), so a
@@ -1753,16 +1581,6 @@ float sun_shadow_core(int2 p, out float3 dbg) {
   if (d >= p_sh_dir.w) return 0.0;
   float3 P = view_pos(p, d);
   float3 N = shade_normal(p, d, P);
-  // Terrain: the heightmap's smooth normal instead of the triangle's flat one (each big triangle showed
-  // as one facet, faces turned from the sun fully black, user s541, 2026-11-15). World -> camera with the
-  // transpose of the camera -> world rows.
-  if (p_hm2.y != 0 && is_terrain(p)) {
-    float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
-    float3 Nw = hm_normal(Pw.xy);
-    if (any(Nw != 0)) N = float3(p_inv0.x * Nw.x + p_inv1.x * Nw.y + p_inv2.x * Nw.z,
-                                 p_inv0.y * Nw.x + p_inv1.y * Nw.y + p_inv2.y * Nw.z,
-                                 p_inv0.z * Nw.x + p_inv1.z * Nw.y + p_inv2.z * Nw.z);
-  }
   float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
   // Characters (actor mark, only drawn with ActorSelfShadow > 0): no facing shade. Their normals come
   // from the depth buffer, one flat normal per low-poly face, so the body showed its polygons as
@@ -1800,21 +1618,7 @@ float sun_shadow_core(int2 p, out float3 dbg) {
   return cast;
 }
 
-// Sun darkening with the hill shadows of the terrain heightmap on top (any receiver, out to the
-// heightmap's edge, not only the cascades' range).
-float sun_shadow(int2 p, out float3 dbg) {
-  float s = sun_shadow_core(p, dbg);
-  if (p_hm2.y == 0) return s;
-  float d = view_depth(p);
-  if (d <= 0.0 || is_no_fx(p) || (is_water(p) && p_gi2.w == 0)) return s;
-  float3 P = view_pos(p, d);
-  float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
-  float2 off = abs(Pw.xy - p_hm.xy) * p_hm.z;
-  float fade = 1.0 - smoothstep(0.8, 0.98, max(off.x, off.y));
-  float tc = terrain_cast(Pw) * fade;
-  dbg.r = max(dbg.r, tc);
-  return max(s, tc);
-}
+float sun_shadow(int2 p, out float3 dbg) { return sun_shadow_core(p, dbg); }
 
 )hlsl" R"hlsl(
 // Darkening the shadows apply at p (c' = c (1 - kk) before fog), from the sun/interior term k, with the
@@ -1822,7 +1626,7 @@ float sun_shadow(int2 p, out float3 dbg) {
 float3 shadow_kk(int2 p, float k, out float3 lit) {
   lit = 0;
   float3 kk = k;
-  if ((k > 0.001 || p_info.w == 6 || l_shadow.x > 0) && l_info.x > 0) {
+  if ((k > 0.001 || p_info.w == 6) && l_info.x > 0) {
     float ld = view_depth(p);
     if (ld > 0.0) {
       float3 P = view_pos(p, ld);
@@ -1830,12 +1634,9 @@ float3 shadow_kk(int2 p, float k, out float3 lit) {
       if (dot(N, P) > 0) N = -N;
       float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
       float3 Nw = all(N == 0) ? float3(0, 0, 1) : float3(dot(p_inv0.xyz, N), dot(p_inv1.xyz, N), dot(p_inv2.xyz, N));
-      float3 occ;
-      lit = saturate(point_lights(Pw, normalize(Nw), occ) * l_info.w);
-      // Inside our shadows the lights give back what was removed; elsewhere a light blocked by an
-      // object darkens by the light it loses, so a street lamp's shadow shows next to the sun's
-      // (user s501-s504, 2026-11-15).
-      kk = k * (1.0 - lit) + (1.0 - k) * saturate(occ * l_info.w * l_shadow2.x);
+      lit = saturate(point_lights(Pw, normalize(Nw)) * l_info.w);
+      // Inside our shadows the lights give back what was removed.
+      kk = k * (1.0 - lit);
     }
   }
   return kk;

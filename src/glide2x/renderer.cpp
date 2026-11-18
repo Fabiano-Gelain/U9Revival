@@ -723,7 +723,6 @@ void Renderer::snapshot() {
 
   if (no_fx_ && !cur_ui_) s.c.flags[0] |= 2048;  // NO_FX in the shader
   if (actor_ && !cur_ui_) s.c.flags[0] |= 4096;  // ACTOR
-  if (terrain_ && !cur_ui_) s.c.flags[0] |= 8192;  // TERRAIN
   if (interior_obj_ && !cur_ui_) s.c.flags[0] |= 16384;  // INTERIOR
   bool array = false;
   uint32_t slice = 0;

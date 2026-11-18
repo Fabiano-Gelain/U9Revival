@@ -72,14 +72,6 @@ struct Config {
   // Defaults are the pre-volumetric behavior (0dedcf8), which the user confirmed as working.
   bool fx_mask = true;
   int shadow_map_size = 2048;
-  // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
-  // actors; SceneShadowDistance: reach of the outer cascade from the camera.
-  bool scene_shadows = false;
-  // [Post] TreeCanopyShadows: tree crowns (solid alpha-tested plates) cast a dappled generic canopy;
-  // TreeCanopyDensity: share of the crown that casts (0..1).
-  bool tree_canopy_shadows = false;
-  float tree_canopy_density = 0.55f;  // [Post] ShadowAlphaTestOpaque (A/B, see renderer.h shadow_state).
-  float scene_shadow_distance = 5000.0f;
   float fog_edge = 0.85f;
   // [Post] SSAO: ambient occlusion from the depth buffer (u9.exe only has per-vertex lighting), over
   // SsaoRadius world units, faded out toward SsaoDistance; SsaoDebug shows the AO term alone.
@@ -122,18 +114,9 @@ struct Config {
   // [Post] SwampLayer: the swamp's mud layer (water mode 0x16) drawn opaque at every distance (1) instead of
   // the game's per-triangle alpha near the camera (0), whose edge showed as a sawtooth line (gpu_water.cpp).
   bool swamp_layer = true;
-  // [Post] TerrainShadows: hills shade from a heightmap of the terrain cells (ray-marched toward the sun)
-  // instead of the cascades; TerrainShadowLength: how far a hill's shadow reaches (world units).
-  bool terrain_shadows = false;
-  float terrain_shadow_length = 6000.0f;
   // [Post] PointLights: the game's torches, candles and spells lighting shadowed surfaces per pixel
   // (0 = off, 1 = the game's own intensity, up to 3).
   float point_lights = 1.0f;
-  int point_shadows = 0;         // [Post] PointShadows: lights nearest the camera with a shadow cube (0..8).
-  int point_shadow_size = 512;   // [Post] PointShadowSize: cube face size (restart).
-  // [Post] PointShadowStrength: darkening where a shadowed light is blocked, outside our own shadows
-  // (-1 = ActorShadows, the sun's).
-  float point_shadow_strength = -1.0f;
   // [Post] Tonemap: bloom and rays added in linear light over the inverse of a tone curve (identity up
   // to ToneKnee, a soft shoulder above), so highlights roll off instead of clipping; Exposure scales it.
   bool tonemap = true;
