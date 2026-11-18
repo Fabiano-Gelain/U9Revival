@@ -239,7 +239,22 @@ int __fastcall hk_keymap(void* self, void* edx, const uint32_t* ev) {
 
 }  // namespace
 
-void focus_lost() { g_held = 0; }
+// Keys released while another window has the focus never send WM_KEYUP to the game, so the
+// controller kept its axis and latch and the Avatar walked on after Alt+Tab until a new key press
+// and release (user 2026-11-17). Send the release the game would have handled: the stock handler's
+// release path (0x5b1b91) clears latch, axes and +0x1e and stops the Avatar (actor vtable +0x1e8).
+// Not while a conversation freezes the Avatar: it stops him itself (0x5b0ad0) and drops all keys.
+void focus_lost() {
+  g_held = 0;
+  g_modified = false;
+  uint8_t* c = controller();
+  if (!c || (!c[0x1d] && !lateral(c) && !forward(c))) return;
+  const auto* records = *reinterpret_cast<const uint8_t* const*>(0x98f31c);
+  if (records && (*reinterpret_cast<const uint32_t*>(records + 0x48) & 0x10000000)) return;
+  Handler release = g_orig[kForward] ? g_orig[kForward] : reinterpret_cast<Handler>(0x5b1ad0);
+  release(nullptr, nullptr, 0, 0, 0, 0, 0, 0, 0, 0);
+  update_facing(c);
+}
 
 // A conversation freezes the Avatar (0x61da60: record [0x98f31c] +0x48 |= 0x10000000) and the
 // keyboard gate 0x49a6a0 then drops every key, releases included, so g_held and the 45 degree

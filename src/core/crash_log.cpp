@@ -197,6 +197,8 @@ void check_filter() {
   g_previous = cur;
 }
 
+void write_dump(const wchar_t* tag) { run_dump(nullptr, false, tag); }
+
 void dump_poll() {
   const int vk = config().dump_key;
   if (!vk) return;

@@ -10,6 +10,7 @@
 #include <string>
 
 #include "core/config.h"
+#include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/frame_trace.h"
@@ -403,6 +404,29 @@ bool Renderer::create_targets(HWND hwnd) {
           static_cast<void*>(hwnd), win_w, win_h, scene_w_, scene_h_, rt_w_, rt_h_, msaa_, config().separate_ui);
   pipeline_bound_ = false;
   return true;
+}
+
+// A removed device (driver crash/TDR, driver update, GPU reset) cannot be recovered without every
+// texture the game uploaded once through grTexDownloadMipMap, which is not kept on the CPU. Decided
+// behavior (M13): log the reason once, write a minidump, tell the user and exit; saves on disk are
+// untouched. Without this the screen stayed black and every frame logged a failed Present.
+void Renderer::device_lost(HRESULT present_hr) {
+  const HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : E_FAIL;
+  U9R_LOG("d3d11: device lost (Present 0x%08lx, removed reason 0x%08lx): writing minidump and exiting", present_hr, reason);
+  crash_log::write_dump(L"device_lost_");
+  ClipCursor(nullptr);
+  while (ShowCursor(TRUE) < 0) {
+  }
+  if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
+  char text[512];
+  std::snprintf(text, sizeof(text),
+                "The graphics device was lost (driver reset or crash, error 0x%08lX / reason 0x%08lX).\n\n"
+                "Ultima IX will close now. Your saved games are not affected; progress since the last save is lost.\n\n"
+                "Details: u9remaster.log and the u9remaster_device_lost_*.dmp file in the game folder.",
+                static_cast<unsigned long>(present_hr), static_cast<unsigned long>(reason));
+  MessageBoxA(nullptr, text, "U9Remaster", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+  U9R_LOG("d3d11: exiting after device loss");
+  TerminateProcess(GetCurrentProcess(), 1);
 }
 
 void Renderer::release_targets() {
@@ -1819,9 +1843,10 @@ void Renderer::swap() {
   if ((overlay_on || stamp >= 0) && overlay_ready_) {
     D3D11_TEXTURE2D_DESC bd;
     Com<ID3D11Texture2D> bb;
-    swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb));
-    bb->GetDesc(&bd);
-    overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on, stamp, preset_line);
+    if (SUCCEEDED(swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb))) && bb) {
+      bb->GetDesc(&bd);
+      overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on, stamp, preset_line);
+    }
     pipeline_bound_ = false;  // The overlay sets its own blend state, so cached bindings are stale.
   }
   gpu_mark(2);
@@ -1831,7 +1856,12 @@ void Renderer::swap() {
   // 48 Hz hold limit, so it repeated the old image (11-15% of frames >3 ms off vs 2% for nGlide).
   const bool vsync = config().vsync;
   HRESULT hr = swapchain_->Present(vsync ? 1 : 0, !vsync && allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
-  if (FAILED(hr)) U9R_LOG("d3d11: Present failed (0x%08lx)", hr);
+  if (FAILED(hr)) {
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+        hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR)
+      device_lost(hr);
+    U9R_LOG("d3d11: Present failed (0x%08lx)", hr);
+  }
   if (config().trace_post) {
     const int64_t now = qpc_now();
     interval_ms_ = last_present_ ? float(double(now - last_present_) * qpc_ms()) : 0.0f;

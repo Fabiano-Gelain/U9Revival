@@ -16,4 +16,8 @@ void check_filter();
 // such as a soft lock, for offline inspection. Polled once per frame.
 void dump_poll();
 
+// Writes a small minidump of the live process now (u9remaster_<tag><date>_<time>.dmp), e.g. before an
+// orderly exit on a fatal condition that is not an exception.
+void write_dump(const wchar_t* tag);
+
 }  // namespace u9r::crash_log
