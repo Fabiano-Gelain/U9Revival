@@ -19,6 +19,8 @@
 // only where the engine would draw every one of its triangles straight through the rasterizer (+0x80,
 // like the mesh fast path): opaque state, all of it in front of the near plane, and far enough that
 // the per-triangle alpha is 255. Everything else calls the original.
+extern "C" IMAGE_DOS_HEADER __ImageBase;  // this DLL
+
 namespace u9r::gpu_water {
 namespace {
 
@@ -544,8 +546,16 @@ void install() {
   if (!hook::install(0x560680, k_water, &hk_water, &orig_water, "water pass (0x560680)")) return;
   static const uint8_t k_portal[] = {0x8a, 0x91, 0x0c, 0x00, 0x01, 0x00};
   hook::install(0x53c7c0, k_portal, &hk_portal, &orig_portal, "portal test (0x53c7c0)");
-  // Chains whatever is in the camera vtable's DrawObjects slot (0x55fb40 or object_fade's wrapper).
+  // Chains whatever is in the camera vtable's DrawObjects slot: 0x55fb40 or object_fade's wrapper
+  // (inside this DLL); anything else means another u9.exe build.
   g_prev_draw_objects = *reinterpret_cast<DrawObjectsFn*>(uintptr_t(kDrawObjectsSlot));
+  HMODULE owner = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(g_prev_draw_objects), &owner);
+  if (uintptr_t(g_prev_draw_objects) != 0x55fb40 && owner != reinterpret_cast<HMODULE>(&__ImageBase)) {
+    U9R_LOG("gpu water: unexpected camera vtable, DrawObjects not chained");
+    return;
+  }
   const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&draw_objects));
   hook::write(kDrawObjectsSlot, &wrapper, 4);
   U9R_LOG("gpu water: %s (toggle key 0x%x)", g_on ? "on" : "off", cfg.gpu_water_key);

@@ -71,6 +71,7 @@ add_library(glide2x SHARED
   src/glide2x/draw_distance.cpp
   src/glide2x/actor_check.cpp
   src/glide2x/memory_log.cpp
+  src/glide2x/d3d_account.cpp
   src/glide2x/texture_slots.cpp
   src/glide2x/frame_trace.cpp
   src/glide2x/game_timing.cpp
@@ -95,3 +96,7 @@ target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm shlw
 # NVIDIA HBAO+ (SsaoMode=hbao): header only at build time, GFSDK_SSAO_D3D11.win32.dll loaded at run time.
 target_include_directories(glide2x PRIVATE third_party/hbaoplus third_party/xegtao)
 set_target_properties(glide2x PROPERTIES OUTPUT_NAME glide2x)
+
+# U9Launcher.exe: options dialog that writes u9remaster.ini / Options.ini and starts u9.exe.
+add_executable(U9Launcher WIN32 src/launcher/main.cpp)
+target_compile_definitions(U9Launcher PRIVATE UNICODE _UNICODE)

@@ -13,14 +13,15 @@ void ini_path(wchar_t (&path)[MAX_PATH]) {
   if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9remaster.ini");
 }
 
-// Effect switches per preset; Custom keeps the individual INI values. High is the look tuned with the
+// Effect switches per preset; Custom keeps the individual INI values. High is the release look (M14:
+// GI 1.5, full-resolution AO), tuned with the
 // user (M8); Medium halves SSAO and drops GI; Low keeps only the cheap passes (fog, rays, bloom, tone).
 void apply_preset(Config& c) {
   if (c.preset <= 0) return;
   const bool low = c.preset == 1, high = c.preset >= 3;
   c.ssao = !low;
   c.ssao_half_res = !high;
-  c.gi = high ? 1.0f : 0.0f;
+  c.gi = high ? 1.5f : 0.0f;
   c.reflections = low ? 0.0f : 1.0f;
   c.underwater_caustics = low ? 0.0f : 1.0f;
   c.underwater_rays = low ? 0.0f : 1.0f;
@@ -42,7 +43,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.fog_height = std::max(float(_wtof(buf)), 0.0f);
   GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
   c.fog_edge = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"SsaoMode", L"gtao", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"SsaoMode", L"xegtao", buf, MAX_PATH, path);
   c.ssao_mode = _wcsicmp(buf, L"classic") == 0 || _wcsicmp(buf, L"0") == 0 ? 0
                 : _wcsicmp(buf, L"hbao") == 0                             ? 2
                 : _wcsicmp(buf, L"xegtao") == 0                           ? 3
@@ -61,18 +62,18 @@ void load_post(Config& c, const wchar_t* path) {
   c.ssao_intensity = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"SsaoDistance", L"8000", buf, MAX_PATH, path);
   c.ssao_distance = std::max(float(_wtof(buf)), 1.0f);
-  c.ssao_half_res = GetPrivateProfileIntW(L"Post", L"SsaoHalfRes", 1, path) != 0;
+  c.ssao_half_res = GetPrivateProfileIntW(L"Post", L"SsaoHalfRes", 0, path) != 0;
   GetPrivateProfileStringW(L"Post", L"SkyFog", L"1", buf, MAX_PATH, path);
   c.sky_fog = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"Scattering", L"0.4", buf, MAX_PATH, path);
   c.scattering = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"GodRays", L"0.6", buf, MAX_PATH, path);
   c.god_rays = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
-  GetPrivateProfileStringW(L"Post", L"ActorShadows", L"0.55", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"ActorShadows", L"0.7", buf, MAX_PATH, path);
   c.actor_shadows = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"ShadowDistance", L"2000", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"ShadowDistance", L"3500", buf, MAX_PATH, path);
   c.shadow_distance = std::clamp(float(_wtof(buf)), 200.0f, 8000.0f);
-  GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"1.5", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"3", buf, MAX_PATH, path);
   c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
   GetPrivateProfileStringW(L"Post", L"SunFacing", L"1", buf, MAX_PATH, path);
   c.sun_facing = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
@@ -84,9 +85,9 @@ void load_post(Config& c, const wchar_t* path) {
   c.shadow_keep_casters = GetPrivateProfileIntW(L"Post", L"ShadowKeepCasters", 0, path) != 0;
   c.sun_facing_far = GetPrivateProfileIntW(L"Post", L"SunFacingFar", 0, path) != 0;
   c.shadow_fog_aware = GetPrivateProfileIntW(L"Post", L"ShadowFogAware", 0, path) != 0;
-  c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 1, path) != 0;
+  c.scene_shadows = GetPrivateProfileIntW(L"Post", L"SceneShadows", 0, path) != 0;
   c.shadow_alpha_test_opaque = GetPrivateProfileIntW(L"Post", L"ShadowAlphaTestOpaque", 0, path) != 0;
-  c.tree_canopy_shadows = GetPrivateProfileIntW(L"Post", L"TreeCanopyShadows", 1, path) != 0;
+  c.tree_canopy_shadows = GetPrivateProfileIntW(L"Post", L"TreeCanopyShadows", 0, path) != 0;
   c.contact_shadows = GetPrivateProfileIntW(L"Post", L"ContactShadows", 0, path) != 0;
   GetPrivateProfileStringW(L"Post", L"Volumetric", L"0", buf, MAX_PATH, path);
   c.volumetric = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
@@ -94,7 +95,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.contact_shadow_length = std::clamp(float(_wtof(buf)), 5.0f, 300.0f);
   GetPrivateProfileStringW(L"Post", L"TreeCanopyDensity", L"0.55", buf, MAX_PATH, path);
   c.tree_canopy_density = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"SceneShadowDistance", L"5000", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"SceneShadowDistance", L"7500", buf, MAX_PATH, path);
   c.scene_shadow_distance = std::clamp(float(_wtof(buf)), 1000.0f, 20000.0f);
   GetPrivateProfileStringW(L"Post", L"Bloom", L"0.6", buf, MAX_PATH, path);
   c.bloom = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
@@ -102,25 +103,25 @@ void load_post(Config& c, const wchar_t* path) {
   c.bloom_threshold = std::clamp(float(_wtof(buf)), 0.0f, 0.99f);
   GetPrivateProfileStringW(L"Post", L"SsaoMaxScreen", L"0.5", buf, MAX_PATH, path);
   c.ssao_max_screen = std::clamp(float(_wtof(buf)), 0.01f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"GlobalIllumination", L"1", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"GlobalIllumination", L"1.5", buf, MAX_PATH, path);
   c.gi = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  GetPrivateProfileStringW(L"Post", L"GiRadius", L"400", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"GiRadius", L"1400", buf, MAX_PATH, path);
   c.gi_radius = std::clamp(float(_wtof(buf)), 10.0f, 4000.0f);
   GetPrivateProfileStringW(L"Post", L"GiDistance", L"8000", buf, MAX_PATH, path);
   c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
   c.gi_water = GetPrivateProfileIntW(L"Post", L"GiWater", 1, path) != 0;
-  GetPrivateProfileStringW(L"Post", L"GiEmissive", L"4", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"GiEmissive", L"10", buf, MAX_PATH, path);
   c.gi_emissive = std::clamp(float(_wtof(buf)), 0.0f, 16.0f);
   c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
-  c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 1, path) != 0;
+  c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 0, path) != 0;
   c.indoor_lamps = GetPrivateProfileIntW(L"Post", L"IndoorLamps", 1, path) != 0;
   c.swamp_layer = GetPrivateProfileIntW(L"Post", L"SwampLayer", 1, path) != 0;
-  c.terrain_shadows = GetPrivateProfileIntW(L"Post", L"TerrainShadows", 1, path) != 0;
+  c.terrain_shadows = GetPrivateProfileIntW(L"Post", L"TerrainShadows", 0, path) != 0;
   GetPrivateProfileStringW(L"Post", L"TerrainShadowLength", L"6000", buf, MAX_PATH, path);
   c.terrain_shadow_length = std::clamp(float(_wtof(buf)), 500.0f, 8000.0f);
-  GetPrivateProfileStringW(L"Post", L"PointLights", L"1", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Post", L"PointLights", L"0", buf, MAX_PATH, path);
   c.point_lights = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  c.point_shadows = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadows", 8, path)), 0, 8);
+  c.point_shadows = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadows", 0, path)), 0, 8);
   c.point_shadow_size = std::clamp(int(GetPrivateProfileIntW(L"Post", L"PointShadowSize", 512, path)), 128, 2048);
   GetPrivateProfileStringW(L"Post", L"PointShadowStrength", L"-1", buf, MAX_PATH, path);
   c.point_shadow_strength = std::clamp(float(_wtof(buf)), -1.0f, 1.0f);
@@ -192,7 +193,7 @@ Config load() {
   c.widescreen = GetPrivateProfileIntW(L"Graphics", L"Widescreen", c.widescreen, path) != 0;
   c.separate_ui = GetPrivateProfileIntW(L"Graphics", L"SeparateUI", c.separate_ui, path) != 0;
   auto filter = [&](const wchar_t* key) {
-    GetPrivateProfileStringW(L"Graphics", key, L"game", buf, MAX_PATH, path);
+    GetPrivateProfileStringW(L"Graphics", key, L"sharp", buf, MAX_PATH, path);
     if (_wcsicmp(buf, L"nearest") == 0) return Config::Filter::Nearest;
     if (_wcsicmp(buf, L"sharp") == 0) return Config::Filter::Sharp;
     if (_wcsicmp(buf, L"bilinear") == 0) return Config::Filter::Bilinear;
@@ -206,7 +207,7 @@ Config load() {
   GetPrivateProfileStringW(L"Graphics", L"WorldLodBias", L"0", buf, MAX_PATH, path);
   c.world_lod_bias = std::clamp(float(_wtof(buf)), -4.0f, 4.0f);
   c.draw_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"DrawDistance", c.draw_distance, path), 0, 1000000);
-  c.object_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"ObjectDistance", 0, path), 0, 1000000);
+  c.object_distance = std::clamp<int>(GetPrivateProfileIntW(L"World", L"ObjectDistance", c.object_distance, path), 0, 1000000);
   c.dungeon_distance = std::clamp<int>(int(GetPrivateProfileIntW(L"World", L"DungeonDistance", c.dungeon_distance, path)), -1, 1000000);
   c.lods_from_avatar = GetPrivateProfileIntW(L"World", L"LODsFromAvatar", c.lods_from_avatar, path) != 0;
   c.object_cull_size = std::max(0, int(GetPrivateProfileIntW(L"World", L"ObjectCullSize", c.object_cull_size, path)));
@@ -235,6 +236,7 @@ Config load() {
   c.memory_map = GetPrivateProfileIntW(L"Debug", L"MemoryMap", c.memory_map, path) != 0;
   c.memory_log_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"MemoryLog", c.memory_log_s, path), 0, 3600);
   c.trace_conversation = GetPrivateProfileIntW(L"Debug", L"TraceConversation", c.trace_conversation, path) != 0;
+  c.verify_collision = GetPrivateProfileIntW(L"Debug", L"VerifyCollision", c.verify_collision, path) != 0;
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
   c.trace_pops = GetPrivateProfileIntW(L"Debug", L"TracePops", c.trace_pops, path) != 0;
   c.trace_world_gpu = GetPrivateProfileIntW(L"Debug", L"TraceWorldGpu", c.trace_world_gpu, path) != 0;
@@ -244,9 +246,9 @@ Config load() {
   c.trace_follow =GetPrivateProfileIntW(L"Debug", L"TraceFollow", c.trace_follow, path) != 0;
   c.benchmark = GetPrivateProfileIntW(L"Debug", L"Benchmark", c.benchmark, path);
   if (c.benchmark) c.trace_frames = true;
-  GetPrivateProfileStringW(L"World", L"LodDistanceScale", L"0", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"World", L"LodDistanceScale", L"100", buf, MAX_PATH, path);
   c.lod_distance_scale = std::clamp(float(_wtof(buf)), 0.0f, 1000.0f);
-  GetPrivateProfileStringW(L"World", L"TerrainLodScale", L"1", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"World", L"TerrainLodScale", L"100", buf, MAX_PATH, path);
   c.terrain_lod_scale = std::clamp(float(_wtof(buf)), 0.0f, 1000.0f);
   GetPrivateProfileStringW(L"World", L"FogScale", L"0", buf, MAX_PATH, path);
   c.fog_scale = std::max(float(_wtof(buf)), 0.0f);

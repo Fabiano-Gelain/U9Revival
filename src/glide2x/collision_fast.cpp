@@ -88,19 +88,57 @@ void relink(Node* l) {
   r->next = l;
 }
 
+// VerifyCollision: every swap the shortcut would only relink goes through 0x564340 instead, and the
+// state it could touch is compared before/after: both owners' contact lists (entries and their six
+// fields), their +0x4c flags and the pair-test counter, which must have grown exactly as the
+// shortcut would have counted. The game runs the stock path; mismatches are only logged.
+uint64_t g_verified = 0, g_mismatches = 0, g_dup_verified = 0, g_dup_mismatches = 0;
+
+uint32_t contact_digest(const uint8_t* obj) {
+  uint32_t h = 2166136261u;
+  auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+  mix(flags(obj));
+  auto* c = *reinterpret_cast<const uint32_t* const*>(obj + 0x78);
+  for (int i = 0; c && i < 512; ++i) {
+    mix(uint32_t(uintptr_t(c)));
+    for (int k = 0; k < 6; ++k) mix(c[k]);
+    c = reinterpret_cast<const uint32_t*>(uintptr_t(reinterpret_cast<const uint8_t*>(c[1]) == obj ? c[3] : c[4]));
+  }
+  return h;
+}
+
+void verify_relink(Node* l, uint32_t axis, bool counted) {
+  Node* r = l->next;
+  const uint8_t *a = l->owner, *b = r->owner;
+  const uint32_t da = contact_digest(a), db = contact_digest(b);
+  const int pairs = g_stat_pair_tests;
+  kSwap(l, nullptr, axis);
+  ++g_verified;
+  const bool links = l->prev == r && r->next == l;
+  const bool counter = g_stat_pair_tests == pairs + (counted ? 1 : 0);
+  if (links && counter && contact_digest(a) == da && contact_digest(b) == db) return;
+  if (g_mismatches++ < 8)
+    U9R_LOG("verify collision: swap of %08x (value %d) and %08x (value %d) did more than relink: links %d, pair counter "
+            "%d -> %d (expected +%d), contacts A %s, B %s",
+            unsigned(uintptr_t(a)), l->value, unsigned(uintptr_t(b)), r->value, int(links), pairs, g_stat_pair_tests,
+            int(counted), contact_digest(a) == da ? "same" : "changed", contact_digest(b) == db ? "same" : "changed");
+}
+
 void swap(Node* l, uint32_t axis) {
   Node* r = l->next;
   const uint8_t *a = l->owner, *b = r->owner;
-  bool effect = false;
+  bool effect = false, counted = false;
   if (!(l->value & 1)) {  // max passing ...
     if ((r->value & 1) && a != b && ((flags(a) & 1) || (flags(b) & 1))) {  // ... a min
       if (overlap(a, b)) effect = true;
-      else ++g_stat_pair_tests;
+      else counted = true;
     }
   } else if (!(r->value & 1)) {  // min passing a max
     effect = !(flags(a) & 0x4240) && !(flags(b) & 0x4240) && *reinterpret_cast<void* const*>(a + 0x78) &&
              share_contact(a, b);
   }
+  if (!effect && config().verify_collision) return verify_relink(l, axis, counted);
+  if (counted) ++g_stat_pair_tests;
   if (effect) {
     kSwap(l, nullptr, axis);
     ++g_engine_swaps;
@@ -161,6 +199,9 @@ uint64_t __fastcall bubble(Node* n, void* edx, uint32_t axis) {
   if (t - g_last_log > 10000) {
     g_last_log = t;
     U9R_LOG("collision walk: %llu swaps relinked here, %llu through 0x564340", g_relinked, g_engine_swaps);
+    if (config().verify_collision)
+      U9R_LOG("verify collision: %llu relink-only swaps checked, %llu mismatches; duplicate search %llu checked, %llu "
+              "mismatches", g_verified, g_mismatches, g_dup_verified, g_dup_mismatches);
     if (frame_trace::enabled()) log_callers();
   }
   return 0;
@@ -202,7 +243,24 @@ bool set_insert(uint32_t key) {  // false if already present
   }
 }
 
+int find_dup_fast(const uint8_t* contact, uint32_t key);
+
+// VerifyCollision: the set's answer against the stock list walk (0x56c474..0x56c48d).
 int __cdecl find_dup(const uint8_t* contact, uint32_t key) {
+  const int fast = find_dup_fast(contact, key);
+  if (!config().verify_collision) return fast;
+  int linear = 0;
+  for (const uint8_t* n = *reinterpret_cast<const uint8_t* const*>(contact + 0x34); n;
+       n = *reinterpret_cast<const uint8_t* const*>(n + 0xc))
+    if (*reinterpret_cast<const uint32_t*>(n) == key) linear = 1;
+  ++g_dup_verified;
+  if (linear != fast && g_dup_mismatches++ < 8)
+    U9R_LOG("verify collision: duplicate search for %08x in contact %08x: set %d, list %d", key,
+            unsigned(uintptr_t(contact)), fast, linear);
+  return linear;
+}
+
+int find_dup_fast(const uint8_t* contact, uint32_t key) {
   const uint8_t* const* head = reinterpret_cast<const uint8_t* const*>(contact + 0x34);
   if (g_set_gen != g_gen || g_set_contact != contact) {
     g_set_gen = g_gen, g_set_contact = contact, g_set_count = 0, g_set_linear = false;

@@ -65,22 +65,22 @@ Stability
 
 32-bit address space (u9.exe is not large-address-aware: 2 GB)
 - [x] Memory log every 60 s: address space used, peak, largest free block (fragmentation), private bytes
-- [ ] Cost table per resource at the chosen look (render targets, shadow maps, texture arrays, resident geometry pool, staging, driver allocations); record in RE_NOTES
+- [ ] (instrumented: MemoryMap prints the live D3D resource table per creator; the table fills in from the next normal session) Cost table per resource at the chosen look (render targets, shadow maps, texture arrays, resident geometry pool, staging, driver allocations); record in RE_NOTES
 - [ ] Reduce what the measurement points to: fixed-size pools allocated at start, staging released, LRU caps on the geometry pool and texture arrays, no CPU-side copies
 - [ ] Decision (user, only if the measurement shows pressure): large-address-aware through a patched copy of u9.exe started by the launcher (the original is never modified)
 
 Regression protection
 - [x] `tools/check.ps1`: build + `shader_check` + static checks in one command, run before every user test
-- [ ] Hook integrity: every patch checks the original bytes at install; on a mismatch (another u9.exe build) it disables itself and logs instead of patching
-- [ ] Offline image tests: record the Glide call stream of representative frames (town, tavern, church, beach, swamp, under water, journal) and replay it through the DLL in a small test host, compared against reference images with a tolerance (no game needed)
-- [ ] Verify modes for the exact engine patches (like `VerifyMeshPath`): CollisionShortcut contact lists and the other replacements compared against the stock path, opt-in before each release
-- [ ] Manual release checklist: fixed places and what to check in each (town, tavern, church, beach, swamp, under water, dialogue, journal, save/load)
+- [x] Hook integrity: every patch checks the original bytes at install; on a mismatch (another u9.exe build) it disables itself and logs instead of patching
+- [ ] (blocked: most drawing no longer goes through Glide calls; GPU meshes and water read u9.exe memory through hooks, so a Glide-stream replay would not reproduce a frame. Needs a different design, e.g. RenderDoc captures of fixed places compared by image) Offline image tests: record the Glide call stream of representative frames (town, tavern, church, beach, swamp, under water, journal) and replay it through the DLL in a small test host, compared against reference images with a tolerance (no game needed)
+- [x] Verify modes for the exact engine patches (like `VerifyMeshPath`): CollisionShortcut contact lists and the other replacements compared against the stock path, opt-in before each release
+- [x] Manual release checklist (docs/RELEASE_CHECKLIST.md): fixed places and what to check in each (town, tavern, church, beach, swamp, under water, dialogue, journal, save/load)
 
 ## M14 — Release defaults and cleanup
 - [ ] Defaults and presets match the chosen look: `dist/u9remaster.ini` and config.h (MSAA 4 + Taa 1 + InternalScale 1, WorldFilter/UIFilter sharp, SsaoMode xegtao, GpuMeshes 1, GpuWater 1, DrawDistance 8000 / ObjectDistance 4000, LodDistanceScale / TerrainLodScale 100, ObjectCullSize 2, TextureMemoryMB 128, scene/terrain/point shadows off); decide `LightingBudget` (user INI has 0) and `IndoorLamps` side effects (light through floors, street lamps indoors) with a user check
 - [ ] Remove refuted / long-range-only experiments from code and INI after a user decision on each: `WakeDistance`, `WakeBudget`, `CellKeepSeconds`/`CellKeepMax`, `ActivationBudgetMs`, `CellStreamUs`, `CellRadius`, `ContactShadows`, `Volumetric`, `SkySeamBlur`, the effects-review switches (`ShadowKeepCasters`, `SunFacingFar`, `ShadowFogAware`, `SunFacing*`, `ShadowAlphaTestOpaque`), and the shadow features above if they will not return; keep the trace/diagnostic tools
-- [ ] Install/readme for the drop-in DLL (files, INI keys, hotkeys, third-party licenses: HBAO+, XeGTAO)
-- [ ] Launcher for the game and U9Remaster options (graphics presets and keys of `u9remaster.ini`, the relevant Options.ini settings such as draw distance), then starts the game
+- [x] Install/readme for the drop-in DLL (dist/README.md, tools/package.ps1 -> build/package/U9Remaster.zip; user to confirm the HBAO+ license allows redistributing the DLL) (files, INI keys, hotkeys, third-party licenses: HBAO+, XeGTAO)
+- [x] Launcher for the game and U9Remaster options (U9Launcher.exe, src/launcher: preset, draw distance, MSAA, TAA, supersampling, texture filter, diagonal movement, smooth mouse look, overlay; Play sets Options.ini Game Rasterizer=3 and starts u9.exe) (graphics presets and keys of `u9remaster.ini`, the relevant Options.ini settings such as draw distance), then starts the game
 
 ## M15 — Widescreen UI
 Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen space (0x589f50, +0x44/+0x48 = 640x480) and the free cursor is clamped to 0..639 in UI units (0x4990cf / 0x49913b), with the edges only moved to the real screen edges for camera turning (RE_NOTES §6, §7).

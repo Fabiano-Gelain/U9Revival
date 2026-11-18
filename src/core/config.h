@@ -11,7 +11,7 @@ struct Config {
   // Texture memory reported per TMU (grTexMaxAddress). u9.exe splits it into fixed slots per texture
   // size class (0x5ab9e0); 4 MB (Voodoo2) gives 16 slots per class and the game re-uploads textures
   // every frame in detailed scenes. Above 32 the node pool (2048) is replaced (texture_slots), max 256.
-  int texture_memory_mb = 16;
+  int texture_memory_mb = 128;
 
   bool borderless = true;  // Borderless window covering the monitor; false keeps the game's window size.
   // false: sync interval 0 + tearing, cadence from the emulated Voodoo refresh (stock nGlide, best on
@@ -27,17 +27,17 @@ struct Config {
   // the camera moves; Nearest crawls even up close (tavern stairs, M8).
   enum class Filter { Game, Nearest, Sharp, Bilinear, Anisotropic };
   int msaa = 4;            // Samples per pixel for the 3D scene: 1, 2, 4 or 8.
-  int internal_scale = 2;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
+  int internal_scale = 1;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
   // [Graphics] Taa: temporal anti-aliasing (taa.cpp), sub-pixel jitter + reprojected history. Meant
   // to replace MSAA / InternalScale (MSAA=1, InternalScale=1); needs SeparateUI so the HUD is not jittered.
-  bool taa = false;
+  bool taa = true;
   float taa_history = 0.9f;  // [Graphics] TaaHistory: history weight per frame (0.5..0.97).
   float taa_sharpen = 0.5f;  // [Graphics] TaaSharpen: contrast-adaptive sharpening of the TAA result (0 = off..1).
   // Hor+ widescreen: the game's viewport width follows the display aspect at the 4:3 vertical FOV.
   bool widescreen = true;
   bool separate_ui = true; // HUD/UI in its own non-antialiased layer at output resolution.
-  Filter world_filter = Filter::Game;
-  Filter ui_filter = Filter::Game;
+  Filter world_filter = Filter::Sharp;
+  Filter ui_filter = Filter::Sharp;
   int anisotropy = 16;
   // [Graphics] VoodooDepth: quantize W-buffer depth like the Voodoo's 16-bit W (4.12 float) so
   // near-coplanar decals tie and the later draw wins instead of z-fighting by view angle.
@@ -81,11 +81,11 @@ struct Config {
   int shadow_map_size = 2048;
   // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
   // actors; SceneShadowDistance: reach of the outer cascade from the camera.
-  bool scene_shadows = true;
+  bool scene_shadows = false;
   bool shadow_alpha_test_opaque = false;
   // [Post] TreeCanopyShadows: tree crowns (solid alpha-tested plates) cast a dappled generic canopy;
   // TreeCanopyDensity: share of the crown that casts (0..1).
-  bool tree_canopy_shadows = true;
+  bool tree_canopy_shadows = false;
   // [Post] ContactShadows: short screen-space rays toward the sun for detail the shadow map misses
   // (feet, props, folds); ContactShadowLength: ray length in world units.
   bool contact_shadows = false;
@@ -106,8 +106,8 @@ struct Config {
   bool ssao_debug = false;
   // [Post] SsaoHalfRes: occlusion computed at half the scene resolution and upsampled by depth (AO is
   // low-frequency and blurred anyway); SsaoMaxScreen caps the radius on screen (fraction of the height).
-  bool ssao_half_res = true;
-  int ssao_mode = 1;  // [Post] SsaoMode: 0 classic, 1 gtao, 2 hbao (NVIDIA HBAO+), 3 xegtao (Intel XeGTAO); 2-3 full resolution.
+  bool ssao_half_res = false;
+  int ssao_mode = 3;  // [Post] SsaoMode: 0 classic, 1 gtao, 2 hbao (NVIDIA HBAO+), 3 xegtao (Intel XeGTAO); 2-3 full resolution.
   // [Post] XeGtaoQuality 0..3 (low, medium, high, ultra: 1/2/3/9 slices) and XeGtaoDenoise passes (0..3).
   int xegtao_quality = 2;
   int xegtao_denoise = 1;
@@ -127,7 +127,7 @@ struct Config {
   float gi_emissive = 4.0f;  // [Post] GiEmissive: how strongly spells, flames and glows light their surroundings (0 = off).
   bool shadow_on_water = true;  // [Post] ShadowOnWater: water surfaces receive sun cast shadows.
   // [Post] InteriorShadow: indoors, interior surfaces are fully in shadow (no sun through openings).
-  bool interior_shadow = true;
+  bool interior_shadow = false;
   // [Post] IndoorLamps: night lights (house lamps) keep their night range by day while the camera is in an
   // interior (night_lights.cpp); the game gives them zero range from 7:30 to 16:30.
   bool indoor_lamps = true;
@@ -136,12 +136,12 @@ struct Config {
   bool swamp_layer = true;
   // [Post] TerrainShadows: hills shade from a heightmap of the terrain cells (ray-marched toward the sun)
   // instead of the cascades; TerrainShadowLength: how far a hill's shadow reaches (world units).
-  bool terrain_shadows = true;
+  bool terrain_shadows = false;
   float terrain_shadow_length = 6000.0f;
   // [Post] PointLights: the game's torches, candles and spells lighting shadowed surfaces per pixel
   // (0 = off, 1 = the game's own intensity, up to 3).
   float point_lights = 1.0f;
-  int point_shadows = 8;         // [Post] PointShadows: lights nearest the camera with a shadow cube (0..8).
+  int point_shadows = 0;         // [Post] PointShadows: lights nearest the camera with a shadow cube (0..8).
   int point_shadow_size = 512;   // [Post] PointShadowSize: cube face size (restart).
   // [Post] PointShadowStrength: darkening where a shadowed light is blocked, outside our own shadows
   // (-1 = ActorShadows, the sun's).
@@ -185,13 +185,13 @@ struct Config {
   int ssao_debug_key = 0x6f;  // VK_DIVIDE (keypad /): cycle the post debug views in game.
 
   // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
-  int draw_distance = 0;
+  int draw_distance = 8000;
   // [World] MiddleClippingPlaneDistance override: objects without the "far" flag (0x55fb40) clip here.
   // Their per-object CPU work dominates long views. 0 = draw_distance.
-  int object_distance = 0;
+  int object_distance = 4000;
   // [World] DungeonDistance: DungeonClippingPlaneDistance override; -1 = DrawDistance, 0 = keep
   // Options.ini (the game's sliders leave it at 2000).
-  int dungeon_distance = -1;
+  int dungeon_distance = 0;
   // Stretches the game's fog with distance. The game builds its fog table in fixed world units
   // (full at ~5000 regardless of the far plane); 0 = auto: draw_distance / 5000, the game's
   // own top preset, so the fog keeps closing in at the far plane.
@@ -210,11 +210,11 @@ struct Config {
   // Options.ini MaxObjCullSize override: beyond CullStartDist, objects whose projected radius
   // (radius * 500 / camera distance, 480-line pixels) is below this are not drawn (0x55fb40). The
   // stock 10 culls ~60 px wide objects at 1440p; 3 drew 43k instead of 26k tris in town. 0 = keep.
-  int object_cull_size = 0;
+  int object_cull_size = 2;
   // Options.ini MaximumPortalRange override: interior spaces (and objects in them, e.g. doors) are
   // drawn only while the camera is this close to one of their portals (0x53c254). 0 = auto: the
   // stock value times fog_scale (the draw distance factor), so doors stop popping as the camera orbits.
-  int portal_range = 0;
+  int portal_range = 700;
   // [World] WakeDistance: objects drawn farther than this from the camera stay asleep (no AI or
   // physics; they look frozen). 0 = off: every drawn object wakes, as u9.exe does.
   int wake_distance = 0;
@@ -239,10 +239,10 @@ struct Config {
   // [Performance] GpuWater: the water pass 0x560680 (every terrain cell, per triangle on the CPU) runs
   // in a vertex shader over cell geometry kept on the GPU (gpu_water.cpp); near translucent water stays
   // on the engine path.
-  bool gpu_water = false;
+  bool gpu_water = true;
   // [Performance] GpuMeshes: fast-path meshes wholly in front of the near plane draw from geometry kept
   // on the GPU (gpu_mesh.cpp, vs_res) instead of per-triangle CPU work; needs MeshFastPath (F7 toggles both).
-  bool gpu_meshes = false;
+  bool gpu_meshes = true;
   // [Performance] TextureArrays: GPU-resident batches that differ only in their TMU0 texture (same
   // size) sample it from a texture array slice and stay one draw (F8 toggles).
   bool texture_arrays = true;
@@ -322,6 +322,7 @@ struct Config {
   bool memory_map = false;  // [Debug] MemoryMap: address space by owner with each memory line (memory_log.cpp).
   int memory_log_s = 60;  // [Debug] MemoryLog: seconds between memory lines (memory_log.cpp); 0 = off.
   bool trace_conversation = false;  // [Debug] TraceConversation: conversation/freeze state changes (strafe.cpp).
+  bool verify_collision = false;  // [Debug] VerifyCollision: CollisionShortcut checked against the stock swap (collision_fast.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.

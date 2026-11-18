@@ -109,6 +109,16 @@ void apply_lod_scale() {
   done = true;
   const float k = config().lod_distance_scale, kt = config().terrain_lod_scale;
   auto* text = reinterpret_cast<char*>(kLodScaleText);
+  // Integrity: the text is LODScale as u9.exe read it from Options.ini (digits), the thresholds are
+  // u9.exe's constants 3072/5120/6144; anything else means another u9.exe build.
+  const size_t len = strnlen(text, 8);
+  bool text_ok = len > 0 && len < 8;
+  for (size_t i = 0; i < len; ++i) text_ok = text_ok && text[i] >= '0' && text[i] <= '9';
+  static const float kStockTerrainLod[3] = {3072.0f, 5120.0f, 6144.0f};
+  if (!text_ok || std::memcmp(reinterpret_cast<void*>(kTerrainLodThresholds), kStockTerrainLod, sizeof kStockTerrainLod) != 0) {
+    U9R_LOG("draw distance: LOD scale skipped (unexpected data at 0x990efc / 0x74ce58)");
+    return;
+  }
   const int stock = std::max(std::atoi(text), 1);
   const int scaled = std::max(int(stock * k + 0.5f), 1);
   if (k != 1.0f) std::snprintf(text, 8, "%d", scaled);

@@ -15,6 +15,7 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/d3d_account.h"
 #include "glide2x/renderer.h"
 
 namespace u9r::memory_log {
@@ -234,7 +235,10 @@ void log_now(const char* when) {
           when, used * kMB, a.committed * kMB, a.reserved * kMB, g_peak_used * kMB, a.largest_free * kMB,
           g_min_free * kMB, pm.PrivateUsage * kMB, pm.PeakPagefileUsage * kMB, pm.WorkingSetSize * kMB, local * kMB,
           budget * kMB, nonlocal * kMB, vid ? "" : " (no device)");
-  if (config().memory_map) log_map();
+  if (config().memory_map) {
+    log_map();
+    d3d_account::log();
+  }
 }
 
 }  // namespace

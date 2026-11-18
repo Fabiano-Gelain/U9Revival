@@ -13,6 +13,7 @@
 #include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/camera_patch.h"
+#include "glide2x/d3d_account.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/pop_trace.h"
 #include "glide2x/shaders.h"
@@ -122,6 +123,7 @@ bool Renderer::init_device() {
   DXGI_ADAPTER_DESC ad{};
   adapter->GetDesc(&ad);
   U9R_LOG("d3d11: device on %ls", ad.Description);
+  if (config().memory_map) d3d_account::install(device_.Get());
 
   auto vs = compile(kShaderSource, sizeof(kShaderSource) - 1, "vs_main", "vs_5_0");
   auto ps = compile(kShaderSource, sizeof(kShaderSource) - 1, "ps_main", "ps_5_0");

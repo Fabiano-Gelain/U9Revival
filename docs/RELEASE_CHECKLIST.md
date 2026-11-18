@@ -1,0 +1,50 @@
+# Release checklist
+
+Run before tagging a release, with the release `u9remaster.ini` (`dist/`) unless a step says
+otherwise. Each line names a place or action and what must hold. Record the date and the result of
+every run at the end of this file.
+
+## Before playing
+
+1. `tools\check.ps1 -Deploy` passes (build, shaders, static checks).
+2. Set `[Debug] VerifyCollision=1` and `VerifyMeshPath=1` for the first session only.
+
+## Session 1: verification (about 20 min)
+
+| Place / action | Check |
+|---|---|
+| Load a save in Britain | No hitch longer than a moment after the load; widescreen picture and UI centered |
+| Walk through town at the release draw distance | No magenta textures, no objects popping in mid-screen, NPCs move normally |
+| Tavern (incl. the side stairs) | Interior lit, no light through floors, camera steady on the stairs |
+| Church (the small room with portal gaps) | Room and its objects visible from the doorway |
+| Beach / shoreline | Water surface, reflections and shore blending look right; no sun-facing black-and-white image |
+| Swamp | Opaque mud surface (SwampLayer), no see-through holes |
+| Under water (dive) | Underwater tint, caustics, no UI-plane artifacts |
+| Dialogue with an NPC | Camera cut without a long hitch; voices play; dialogue camera does not zoom by itself |
+| Journal / book | Opens over a frozen backdrop, page text sharp |
+| Loot a corpse, move the cursor into both side bars | No crash (UI hover guard 0x5cd7ea) |
+| Bridge troll toll, with no fight in progress | Dialogue opens; walking diagonally into it does not leave the Avatar turned 45 degrees afterwards |
+| Hold W, Alt+Tab out, release, return | Avatar stands still on return; picture, cursor and mouse look normal |
+| Minimize (Win+D) and restore | Picture comes back; no log spam |
+| Save, then load that save | Loads; world state as saved |
+
+Then quit through the menu and run `python tools/logcheck.py`. Required: `result: clean` apart from the
+harmless sampler, `verify collision: ... 0 mismatches`, no `mesh path verify` differences, guards at
+0 hits.
+
+## Session 2: release settings (about 20 min)
+
+Set `VerifyCollision=0`, `VerifyMeshPath=0`. Play normally (town, a fight, an interior) and quit
+through the menu. `logcheck` clean; memory line at close: largest free block above 100 MB.
+
+## Optional
+
+- Save compatibility: load a save made with this build on stock nGlide (`tools\deploy.ps1 -Restore`,
+  then deploy again) and play 10 minutes.
+- Device loss: `dxcap -forcetdr` (Graphics Tools) with the game in front and behind: the message box
+  appears and the game exits; a `u9remaster_device_lost_*.dmp` is written.
+
+## Runs
+
+| Date | Build | Result |
+|---|---|---|

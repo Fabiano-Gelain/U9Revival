@@ -2,7 +2,8 @@
 # test; -Deploy also copies the DLL into the game. After the user's session: python tools/logcheck.py
 # Usage: tools\check.ps1 [-Deploy]
 param([switch]$Deploy)
-$ErrorActionPreference = 'Stop'
+# Native tools write warnings to stderr; Windows PowerShell would turn them into terminating errors.
+$ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot -Parent
 $cmake = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
 $failed = @()

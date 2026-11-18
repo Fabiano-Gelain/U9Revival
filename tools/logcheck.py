@@ -118,6 +118,18 @@ def main():
         print('  ACTOR CHECK:', actor[-1].split('] ', 1)[-1][:200])
         problems.append('actor check problems')
 
+    # Cost table of our D3D resources (MemoryMap): the last one, creators symbolized when possible.
+    starts = [i for i, l in enumerate(lines) if '] d3d resources:' in l]
+    if starts:
+        i = starts[-1]
+        print('  ' + lines[i].split('] ', 1)[-1].split(' by creator')[0])
+        for l in lines[i + 1:i + 21]:
+            m = re.search(r'^\[\s*\d+\]\s+(.*?)\s+(\S+)\+([0-9a-f]+)$', l)
+            if not m:
+                break
+            where = syms.name(int(m.group(3), 16)) if m.group(2).lower() == 'glide2x.dll' else m.group(2) + '+' + m.group(3)
+            print('    %s  %s' % (m.group(1), where))
+
     mem = [l for l in lines if re.search(r'\] memory( \(window close\))?: ', l)]
     if mem:
         last = mem[-1]

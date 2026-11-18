@@ -749,7 +749,9 @@ void install() {
     std::memcpy(call + 1, &rel, 4);
     hook::patch(0x436067, k_call, call, "target cursor draw (0x436067, no screen effects)");
   }
-  if (cfg.trace_set_group) {
+  if (cfg.trace_set_group && *reinterpret_cast<const uint32_t*>(uintptr_t(kGlideRasterizerVtbl + 0x2c)) != 0x59f980) {
+    U9R_LOG("mesh path: TraceSetGroup skipped (unexpected rasterizer vtable)");
+  } else if (cfg.trace_set_group) {
     const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&hk_set_group));
     hook::write(kGlideRasterizerVtbl + 0x2c, &wrapper, 4);
     U9R_LOG("mesh path: set_group callers logged in frame dumps");
