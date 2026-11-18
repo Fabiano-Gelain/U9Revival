@@ -410,21 +410,34 @@ bool Renderer::create_targets(HWND hwnd) {
 // texture the game uploaded once through grTexDownloadMipMap, which is not kept on the CPU. Decided
 // behavior (M13): log the reason once, write a minidump, tell the user and exit; saves on disk are
 // untouched. Without this the screen stayed black and every frame logged a failed Present.
-void Renderer::device_lost(HRESULT present_hr) {
+void Renderer::device_lost(HRESULT hr) {
   const HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : E_FAIL;
-  U9R_LOG("d3d11: device lost (Present 0x%08lx, removed reason 0x%08lx): writing minidump and exiting", present_hr, reason);
+  U9R_LOG("d3d11: device lost (0x%08lx, removed reason 0x%08lx): writing minidump and exiting", hr, reason);
   crash_log::write_dump(L"device_lost_");
   ClipCursor(nullptr);
   while (ShowCursor(TRUE) < 0) {
   }
-  if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
   char text[512];
   std::snprintf(text, sizeof(text),
                 "The graphics device was lost (driver reset or crash, error 0x%08lX / reason 0x%08lX).\n\n"
                 "Ultima IX will close now. Your saved games are not affected; progress since the last save is lost.\n\n"
                 "Details: u9remaster.log and the u9remaster_device_lost_*.dmp file in the game folder.",
-                static_cast<unsigned long>(present_hr), static_cast<unsigned long>(reason));
-  MessageBoxA(nullptr, text, "U9Remaster", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+                static_cast<unsigned long>(hr), static_cast<unsigned long>(reason));
+  // On its own thread, and the game window is left alone: a MessageBox on the game thread pumps the
+  // game window's messages, and minimizing it sends WM_ACTIVATE synchronously; either way u9.exe
+  // reacts to the deactivation with grSstWinClose inside this call (TDR tests 2026-11-17).
+  static char s_text[512];
+  std::memcpy(s_text, text, sizeof(s_text));
+  if (HANDLE t = CreateThread(
+          nullptr, 0,
+          [](void*) -> DWORD {
+            MessageBoxA(nullptr, s_text, "U9Remaster", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+            return 0;
+          },
+          nullptr, 0, nullptr)) {
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+  }
   U9R_LOG("d3d11: exiting after device loss");
   TerminateProcess(GetCurrentProcess(), 1);
 }
@@ -506,7 +519,15 @@ bool Renderer::open(HWND hwnd, int resolution, int refresh, int color_format, in
   QueryPerformanceFrequency(&freq);
   frame_period_qpc_ = double(freq.QuadPart) / hz;
   next_frame_qpc_ = 0;
-  if (!init_device() || !create_targets(hwnd)) return false;
+  // u9.exe closes Glide whenever its window loses the focus and reopens it on return (log
+  // 2026-11-17: grSstWinClose/grSstWinOpen per Alt+Tab, textures uploaded again after each open), so
+  // a device removed while the game was in the background is first seen here, not by Present.
+  if (device_ && device_->GetDeviceRemovedReason() != S_OK) device_lost(DXGI_ERROR_DEVICE_REMOVED);
+  if (!init_device()) return false;
+  if (!create_targets(hwnd)) {
+    if (device_ && device_->GetDeviceRemovedReason() != S_OK) device_lost(DXGI_ERROR_DEVICE_REMOVED);
+    return false;
+  }
   st_ = GlideState{};
   dirty_ = true;
   constants_valid_ = false;

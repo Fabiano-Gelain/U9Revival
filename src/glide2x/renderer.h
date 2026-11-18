@@ -328,7 +328,7 @@ class Renderer {
   // History-blended scene for this frame (once per frame; compose() may run more than once).
   ID3D11ShaderResourceView* taa_resolve(ID3D11ShaderResourceView* color);
   void taa_frame_end();
-  [[noreturn]] void device_lost(HRESULT present_hr);  // Logs, dumps, tells the user and exits.
+  [[noreturn]] void device_lost(HRESULT hr);  // Logs, dumps, tells the user and exits.
 
   template <class T>
   using Com = Microsoft::WRL::ComPtr<T>;
