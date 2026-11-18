@@ -146,7 +146,7 @@ struct PSOut {
   float4 color : SV_Target;
   float depth : SV_Depth;
 };
-// Sky dome tile id (renderer.cpp sky_id_draw): ps_main built with SKY_ID writes it where the tile shows.
+// Translucent-effect coverage mode (post.cpp fx_mask_draw, ps_main built with FX_MASK).
 cbuffer SkyId : register(b7) {
   float4 sky_id;
 };
@@ -364,13 +364,6 @@ PSOut ps_main(PSIn i) {
   fo.color = sky_id.y == 0 ? float4(0, 0, 0, saturate(c.a)) : float4(saturate(c.rgb * (sky_id.y == 2 ? c.a : 1.0)), 0);
   fo.depth = 0;
   return fo;
-#endif
-#ifdef SKY_ID
-  if (c.a < 0.25) discard;
-  PSOut so;
-  so.color = float4(sky_id.x, 0, 0, 1);
-  so.depth = 0;
-  return so;
 #endif
 
   if (flags.x & CHROMA) {
@@ -795,7 +788,7 @@ cbuffer Post : register(b5) {
   float4 p_planar;  // x: planar reflection drawn, y: its water height, z: height tolerance, w: depth clear value
   float4 p_sky2;    // x: sky seam blur radius (seam-pass px, 0 = off), y: seam result valid, z: fx mask valid,
                     // w: +1 terrain facing shade past the shadow range, +2 fog-aware shadow darkening
-  float4 p_fx2;     // x: god rays over the sky while volumetric light runs, y: sun-facing shade weight, z: its normal radius (world), w: actor self-shadow bias (light depth)
+  float4 p_fx2;     // xyz: unused, w: actor self-shadow bias (light depth)
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale
   float4 p_hm;      // terrain heightmap: xy center (world), z: 1 / half size, w: z of depth 1
   float4 p_hm2;     // x: z range, y: valid, z: texel (world), w: TerrainShadowLength
@@ -821,13 +814,10 @@ Texture2D<float4> p_bloom2 : register(t14);
 Texture2D<float4> p_gi_col : register(t15);  // Scene color at effect resolution (ps_gi_color).
 Texture2D<float4> p_ssr_tex : register(t17);  // Water reflection at effect resolution, premultiplied.
 Texture2D<float4> p_gi_tex : register(t16);     // Blurred one-bounce light at effect resolution.
-Texture2D<float> p_contact : register(t19);
 // Planar reflection (planar.cpp): the scene mirrored about the water plane at the reflection size.
 Texture2D<float4> p_planar_col : register(t20);
 Texture2D<float> p_planar_depth : register(t21);
-Texture2D<float> p_godrays : register(t22);
-Texture2D<float> p_sky_id : register(t23);     // Sky tile id at the seam-pass size (0 = no sky tile).
-Texture2D<float4> p_sky_seam : register(t24);
+Texture2D<float> p_contact : register(t19);
 Texture2D<float4> p_fx_mask : register(t25);  // Coverage of translucent draws without depth (fx_mask_draw).  // Blurred sky near tile seams, premultiplied by its weight.  // Screen-space god rays while the rays target holds volumetric light.  // Contact shadows at AO resolution (ps_contact), 1 = shadowed.
 Texture2DArray<float> p_shadow_map : register(t18);  // Sun shadow cascades (shadows.cpp), depth from the sun.
 SamplerComparisonState p_shadow_cmp : register(s1);
@@ -1098,6 +1088,7 @@ float ps_contact(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   }
   return occ * (1.0 - smoothstep(p_ao3.w * 0.6, p_ao3.w, d));
 }
+
 
 // 4x4 depth-aware box over the BAYER4 tile, which removes the rotation pattern exactly.
 float ps_ssao_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
@@ -1563,68 +1554,7 @@ static const float2 kShadowTaps[12] = {
   float2(-0.326, -0.406), float2(-0.840, -0.074), float2(-0.696, 0.457), float2(-0.203, 0.621),
   float2(0.962, -0.195), float2(0.473, -0.480), float2(0.519, 0.767), float2(0.185, -0.893),
   float2(0.507, 0.064), float2(0.896, 0.412), float2(-0.322, -0.933), float2(-0.792, -0.598)};
-// Volumetric light at 1/p_fx.x of the target: the game's own fog, lit by the sun where the shadow
-// cascades see sunlight. The pixel gets as much haze as u9.exe's fog up to its depth (none near the
-// camera, where that curve is zero), spread evenly along the view ray and scaled by the sunlit share
-// of the ray, with a forward-scattering phase. Weighting the steps by the fog curve's increment put
-// nearly all of it in the thin slab of air just in front of a distant wall, where the shadow of a
-// tree crown is the shadow the wall itself would receive: the crown appeared painted on a wall that
-// faces away from the sun (user 2026-11-14, gone with Volumetric=0). A uniform air density first veiled the
-// walls a few hundred units away and cut the buildings' shadows into it as hard shapes (user
-// 2026-11-14). The composite adds it like the god rays; shafts work with the sun anywhere.
-float ps_volumetric(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  int2 tp = int2(pos.xy * p_fx.x);
-  float d = view_depth(tp);
-  float end = p_sh_dir.w;
-  // Sky and near pixels are 0 here, not only in the composite: the sky's long rays carried a tree's
-  // shadow, and the 1/4-res blur spread that pattern into nearby crowns and silhouettes, where it
-  // slid with the camera (user 2026-11-14, view 6 red channel).
-  float fade_in = smoothstep(end * 0.4, end * 0.85, d);
-  if (d <= 0.0 || fade_in <= 0.0) return 0.0;
-  float dmax = min(d, end);
-  float3 ray = ray_at(game_xy(float2(tp) + 0.5));  // Camera space, depth 1.
-  float3 L = p_sh_dir.xyz;
-  float cos_t = dot(normalize(ray), L);
-  // Pure forward scattering (Henyey-Greenstein g = 0.55), 1 looking straight at the sun, ~0.09 at 90
-  // degrees, ~0.02 with the sun behind: a quarter isotropic term put shadowed slabs of haze across
-  // side views that read as "shadows passing in front of the screen" (user 2026-11-14).
-  const float g = 0.55;
-  float hg = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cos_t, 1.5);
-  float phase = hg / ((1.0 + g) / ((1.0 - g) * (1.0 - g)));
-  const int STEPS = 24;
-  float jitter = BAYER4[(int(pos.y) & 3) * 4 + (int(pos.x) & 3)] / 16.0;
-  float d0 = 20.0;
-  float dt = (dmax - d0) / STEPS;
-  if (dt <= 0.0) return 0.0;
-  float fog_total = fog_from_table(p_fog.y / dmax);
-  if (fog_total <= 0.0) return 0.0;
-  float lit_sum = 0.0;
-  [loop] for (int i = 0; i < STEPS; ++i) {
-    float4 P = float4(ray * (d0 + (i + jitter) * dt), 1.0);
-    float2 lw = float2(dot(p_sh0, P), dot(p_sh1, P));
-    int ci = -1;
-    [unroll] for (int k = 2; k >= 0; --k) {
-      float2 c = (lw - p_casc[k].xy) * p_casc[k].z;
-      if (max(abs(c.x), abs(c.y)) < 0.98) ci = k;
-    }
-    float lit = 1.0;
-    if (ci >= 0) {
-      float2 c = (lw - p_casc[ci].xy) * p_casc[ci].z;
-      // Four taps a texel and a half apart: soft shaft edges instead of the map's hard ones.
-      float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-      float lz = dot(p_sh2, P), o = 1.5 * p_sh.y;
-      float s = 0.25 * (p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(-o, -o), ci), lz) +
-                        p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(o, -o), ci), lz) +
-                        p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(-o, o), ci), lz) +
-                        p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + float2(o, o), ci), lz));
-      // Toward the edge of the outer cascade unknown shadow blends into "lit" instead of a square edge.
-      float edge = ci == 2 ? saturate((0.98 - max(abs(c.x), abs(c.y))) / 0.2) : 1.0;
-      lit = lerp(1.0, s, edge);
-    }
-    lit_sum += lit;
-  }
-  return saturate(fog_total * (lit_sum / STEPS) * phase * fade_in);
-}
+
 
 // Contact shadow at a target pixel: like ao_at, the nearest AO texels weighted by depth agreement.
 float contact_at(int2 p) {
@@ -1647,14 +1577,7 @@ float contact_at(int2 p) {
   return wsum > 0.0 ? sum / wsum : 0.0;
 }
 
-// Normal for the sun-facing shade. Differences over 2 pixels give one flat normal per triangle, which
-// drew every terrain triangle and the Avatar's polygons as separately shaded facets (user s406/s409,
-// 2026-11-14). Differences across p_fx2.z world units span neighbouring triangles, so the normal turns
-// gradually over creases like a smoothed vertex normal; across a depth jump (silhouette) the side on
-// the same surface is used alone.
-// A sample counts as the same surface when it lies within ~24 degrees of the local (2-pixel) tangent
-// plane: creases between terrain triangles pass, a boot 10-40 units in front of the ground does not
-// (a depth-difference test let it through and tilted the ground's normal around the feet).
+// Surface normal from the depth buffer, for the shadow lookup's normal offset and back-face bias.
 float3 local_normal(int2 p, float d, float3 P) {
   float3 ax[2];
   // 2 output pixels: at InternalScale 2 a 2-pixel step is within the Voodoo W depth quantization and the
@@ -1670,38 +1593,11 @@ float3 local_normal(int2 p, float d, float3 P) {
   float3 N = cross(ax[0], ax[1]);
   return dot(N, N) < 1e-12 ? 0 : normalize(N);
 }
-bool same_surface(float3 Q, float3 P, float3 N0) {
-  float3 v = Q - P;
-  return all(N0 == 0) || abs(dot(v, N0)) < 0.4 * length(v);
-}
 float3 shade_normal(int2 p, float d, float3 P) {
-  if (p_fx2.z <= 0) {
-    // 2-pixel differences as in 0dedcf8, but per axis from the side with the smaller depth jump:
-    // forward-only differences crossed the step at the swamp water's polygon edges, so a 1-2 px line
-    // of terrain took a normal turned from the sun and the full facing shade (user s446, debug view 4
-    // s453, 2026-11-15). On continuous surfaces both sides agree and nothing changes.
-    float3 N = local_normal(p, d, P);
-    if (all(N == 0)) return float3(0, 0, 1);
-    return dot(N, P) > 0 ? -N : N;
-  }
-  float px_per_world = p_proj.y / (p_screen.y * d);
-  int r = p_fx2.z > 0 ? (int)clamp(p_fx2.z * px_per_world, 2.0, 48.0) : 2;
-  float3 N0 = local_normal(p, d, P);
-  float3 ax[2];
-  [unroll] for (int k = 0; k < 2; ++k) {
-    int2 o = k == 0 ? int2(r, 0) : int2(0, r);
-    float da = view_depth(p + o), db = view_depth(p - o);
-    bool oka = da > 0.0 && same_surface(view_pos(p + o, da), P, N0);
-    bool okb = db > 0.0 && same_surface(view_pos(p - o, db), P, N0);
-    float3 A = view_pos(p + o, da), B = view_pos(p - o, db);
-    if (oka && okb) ax[k] = A - B;
-    else if (oka) ax[k] = A - P;
-    else if (okb) ax[k] = P - B;
-    else ax[k] = 0;
-  }
-  float3 N = cross(ax[0], ax[1]);
-  if (dot(N, N) < 1e-12) return float3(0, 0, 1);
-  N = normalize(N);
+  // Per axis from the side with the smaller depth jump: forward-only differences crossed the step at
+  // the swamp water's polygon edges (user s446, debug view 4 s453, 2026-11-15).
+  float3 N = local_normal(p, d, P);
+  if (all(N == 0)) return float3(0, 0, 1);
   return dot(N, P) > 0 ? -N : N;
 }
 
@@ -1854,13 +1750,7 @@ float sun_shadow_core(int2 p, out float3 dbg) {
     dbg = float3(1, 0, 0);
     return 1.0;
   }
-  // u9.exe's daylight is a flat ambient with no sun direction term (RE_NOTES M11), so faces turned
-  // from the sun are as bright as lit ones: they lose p_fx2.y of the light here, ramping in over ~14
-  // degrees of grazing light. Terrain keeps it past the shadow range because terrain never fades out
-  // (ending it with the shadows drew a ring on the hills that followed the camera); objects there fade
-  // by vertex alpha and get nothing, as before.
-  bool terrain = is_terrain(p) && fmod(p_sky2.w, 2.0) >= 1.0;
-  if (d >= p_sh_dir.w && !terrain) return 0.0;
+  if (d >= p_sh_dir.w) return 0.0;
   float3 P = view_pos(p, d);
   float3 N = shade_normal(p, d, P);
   // Terrain: the heightmap's smooth normal instead of the triangle's flat one (each big triangle showed
@@ -1880,10 +1770,6 @@ float sun_shadow_core(int2 p, out float3 dbg) {
   if (is_actor(p) || water) facing = 1.0;  // Water is flat and lit by the game as a whole.
   dbg.b = facing;
   float dist_fade = 1.0 - smoothstep(p_sh.z, p_sh_dir.w, d);
-  // SunFacing 1 without the terrain extension is the original formula (0dedcf8), taken verbatim below.
-  bool original = p_fx2.y >= 1.0 && !terrain;
-  if (original && facing <= 0.0) return dist_fade;
-  float loss = p_fx2.y * (1.0 - facing) * (terrain ? 1.0 : dist_fade);
   float cast = 0.0;
   if (dist_fade > 0.0) {
     // Finest cascade whose square holds the pixel (with a margin for the filter and normal offset).
@@ -1908,16 +1794,10 @@ float sun_shadow_core(int2 p, out float3 dbg) {
       cast = max(cast, contact_at(p));
       dbg.g = (ci + 1) / 3.0;
     }
-    if (original) {
-      dbg.r = cast;
-      return (1.0 - (1.0 - cast) * facing) * dist_fade;
-    }
     cast *= dist_fade;
-  } else if (original) {
-    return (1.0 - facing) * dist_fade;
   }
   dbg.r = cast;
-  return 1.0 - (1.0 - cast) * (1.0 - loss);
+  return cast;
 }
 
 // Sun darkening with the hill shadows of the terrain heightmap on top (any receiver, out to the
@@ -1937,69 +1817,12 @@ float sun_shadow(int2 p, out float3 dbg) {
 }
 
 )hlsl" R"hlsl(
-// Sky tile seams: u9.exe's dome is 7-8 tiles whose textures do not continue across borders (stock
-// nGlide shows the same hard lines, user 2026-11-14). At the SSR size (p_ssr2), sky pixels within
-// p_sky2.x of a pixel of another tile get a low-frequency color correction: the wide average of the
-// sky around them (both tiles) minus the average of their own tile nearby, weighted by closeness to
-// the border. Both sides meet in color while the texels keep their detail: a plain blur read as a
-// smooth smear in the deliberately pixelated (sharp/nearest) look (user 2026-11-14). Only sky
-// (depth 0) is read. Output: the signed correction, already weighted.
-float sky_tile(float2 q) {
-  if (any(q < 0) || any(q >= p_ssr2.yz)) return 0.0;
-  return p_sky_id.Load(int3(q, 0));
-}
-float4 ps_sky_seam(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  float2 q = floor(pos.xy) + 0.5;
-  float id = sky_tile(q);
-  int2 sp = int2(q * p_ssr2.x);
-  if (id <= 0.0 || depth_at(sp) > 0.0) return 0;
-  float R = p_sky2.x;
-  float dmin = R + 1.0;
-  [unroll] for (int k = 0; k < 8; ++k) {
-    float a = k * 0.7853982;
-    float2 dir = float2(cos(a), sin(a));
-    [unroll] for (int s = 1; s <= 8; ++s) {
-      float r = R * s * 0.125;
-      float o = sky_tile(q + dir * r);
-      if (o > 0.0 && abs(o - id) > 1e-3) dmin = min(dmin, r);
-    }
-  }
-  if (dmin > R) return 0;
-  // wide: both tiles; own: this tile only, closer in (its local mean color).
-  float3 wide = 0, own = 0;
-  float nw = 0, no = 0;
-  [unroll] for (int k2 = 0; k2 < 16; ++k2) {
-    float a = k2 * 0.3926991 + 0.19635;
-    float2 dir = float2(cos(a), sin(a));
-    [unroll] for (int s = 1; s <= 4; ++s) {
-      float r = R * s * 0.25;
-      float2 qq = q + dir * r;
-      int2 t = int2(qq * p_ssr2.x);
-      if (any(t < 0) || any(t >= int2(p_ssr2.yz * p_ssr2.x)) || depth_at(t) > 0.0) continue;
-#ifdef POST_MS
-      float3 col = p_scene.Load(t, 0).rgb;
-#else
-      float3 col = p_scene.Load(int3(t, 0)).rgb;
-#endif
-      wide += col;
-      nw += 1.0;
-      if (s <= 2 && abs(sky_tile(qq) - id) < 1e-3) {
-        own += col;
-        no += 1.0;
-      }
-    }
-  }
-  if (nw < 8.0 || no < 4.0) return 0;
-  float w = 1.0 - smoothstep(0.0, R, dmin);
-  return float4((wide / nw - own / no) * w, w);
-}
-
 // Darkening the shadows apply at p (c' = c (1 - kk) before fog), from the sun/interior term k, with the
-// game's point lights giving back what they light (lit: their light at p, for debug view 7).
+// game's point lights giving back what they light (lit: their light at p, for debug view 6).
 float3 shadow_kk(int2 p, float k, out float3 lit) {
   lit = 0;
   float3 kk = k;
-  if ((k > 0.001 || p_info.w == 7 || l_shadow.x > 0) && l_info.x > 0) {
+  if ((k > 0.001 || p_info.w == 6 || l_shadow.x > 0) && l_info.x > 0) {
     float ld = view_depth(p);
     if (ld > 0.0) {
       float3 P = view_pos(p, ld);
@@ -2082,10 +1905,6 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
 #else
   float4 c = p_scene.Load(int3(p, 0));
 #endif
-  if (p_sky2.y != 0 && oow <= 0.0) {
-    float4 sk = p_sky_seam.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
-    c.rgb = saturate(c.rgb + sk.rgb);
-  }
   if (p_gi.x > 0) {
     // The scene only holds albedo x light: the receiver's albedo is guessed from its hue at a mid
     // reflectance, half way to its lit color, so shadowed surfaces still receive bounce light.
@@ -2123,9 +1942,8 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   // makes the candles and torches light their surroundings (user 2026-11-15).
   float3 lit;
   float3 kk = shadow_kk(p, k, lit);
-  if (p_info.w == 7) return float4(lit, 1);  // Debug: point light reaching each pixel.
-  if (p_sky2.w >= 2.0) c.rgb = c.rgb * (1.0 - kk) + kk * (1.0 - vis) * p_color.rgb;
-  else c.rgb *= 1.0 - kk * vis;
+  if (p_info.w == 6) return float4(lit, 1);  // Debug: point light reaching each pixel.
+  c.rgb *= 1.0 - kk * vis;
   c.rgb *= ao;
   c.rgb += fx_add;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
@@ -2134,25 +1952,7 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
   }
   float3 add = 0;
-  if (p_sun.z == 2) {
-    // Volumetric light: the 1/4-res, blurred haze bleeds across silhouettes (a light halo on the top
-    // of a post in front of the sky, user video 2026-11-14), but the haze in front of a surface can
-    // never exceed the game's fog up to it, which is zero near the camera: capped per target pixel.
-    // None over the sky (painted dome with its own haze): its long rays carried the shadow of a tree
-    // near the camera as a large blurred crown over the sky (view 6 measurement, user 2026-11-14).
-    // Faded in with distance: on near dark walls even ~0.004 of lit haze (+20% brightness) showed
-    // the shadow volumes of a tree and a house corner as streaks sliding across the wall when the
-    // camera moved (user s395 vs s397, 2026-11-14); the shafts stay on the distant scenery.
-    float vd = view_depth(p);
-    float cap = vd > 0.0 ? fog_from_table(p_fog.y / min(vd, p_sh_dir.w)) *
-                           smoothstep(p_sh_dir.w * 0.4, p_sh_dir.w * 0.85, vd) : 0.0;
-    float raw = p_rays.SampleLevel(p_lin_smp, tuv, 0);
-    if (p_info.w == 6) return float4(raw, cap, min(raw, cap) * p_sun.w * 4.0, 1);
-    add += min(raw, cap) * p_sun_col.rgb * p_sun.w;
-    // The sky keeps the screen-space god rays (the volumetric haze adds nothing there; user
-    // 2026-11-14: "god rays sumiram do céu"), at the 0.35 they had over the sky before.
-    if (vd <= 0.0 && p_fx2.x > 0) add += p_godrays.SampleLevel(p_lin_smp, tuv, 0) * p_sun_col.rgb * p_fx2.x * 0.35;
-  } else if (p_sun.z != 0) {
+  if (p_sun.z != 0) {
     // Over the sky itself the march only adds a halo around the sun (a white blob looking at it);
     // the shafts that read as rays are the ones over geometry between occluders.
     float over = (p_uw.x != 0 || view_depth(p) > 0.0) ? 1.0 : 0.35;

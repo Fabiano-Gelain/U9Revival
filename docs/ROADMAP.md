@@ -94,6 +94,10 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
 - [ ] Water interaction: expanding ripples where the Avatar and actors move through water (actor positions per frame are known; the GPU water vertex shader and the SSR ripples can take a list of sources)
 - [ ] Bubbles under water around the Avatar while diving
 - [ ] Bug (user 2026-11-17, d3d11_679/680.bmp): at the altar in the forest, in rain at night, a blurry overexposed teal glow on the ground and the altar stones (suspected GI / bounce light; 680 looks like a debug view of the same spot). Isolate first (GI, AO, bloom, rain/fog on/off)
+- [ ] Bug (user 2026-11-17): planar reflections do not seem to show, although the pass runs (log: plane ~220 units below the camera, 450-520 batches drawn into 1280x720 per frame). Find where the composite/SSR uses planar_col/planar_depth and confirm with a screenshot of a spot where a reflection is expected
+- [ ] Bug (user 2026-11-17): WorldFilter=sharp textures look quite blurred at a distance (check the mip selection/LOD bias of the sharp filter and the TAA resolve on far texels)
+- [ ] Bug (user 2026-11-17): GI or SSAO flickers just below the HUD bars near the bottom edge of the screen (isolate GI vs AO first; suspect the screen edge / HUD plane depth in the AO and GI sampling)
+- [ ] Contact-hardening sun shadows (PCSS; what the user expected from "contact shadows", 2026-11-17): sharp where the caster touches the receiver, wider penumbra with distance from it. Today cascade_cast is a fixed 12-tap PCF (ShadowSoftness texels, same blur everywhere). Add a blocker search (average occluder light depth in the search disk) and scale the filter radius by (receiver - blocker) x a sun-size factor, clamped; only actor shadows are rendered in the release look
 - [ ] Re-check with the final look: harsh black-and-white image when facing the sun (backlit Avatar with AO against bloom/rays)
 - [ ] Optional: DLAA through a 64-bit helper process (no 32-bit DLSS libraries); decision pending (user)
 

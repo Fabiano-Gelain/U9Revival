@@ -940,10 +940,6 @@ void Renderer::flush_verts() {
   ID3D11BlendState* blend = nullptr;
   ID3D11DepthStencilState* depth = nullptr;
   bind_snapshot(snap_, &blend, &depth);
-  // Sky dome tile: the batches without depth write before the first one with it (sky_note), textured
-  // from TMU1 (frame dumps 2026-11-14: one TMU1 texture per tile).
-  const bool sky_tile = config().sky_seam_blur > 0.0f && post_fog_active() && !snap_.ui && !snap_.backdrop &&
-                        !sky_done_ && !(snap_.depth & 16) && snap_.srv[1] != nullptr;
   // Translucent world effects (blended, no depth write, not water) over the scene: see fx_mask_draw.
   const bool blended = (snap_.blend & 0xffff) != (GR_BLEND_ONE | (GR_BLEND_ZERO << 8));
   const bool fx_tile = post_active() && world_drawing_ && sky_done_ && !snap_.ui && !snap_.backdrop &&
@@ -994,7 +990,6 @@ void Renderer::flush_verts() {
       bind_target(1);
       set_om(blend, depth);
       ctx_->Draw(chunk, first);
-      if (sky_tile) sky_id_draw(chunk, first);
       if (fx_tile) fx_mask_draw(chunk, first);
     }
     vb_offset_ += chunk_bytes;

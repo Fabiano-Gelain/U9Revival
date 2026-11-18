@@ -63,10 +63,6 @@ struct Config {
   float actor_shadows = 0.55f;
   float shadow_distance = 2000.0f;
   float shadow_softness = 1.5f;
-  // [Post] SunFacing: shade on faces turned from the sun (0..1 of the shadow darkness; 1 = as dark as a
-  // cast shadow); SunFacingRadius: world units its normals span (0 = 2-pixel normals, one per triangle).
-  float sun_facing = 1.0f;
-  float sun_facing_radius = 0.0f;
   // [Post] ActorSelfShadow: on characters, occluders closer than this (world units toward the sun) are
   // ignored, i.e. no shadow of the body on itself, and no facing shade (0 = both as on scenery).
   float actor_self_shadow = 60.0f;
@@ -75,25 +71,13 @@ struct Config {
   // past the shadow range), ShadowFogAware (darken only the surface part of fogged pixels).
   // Defaults are the pre-volumetric behavior (0dedcf8), which the user confirmed as working.
   bool fx_mask = true;
-  bool shadow_keep_casters = false;
-  bool sun_facing_far = false;
-  bool shadow_fog_aware = false;
   int shadow_map_size = 2048;
   // [Post] SceneShadows: everything opaque casts sun shadows (buildings, trees, terrain), not only
   // actors; SceneShadowDistance: reach of the outer cascade from the camera.
   bool scene_shadows = false;
-  bool shadow_alpha_test_opaque = false;
   // [Post] TreeCanopyShadows: tree crowns (solid alpha-tested plates) cast a dappled generic canopy;
   // TreeCanopyDensity: share of the crown that casts (0..1).
   bool tree_canopy_shadows = false;
-  // [Post] ContactShadows: short screen-space rays toward the sun for detail the shadow map misses
-  // (feet, props, folds); ContactShadowLength: ray length in world units.
-  bool contact_shadows = false;
-  // [Post] Volumetric: sunlight scattered in the air, shadowed by the scene (light shafts between
-  // trees and buildings, 0..2; 0 = the screen-space god rays instead). Off: the user preferred the
-  // fog and god rays without it (2026-11-14).
-  float volumetric = 0.0f;
-  float contact_shadow_length = 40.0f;
   float tree_canopy_density = 0.55f;  // [Post] ShadowAlphaTestOpaque (A/B, see renderer.h shadow_state).
   float scene_shadow_distance = 5000.0f;
   float fog_edge = 0.85f;
@@ -113,7 +97,7 @@ struct Config {
   int xegtao_denoise = 1;
   // [Post] XeGtaoThin: thin-occluder compensation (0..1; 0 = everything solid behind its silhouette,
   // which darkened the sides of the characters' legs); XeGtaoPower: final AO curve (XeGTAO default 2.2).
-  float xegtao_thin = 0.5f;
+  float xegtao_thin = 0.7f;
   float xegtao_power = 2.2f;
   float ssao_thickness = 0.7f;  // [Post] SsaoThickness: GTAO thin-occluder compensation (0 = off, 0..4).  // [Post] SsaoMode: gtao (1, horizon-based) or classic (0, hemisphere kernel).
   float ssao_max_screen = 0.5f;
@@ -130,7 +114,11 @@ struct Config {
   bool interior_shadow = false;
   // [Post] IndoorLamps: night lights (house lamps) keep their night range by day while the camera is in an
   // interior (night_lights.cpp); the game gives them zero range from 7:30 to 16:30.
-  bool indoor_lamps = true;
+  // [Post] ContactShadows: short screen-space rays toward the sun for detail the shadow map misses
+  // (feet, props, folds); ContactShadowLength: ray length in world units.
+  bool contact_shadows = true;
+  float contact_shadow_length = 120.0f;
+  bool indoor_lamps = false;
   // [Post] SwampLayer: the swamp's mud layer (water mode 0x16) drawn opaque at every distance (1) instead of
   // the game's per-triangle alpha near the camera (0), whose edge showed as a sawtooth line (gpu_water.cpp).
   bool swamp_layer = true;
@@ -159,9 +147,6 @@ struct Config {
   // [Post] PlanarReflections: the water plane nearest the camera reflects the frame's resident geometry
   // drawn mirrored (parts off screen or hidden included); other water keeps the screen-space rays.
   bool planar_reflections = true;
-  // [Post] SkySeamBlur: soften the borders between u9.exe's sky dome tiles (their textures do not
-  // continue across them) with a blur this wide, as a fraction of the screen height (0 = off).
-  float sky_seam_blur = 0.0f;  // Off: both attempts looked worse to the user (RE_NOTES Planar reflections section).
   float underwater_ssao = 0.0f;  // [Post] UnderwaterSsao: SSAO strength while the camera is under water (0..1).
   // [Post] UnderwaterLook: while the camera is under water, light absorbed with distance
   // (UnderwaterAbsorption, red first), sun caustics on the ground (UnderwaterCaustics) and light shafts
@@ -215,17 +200,6 @@ struct Config {
   // drawn only while the camera is this close to one of their portals (0x53c254). 0 = auto: the
   // stock value times fog_scale (the draw distance factor), so doors stop popping as the camera orbits.
   int portal_range = 700;
-  // [World] WakeDistance: objects drawn farther than this from the camera stay asleep (no AI or
-  // physics; they look frozen). 0 = off: every drawn object wakes, as u9.exe does.
-  int wake_distance = 0;
-  // [Performance] WakeBudget: asleep objects drawn beyond the stock far distance (5000) that may wake
-  // per frame; the rest wake on the next frames. 0 = no cap (a camera cut wakes them all at once).
-  int wake_budget = 0;
-  // [Performance] CellKeepSeconds: map cells that leave the visible set stay active this long (up to
-  // CellKeepMax cells), instead of being unloaded and reloaded by far objects' scripts after every
-  // camera change. 0 = stock (unload at once). Only with DrawDistance > 0.
-  int cell_keep_seconds = 0;
-  int cell_keep_max = 1024;
   // [Performance] CellUnloadBudget: at most this many active map cells are deactivated per frame when
   // they leave the visible set; the rest stay active a few frames longer and go in later frames
   // (cell_cache.cpp). 0 = stock (all at once: 140-230 cells, 15-60 ms on a camera cut).
@@ -256,19 +230,6 @@ struct Config {
   // [Performance] SoundPumpMs: minimum ms between the extra sound manager updates u9.exe runs after
   // each map cell (de)activation (sound_pump.cpp); 0 = stock (one per cell, ~200 in a camera cut).
   int sound_pump_ms = 4;
-  // [Performance] ActivationBudgetMs: per-frame time for map cell activations that actors' ground
-  // probes request beyond the stock range (activation_budget.cpp); later ones wait for the next
-  // frames. 0 = stock. Refuted (the stuck-actor fallback activates the cells anyway): opt-in only.
-  int activation_budget_ms = 0;
-  // [Performance] CellStreamUs: per-frame time for extra map cell streaming steps (cell_stream.cpp);
-  // u9.exe completes one cell per frame, so at long draw distances the view fills in over seconds.
-  // 0 = stock.
-  int cell_stream_us = 0;
-  // [World] CellRadius: map cells (1024 units) within this radius of the viewpoint stay loaded with
-  // their objects in every direction, on top of the camera's footprint, so turning does not reload
-  // them (cell_stream.cpp). The radius used shrinks to keep the game's 1024 in-memory texture ids
-  // (one per terrain cell) from running out. 0 = stock.
-  int cell_radius = 0;
   // [World] FadeInMs: objects that start being drawn while wholly inside the screen (newly streamed
   // cells, size/far/portal transitions) fade in with a dither over this many ms instead of popping;
   // objects entering from the screen edges and camera cuts are not faded; visible LOD switches crossfade

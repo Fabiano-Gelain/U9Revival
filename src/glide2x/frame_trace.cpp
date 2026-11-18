@@ -65,7 +65,7 @@ struct Frame {
   // Cell activations requested by object simulation (0x57cf11), and by time since that cell was last
   // deactivated: under 3 s, under 30 s, never in this session.
   int act_sim = 0, act_re3 = 0, act_re30 = 0, act_new = 0;
-  int act_defer = 0;  // Far ground-probe activations deferred (activation_budget.cpp).
+  int act_defer = 0;  // Always 0 (ActivationBudgetMs removed); the column stays for tools/frames.py.
   int region_act = 0, region_step = 0;  // Cells activated by box queries 0x573480 (inside a movement step).
   int walk_n = 0, walk_steps = 0, walk_head = 0, walk_pure = 0;
   int64_t walk_qpc = 0;
@@ -931,7 +931,6 @@ void count_light_deferred() { ++g_frame.light_deferred; }
 void count_sound_pump_skipped() { ++g_frame.snd_skipped; }
 
 void count_wake(bool deferred) { ++(deferred ? g_frame.wake_defer : g_frame.wake_far); }
-void count_activation_deferred() { ++g_frame.act_defer; }
 
 void count_tri() {
   ++g_frame.tris;

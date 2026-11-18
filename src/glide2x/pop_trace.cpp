@@ -16,12 +16,16 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
-#include "glide2x/bitmap_ids.h"
 #include "glide2x/renderer.h"
 #include "glide2x/texture_slots.h"
 #include "glide2x/textures.h"
 
 namespace u9r::pop_trace {
+
+// u9.exe's in-memory texture ids: 1024 (8000..9023), per-id pointer table at bitmaps +0x6af70.
+constexpr int kTextureIds = 1024;
+constexpr uint32_t kTextureIdTable = 0x6af70;
+
 namespace {
 
 // Camera (see docs/RE_NOTES.md "Geometry pop-in"): +0x10 clip mode for 0x5600d0 (0x20 = far,
@@ -380,7 +384,7 @@ int g_alloc_max = 0;
 int* __fastcall hk_alloc(void* bitmaps, void* edx, int* out) {
   int* r = orig_alloc(bitmaps, edx, out);
   ++g_alloc;
-  if (out[0] >= 8000 + bitmap_ids::capacity() || out[0] < 0) ++g_alloc_bad;
+  if (out[0] >= 8000 + kTextureIds || out[0] < 0) ++g_alloc_bad;
   g_alloc_max = std::max(g_alloc_max, out[0]);
   return r;
 }
@@ -693,9 +697,9 @@ void watch_speech() {
 void log_textures() {
   int live = 0;
   if (const uint8_t* bm = *reinterpret_cast<uint8_t* const*>(0x84f7f4))
-    for (int i = 0; i < bitmap_ids::capacity(); ++i) live += at<int>(bm, bitmap_ids::pointer_table() + i * 4) != 0;
+    for (int i = 0; i < kTextureIds; ++i) live += at<int>(bm, kTextureIdTable + i * 4) != 0;
   U9R_LOG("pop trace: in-memory texture ids: %llu allocated, %llu out of range, max id %d, %d of %d in use at exit",
-          g_alloc, g_alloc_bad, g_alloc_max, live, bitmap_ids::capacity());
+          g_alloc, g_alloc_bad, g_alloc_max, live, kTextureIds);
   U9R_LOG("pop trace: bitmap 0 (default) binds %llu on %llu frames", g_bind0, g_bind0_frames);
   U9R_LOG("pop trace: texture binds %llu, bitmap-0 fallbacks %llu (%zu ids); downloads %llu, magenta %llu (%zu ids)",
           g_binds, g_bind_fallbacks, g_fallback_ids.size(), g_downloads, g_magenta, g_magenta_ids.size());
@@ -875,7 +879,6 @@ void install() {
   QueryPerformanceCounter(&g_t0);
   g_start_tick = GetTickCount64();
   g_enabled = true;
-  if (config().wake_distance > 0) U9R_LOG("pop trace: WakeDistance also sets 0x2000 on drawn objects; drawn state is unreliable");
   U9R_LOG("pop trace: writing %ls", path);
   static const uint8_t k_cell_done[] = {0x6a, 0xff, 0x68, 0x5b, 0x18, 0x73, 0x00};
   hook::install(0x5759a0, k_cell_done, &hk_cell_done, &orig_cell_done, "cell load completion (0x5759a0, pop trace)");

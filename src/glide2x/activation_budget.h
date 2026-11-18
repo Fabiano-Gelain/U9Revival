@@ -2,14 +2,13 @@
 
 #include <cstdint>
 
-// Spreads far map cell activations requested by actors' ground probes (0x57cf11 -> 0x580d60 ->
-// 0x4c4e40 -> 0x4ceb30) over several frames under [Performance] ActivationBudgetMs.
+// TraceFrames: records which actor's ground probe (0x57cf11 -> 0x580d60 -> 0x4c4e40 -> 0x4ceb30) is
+// running, so frame_trace can attribute the map cell activations it causes.
 namespace u9r::activation_budget {
 
 void install();  // From DllMain, before frame_trace::install.
 
-// Object whose movement step (0x57cf11) is running, or null. Valid while either this module or
-// TraceFrames is enabled.
+// Object whose movement step (0x57cf11) is running, or null. Valid while TraceFrames is enabled.
 const uint8_t* requester();
 
 }  // namespace u9r::activation_budget

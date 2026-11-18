@@ -445,44 +445,17 @@ bool Renderer::shadow_render(float rows[3][4], float casc[kShadowCascades][4], f
   if (scene) {
     // Reach of the outer cascade around the camera: its square's corner plus the caster's own size.
     const float reach = outer * 1.42f;
-    // Casters stay after their geometry was last drawn: u9.exe only draws what is in the camera's
-    // frustum, and with a 10-second age limit the shadows of buildings behind the camera vanished
-    // (effects review 2026-11-14). A caster whose sphere lies wholly inside the view but was not drawn
-    // this frame is gone from the world (picked up, destroyed, unloaded) and is dropped.
-    const float* pj = view_.proj;
-    const float gw = float(game_w_), gh = float(game_h_);
-    auto inside_view = [&](const float* w, float r) {
-      float q[3];
-      for (int i = 0; i < 3; ++i)
-        q[i] = view_.m[i * 4] * w[0] + view_.m[i * 4 + 1] * w[1] + view_.m[i * 4 + 2] * w[2] + view_.m[i * 4 + 3];
-      // Not near the camera (meshes closer than ~61 units take the CPU path and note no casters) and
-      // not where objects fade out by distance.
-      if (q[1] < r + 100.0f || q[1] > object_fade_start_ * 0.8f) return false;
-      // Screen extent of the sphere (game pixels), every side inside the screen.
-      const float sx = pj[0] * q[0] / q[1] + pj[2], sy = pj[3] - pj[1] * q[2] / q[1];
-      const float rx = pj[0] * r / (q[1] - r), ry = pj[1] * r / (q[1] - r);
-      return sx - rx > 0.0f && sx + rx < gw && sy - ry > 0.0f && sy + ry < gh;
-    };
-    const bool keep = cfg.shadow_keep_casters;
     // Indoors the building's exterior (roof, outer walls) is no longer drawn, so its casters aged out
     // ~10 s after entering and the rooms turned sunlit (church, user s478 vs s479, 2026-11-15): no
     // aging while the camera is in an interior space; outside, casters re-noted by their draws stay.
     const bool indoor = interior();
-    gpu_mesh::for_each_caster(frame_index_, keep, [&](const gpu_mesh::Caster& c) {
+    gpu_mesh::for_each_caster(frame_index_, false, [&](const gpu_mesh::Caster& c) {
       // With InteriorShadow the interior mark shades the rooms, so casters age as usual indoors: kept
       // forever, the list grew to ~4400 casters / 1M corners in a few minutes inside the church
       // (TraceShadows 2026-11-15), and the shadow pass to 48 ms with the point-light cubes.
       // 60 s: u9.exe only draws what is in the view, so with 10 s the shadows of objects behind the camera
       // went away and came back when turning (user 2026-11-15, effects review item 2).
-      if (!keep && !(indoor && !cfg.interior_shadow) && c.age > 3600) return;
-      // Only after half a second on screen without being drawn: thousands of on-screen casters per
-      // 2 s missed a single frame's draw and were dropped, so their shadows (whole terrain cells too)
-      // flickered and showed as missing rectangles (TraceShadows, user s423/s426, 2026-11-14).
-      if (keep && c.age > 30 && proj_valid_ && object_fade_start_ > 0.0f && inside_view(c.center, c.radius)) {
-        *c.last_cast = 0;
-        ++shadow_drops_;
-        return;
-      }
+      if (!(indoor && !cfg.interior_shadow) && c.age > 3600) return;
       if (c.age > 0) ++shadow_kept_;
       const float dx = c.center[0] - cpos[0], dy = c.center[1] - cpos[1];
       if (std::sqrt(dx * dx + dy * dy) - c.radius > reach) return;

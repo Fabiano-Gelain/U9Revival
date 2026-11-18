@@ -212,9 +212,9 @@ class Renderer {
   int shadow_state(bool textured) const {
     if (st_.chroma) return 2;
     const bool tex_alpha = textured && format_has_alpha(st_.tmu[0].format);
-    // Alpha test over a texture without alpha: tree crown parts (RGB_565, tree dump 2026-11-14); cast
-    // as opaque only with [Post] ShadowAlphaTestOpaque (A/B: suspected of the square crown shadows).
-    if (st_.alpha_test_func != GR_CMP_ALWAYS) return tex_alpha ? 1 : (config().shadow_alpha_test_opaque ? 0 : 1);
+    // Alpha test, with or without texture alpha (tree crown parts are RGB_565, tree dump 2026-11-14):
+    // a cutout caster; as opaque they cast square crown shadows.
+    if (st_.alpha_test_func != GR_CMP_ALWAYS) return 1;
     return tex_alpha ? 3 : 0;
   }
   // Cutout shadow casters: entry for the current Glide state's TMU0 texture and alpha test (s/t
@@ -512,7 +512,7 @@ class Renderer {
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
-  Com<ID3D11PixelShader> ps_gtao_, ps_contact_, ps_volumetric_;
+  Com<ID3D11PixelShader> ps_gtao_, ps_contact_;
   Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_,
       ps_godrays_;
   struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
@@ -552,7 +552,7 @@ class Renderer {
   bool view_valid_ = false;  // View matrix noted this frame.
   bool proj_valid_ = false;  // Projection noted this frame (a mesh was drawn).
   bool post_on_ = true, post_key_down_ = false;
-  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 sun shadows, 5 contact shadows, 6 volumetric terms.
+  int ssao_debug_ = 0;  // Debug view: 0 off, 1 occlusion, 2 bounce light, 3 depth-buffer normals, 4 sun shadows, 5 contact shadows, 6 point lights.
   bool ssao_debug_key_down_ = false;
   // fog_view, fog_inv2, fog_proj, fog_screen, fog_sun, fog_sun_col, fog_sky (shaders.h cbuffer Fog).
   static constexpr int kFogExt = 28, kFogSkyValid = 24;
@@ -725,9 +725,7 @@ class Renderer {
     Com<ID3D11RenderTargetView> rtv;
     Com<ID3D11ShaderResourceView> srv;
   };
-  FxTarget fx_rays_, fx_rays2_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
-  // Sky tile seams (ps_sky_seam): tile ids written while the dome draws, then the blurred seams.
-  FxTarget fx_skyid_, fx_sky_;
+  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
   // Temporal AA: two float16 histories at the scene target size, read one / write the other.
   FxTarget taa_hist_[2];
   Com<ID3D11PixelShader> ps_taa_, ps_taa_ms_;
@@ -742,11 +740,7 @@ class Renderer {
   float taa_jit_[2]{};
   bool taa_prev_valid_ = false;
   View taa_prev_view_{};
-  Com<ID3D11PixelShader> ps_sky_id_, ps_sky_seam_, ps_sky_seam_ms_;
   Com<ID3D11Buffer> cb_sky_id_;
-  std::vector<ID3D11ShaderResourceView*> sky_tiles_;  // This frame's tile textures (id = index + 1).
-  bool sky_ids_drawn_ = false;
-  void sky_id_draw(UINT count, UINT first);
   // Translucent draws without depth (fx_mask_draw): their coverage, so the post shadow and occlusion
   // skip them (they show the surface behind in the depth buffer).
   FxTarget fx_mask_;

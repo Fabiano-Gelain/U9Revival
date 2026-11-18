@@ -2,8 +2,8 @@
 
 #include <cstdint>
 
-// Keeps map cells that just left u9.exe's visible cell set active for [Performance] CellKeepSeconds,
-// so far objects that keep running do not reload them right after each camera change.
+// [Performance] CellUnloadBudget: spreads the deactivation of map cells leaving u9.exe's visible cell
+// set over several frames instead of one flush per view change.
 namespace u9r::cell_cache {
 
 void install();  // From DllMain.
