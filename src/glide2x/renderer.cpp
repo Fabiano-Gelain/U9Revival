@@ -409,6 +409,22 @@ bool Renderer::create_targets(HWND hwnd) {
 // A removed device (driver crash/TDR, driver update, GPU reset) cannot be recovered without every
 // texture the game uploaded once through grTexDownloadMipMap, which is not kept on the CPU. Decided
 // behavior (M13): log the reason once, write a minidump, tell the user and exit; saves on disk are
+bool Renderer::video_memory(uint64_t& local, uint64_t& budget, uint64_t& nonlocal) const {
+  if (!device_) return false;
+  Com<IDXGIDevice> dxgi_device;
+  Com<IDXGIAdapter> adapter;
+  Com<IDXGIAdapter3> adapter3;
+  if (FAILED(device_.As(&dxgi_device)) || FAILED(dxgi_device->GetAdapter(&adapter)) || FAILED(adapter.As(&adapter3)))
+    return false;
+  DXGI_QUERY_VIDEO_MEMORY_INFO l{}, n{};
+  if (FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &l))) return false;
+  adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &n);
+  local = l.CurrentUsage;
+  budget = l.Budget;
+  nonlocal = n.CurrentUsage;
+  return true;
+}
+
 // untouched. Without this the screen stayed black and every frame logged a failed Present.
 void Renderer::device_lost(HRESULT hr) {
   const HRESULT reason = device_ ? device_->GetDeviceRemovedReason() : E_FAIL;

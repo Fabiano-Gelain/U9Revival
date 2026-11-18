@@ -61,10 +61,10 @@ Stability
 - [x] Actor consistency checker (diagnostic, opt-in): every few seconds walk the 512 actor records ([0x98f31c]) and log actors without a world object or whose object's cell record (0x4cd220) is missing, before they crash (0x4b5f99 family)
 - [x] Save compatibility: a save made with our build loads and plays 10 minutes on stock nGlide (saves carry simulation state)
 - [x] Edge cases: Alt+Tab, minimize/restore, device removed/reset (`DXGI_ERROR_DEVICE_REMOVED`): define and test the behavior
-- [ ] Long soak session (1-2 h of normal play, lightweight logging) with no crash and no growth in memory or frame time
+- [ ] Long soak session (1-2 h of normal play, lightweight logging) with no crash and no growth in memory or frame time (user decision 2026-11-17: run once at the end of the project; it also covers the guard counters, ActorCheck and MemoryLog over a long session)
 
 32-bit address space (u9.exe is not large-address-aware: 2 GB)
-- [ ] Memory log every 60 s: address space used, peak, largest free block (fragmentation), private bytes
+- [x] Memory log every 60 s: address space used, peak, largest free block (fragmentation), private bytes
 - [ ] Cost table per resource at the chosen look (render targets, shadow maps, texture arrays, resident geometry pool, staging, driver allocations); record in RE_NOTES
 - [ ] Reduce what the measurement points to: fixed-size pools allocated at start, staging released, LRU caps on the geometry pool and texture arrays, no CPU-side copies
 - [ ] Decision (user, only if the measurement shows pressure): large-address-aware through a patched copy of u9.exe started by the launcher (the original is never modified)

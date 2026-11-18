@@ -50,6 +50,8 @@ struct GlideState {
 // Glide 2.x on Direct3D 11. Single-threaded, like the Glide API itself.
 class Renderer {
  public:
+  // DXGI video memory: local (dedicated) usage and budget, non-local usage. False without a device.
+  bool video_memory(uint64_t& local, uint64_t& budget, uint64_t& nonlocal) const;
   bool open(HWND hwnd, int resolution, int refresh, int color_format, int origin);
   void close();
 

@@ -15,6 +15,7 @@
 #include "glide2x/frame_trace.h"
 #include "glide2x/actor_check.h"
 #include "glide2x/draw_distance.h"
+#include "glide2x/memory_log.h"
 #include "glide2x/renderer.h"
 #include "glide2x/strafe.h"
 #include "glide2x/texture_slots.h"
@@ -98,6 +99,7 @@ static FxBool __stdcall impl_grSstWinOpen(FxU32 hwnd, int res, int refresh, int 
 static void __stdcall impl_grSstWinClose() {
   U9R_LOG("glide: grSstWinClose");
   u9r::draw_distance::log_guards(true);
+  u9r::memory_log::final_report();
   r().close();
 }
 
@@ -109,6 +111,7 @@ static void __stdcall impl_grBufferSwap(int) {
   u9r::strafe::frame();
   u9r::draw_distance::log_guards(false);
   u9r::actor_check::frame();
+  u9r::memory_log::frame();
   u9r::strafe::trace_conversation();
   r().swap();
 }

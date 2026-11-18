@@ -70,6 +70,7 @@ add_library(glide2x SHARED
   src/glide2x/cpu_patches.cpp
   src/glide2x/draw_distance.cpp
   src/glide2x/actor_check.cpp
+  src/glide2x/memory_log.cpp
   src/glide2x/texture_slots.cpp
   src/glide2x/frame_trace.cpp
   src/glide2x/game_timing.cpp
