@@ -84,8 +84,8 @@ Regression protection
 
 ## M15 — Widescreen UI
 Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen space (0x589f50, +0x44/+0x48 = 640x480) and the free cursor is clamped to 0..639 in UI units (0x4990cf / 0x49913b), with the edges only moved to the real screen edges for camera turning (RE_NOTES §6, §7).
-- [ ] Cursor drawn and usable across the whole widescreen width (outside the 4:3 area), not only at its edges
-- [ ] Bags (backpack/containers) and HUD panels draggable and interactive outside the 4:3 area: RE the UI coordinate space, the 640x480 clip and the hit tests so panels placed in the side areas draw, receive clicks and drag items like inside it
+- [x] Cursor drawn and usable across the whole widescreen width (outside the 4:3 area), not only at its edges (wide gump contains test 0x5c4d10, cursor sprite client test 0x4e8d25; ultrawide untested)
+- [x] Bags (backpack/containers) and HUD panels draggable and interactive outside the 4:3 area (UI-triangle shifted screen clip 0x588290/0x589f50): RE the UI coordinate space, the 640x480 clip and the hit tests so panels placed in the side areas draw, receive clicks and drag items like inside it
 
 ## M16 — Visual polish
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
@@ -98,6 +98,7 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
 - [ ] Bug (user 2026-11-17): WorldFilter=sharp textures look quite blurred at a distance (check the mip selection/LOD bias of the sharp filter and the TAA resolve on far texels)
 - [ ] Bug (user 2026-11-17): GI or SSAO flickers just below the HUD bars near the bottom edge of the screen (isolate GI vs AO first; suspect the screen edge / HUD plane depth in the AO and GI sampling)
 - [ ] Contact-hardening sun shadows (PCSS; what the user expected from "contact shadows", 2026-11-17): sharp where the caster touches the receiver, wider penumbra with distance from it. Today cascade_cast is a fixed 12-tap PCF (ShadowSoftness texels, same blur everywhere). Add a blocker search (average occluder light depth in the search disk) and scale the filter radius by (receiver - blocker) x a sun-size factor, clamped; only actor shadows are rendered in the release look
+- [ ] Clean XeGTAO without TAA (no stipple, no crawl; textures stay sharp). Step 1, INI only: Taa=0, XeGtaoQuality=3 (9 slices), XeGtaoDenoise=3 against today's default (High, 1 pass, TAA), same save and framing, camera still and moving; judge stipple, blur of fine occlusion (corners, gaps) and GPU cost. Step 2, only if step 1 is too blurred or too costly: AO-only temporal accumulation (own AO history reprojected with the TAA camera reprojection, depth-rejected; the image itself never goes through TAA). Already refuted: 4x4 Bayer tile + box resolve (RE_NOTES). Not worth it: G-buffer normals (depth normals are exact per low-poly face at SSAA 2), DenoiseBlurBeta tweaks (only blur strength)
 - [ ] Re-check with the final look: harsh black-and-white image when facing the sun (backlit Avatar with AO against bloom/rays)
 - [ ] Optional: DLAA through a 64-bit helper process (no 32-bit DLSS libraries); decision pending (user)
 

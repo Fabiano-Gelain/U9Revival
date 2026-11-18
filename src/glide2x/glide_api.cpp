@@ -12,6 +12,7 @@
 #include "core/config.h"
 #include "core/crash_log.h"
 #include "core/log.h"
+#include "glide2x/camera_patch.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/actor_check.h"
 #include "glide2x/draw_distance.h"
@@ -113,6 +114,7 @@ static void __stdcall impl_grBufferSwap(int) {
   u9r::actor_check::frame();
   u9r::memory_log::frame();
   u9r::strafe::trace_conversation();
+  u9r::camera::trace_cursor();
   r().swap();
 }
 

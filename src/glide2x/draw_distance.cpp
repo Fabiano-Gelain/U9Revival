@@ -48,7 +48,7 @@ struct GuardStats {
   uint32_t caller_hits[8] = {};
 };
 GuardStats g_guard_pos{"actor position 0x4f3bb0"}, g_guard_init{"actor init 0x4f7280"},
-    g_guard_walk{"actor list walk 0x61de8a"};
+    g_guard_walk{"actor list walk 0x61de8a"}, g_guard_cell{"object cell record 0x4c168d"};
 DWORD g_guard_log = 0;
 
 void guard_hit(GuardStats& g, int actor, uint32_t caller) {
@@ -319,13 +319,73 @@ __declspec(naked) void owner_null_stub() {
   }
 }
 
+// 0x4c1650 (fastcall(object entry)) looks up the entry's cell record with 0x4cd1d0 and reads its
+// flags through 0x4ce780 without a null check; 0x4cd1d0 returns 0 when the object's cell record is
+// not loaded (user crash 2026-11-18 at 0x4ce78a, from the area NPC pick 0x403fa0 < 0x403cb0). A
+// missing record now answers 0 ("not usable"), which 0x403fa0 already handles by skipping the NPC.
+void __stdcall note_null_cell(uint32_t caller) { guard_hit(g_guard_cell, -1, caller); }
+const void* g_cell_lookup = reinterpret_cast<const void*>(0x4ce780);
+const void* g_cell_back = reinterpret_cast<const void*>(0x4c169b);
+
+__declspec(naked) void cell_null_stub() {
+  __asm {
+    test eax, eax
+    jz none
+    push esi
+    mov ecx, eax
+    call g_cell_lookup
+    test eax, eax
+    jz none
+    mov eax, dword ptr [eax + 0x170]
+    jmp g_cell_back
+  none:
+    push dword ptr [esp + 4]
+    call note_null_cell
+    xor eax, eax
+    pop esi
+    ret
+  }
+}
+
+// The same area NPC pick 0x403fa0 also keeps every active NPC object in a second list (0x40401b),
+// draws one at random (0x404108) and calls 0x4bf830 on it, which repeats the unchecked lookup
+// (second crash 2026-11-18 at 0x4ce78a from 0x404133, right after the 0x4c168d guard fired). An
+// object whose cell record is missing is now left out at 0x40400b, before either list sees it.
+using CellRecordFn = void*(__fastcall*)(void* table, void* edx, void* entry);
+int __stdcall entry_has_cell(void* entry) {
+  auto* world = *reinterpret_cast<uint8_t**>(0xad127c);
+  auto* table = *reinterpret_cast<void**>(*reinterpret_cast<uint8_t**>(world + 0x64) + 0xd0);
+  void* rec = reinterpret_cast<CellRecordFn>(0x4cd1d0)(table, nullptr, entry);
+  if (rec && reinterpret_cast<CellRecordFn>(0x4ce780)(rec, nullptr, entry)) return 1;
+  guard_hit(g_guard_cell, -1, 0x40400b);
+  return 0;
+}
+const void* g_pick_take = reinterpret_cast<const void*>(0x404011);
+const void* g_pick_skip = reinterpret_cast<const void*>(0x40404c);
+
+__declspec(naked) void pick_cell_stub() {
+  __asm {
+    test byte ptr [esi + 0x14], 0x10
+    jz skip
+    pushad
+    push esi
+    call entry_has_cell
+    test eax, eax
+    popad
+    jz skip
+    jmp g_pick_take
+  skip:
+    jmp g_pick_skip
+  }
+}
+
 }  // namespace
 
 void log_guards(bool final) {
   const DWORD t = GetTickCount();
   if (!final && t - g_guard_log < 60000) return;
   g_guard_log = t;
-  for (GuardStats* g : {&g_guard_pos, &g_guard_init, &g_guard_walk}) log_guard(*g, final);
+  for (GuardStats* g : {&g_guard_pos, &g_guard_init, &g_guard_walk, &g_guard_cell}) log_guard(*g, final);
 }
 
 void install() {
@@ -343,6 +403,23 @@ void install() {
     const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&owner_null_stub) - (0x61de8a + 5));
     std::memcpy(jmp + 1, &rel, 4);
     hook::patch(0x61de8a, k_owner, jmp, "actor list walk null object (0x61de8a)");
+  }
+  {
+    // push esi; mov ecx, eax; call 0x4ce780; mov eax, [eax+0x170]
+    static const uint8_t k_cell[] = {0x56, 0x8b, 0xc8, 0xe8, 0xeb, 0xd0, 0x00, 0x00, 0x8b, 0x80, 0x70, 0x01, 0x00, 0x00};
+    uint8_t jmp[sizeof(k_cell)];
+    std::memset(jmp, 0x90, sizeof(jmp));
+    jmp[0] = 0xe9;
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&cell_null_stub) - (0x4c168d + 5));
+    std::memcpy(jmp + 1, &rel, 4);
+    hook::patch(0x4c168d, k_cell, jmp, "object cell record null (0x4c168d)");
+  }
+  {
+    static const uint8_t k_pick[] = {0xf6, 0x46, 0x14, 0x10, 0x74, 0x3b};  // test byte [esi+0x14], 0x10; je 0x40404c
+    uint8_t jmp[sizeof(k_pick)] = {0xe9, 0, 0, 0, 0, 0x90};
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&pick_cell_stub) - (0x40400b + 5));
+    std::memcpy(jmp + 1, &rel, 4);
+    hook::patch(0x40400b, k_pick, jmp, "area NPC pick without cell record (0x40400b)");
   }
   if (config().draw_distance <= 0 && !config().lods_from_avatar && config().object_cull_size <= 0 &&
       config().portal_range <= 0)

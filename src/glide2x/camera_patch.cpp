@@ -4,10 +4,13 @@
 
 #include <intrin.h>
 
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 
 #include "core/config.h"
@@ -98,10 +101,13 @@ __declspec(naked) void ui_to_screen_x() {
   }
 }
 
+float g_last_msg_ui_x = 0.0f;  // [Debug] TraceCursor: last mouse message x in UI units.
+
 __declspec(naked) void screen_to_ui_x() {
   __asm {
     fsub dword ptr [g_ui_offset]
     fdiv dword ptr [g_ui_scale]
+    fst dword ptr [g_last_msg_ui_x]
     ret
   }
 }
@@ -148,6 +154,197 @@ __declspec(naked) void hover_null_check() {
   }
 }
 
+// The rasterizer clips in game screen space against x 0..[rast+0x44] (outcodes 0x588290 = vtable
+// +0x54, clip 0x589f50 = +0x60; planes at 0 and w hard-wired in the interpolation). The UI is laid
+// out in that stretched space (x * w/640), so UI 0..640 fills 0..w and anything outside it is cut,
+// although the renderer squeezes the UI into the centered 4:3 area and the side bars are visible.
+// For UI-plane triangles both are run on copies shifted right by E with the clip width widened by
+// 2E, and the shift is undone on the clipped result right before it becomes Glide vertices
+// (single triangle 0x5a0840 = +0x80, clipped polygon 0x5a0f20 = +0x84).
+struct GameVertex {
+  float x, depth, y, rest[10];  // 0x34 bytes; depth = camera-space distance, oow = [rast+0x49cc8] / depth
+};
+static_assert(sizeof(GameVertex) == 0x34);
+
+using TriFn = int(__fastcall*)(void* rast, void* edx, GameVertex* a, GameVertex* b, GameVertex* c, unsigned arg);
+using PolyFn = int(__fastcall*)(void* rast, void* edx, int n, GameVertex* v, float arg, int flag);
+TriFn orig_outcode_tri, orig_clip_tri, orig_draw_tri;
+PolyFn orig_draw_poly;
+int g_ui_shift = 0;  // E in game pixels while a shifted UI triangle is being clipped, else 0.
+float g_ui_min_x = 1e9f, g_ui_max_x = -1e9f;  // [Debug] TraceCursor: UI triangle x range this frame.
+
+// Same test as the renderer's is_ui_plane (renderer.cpp), on the oow 0x5a0840 will compute.
+bool is_ui_tri(void* rast, const GameVertex& a, const GameVertex& b, const GameVertex& c) {
+  if (!(a.depth > 0.0f && b.depth > 0.0f && c.depth > 0.0f)) return false;
+  float scale = field<float>(rast, 0x49cc8);
+  float oa = scale / a.depth, ob = scale / b.depth, oc = scale / c.depth;
+  float lo = std::fmin(oa, std::fmin(ob, oc)), hi = std::fmax(oa, std::fmax(ob, oc));
+  return lo >= 0.002f && hi - lo <= lo * 1e-4f;
+}
+
+// Game x of the real screen edges: the renderer maps UI x to cx + (x - cx) * k, k = (h*640)/(w*480).
+int ui_shift_for(void* rast) {
+  int w = field<int>(rast, 0x44), h = field<int>(rast, 0x48);
+  if (w * 3 <= h * 4) return 0;
+  float k = (h * 640.0f) / (w * 480.0f);
+  return int(std::ceil(w * 0.5f * (1.0f / k - 1.0f)));
+}
+
+// [Debug] TraceCursor: UI triangles grouped by the u9.exe return addresses found on the stack
+// (the frame dump's RtlCaptureStackBackTrace stops at the first frame-pointer-less function).
+struct UiCaller {
+  uintptr_t chain[6];
+  int tris;
+  float x0, x1, y0, y1;
+};
+UiCaller g_ui_callers[32];
+int g_ui_caller_count = 0;
+
+bool is_u9_return(uintptr_t v) {
+  if (v < 0x401006 || v >= 0x401000 + 0x33ea3a) return false;
+  auto* p = reinterpret_cast<const uint8_t*>(v);
+  return p[-5] == 0xe8 || (p[-2] == 0xff && (p[-1] & 0x38) == 0x10) ||
+         (p[-3] == 0xff && (p[-2] & 0x38) == 0x10) || (p[-6] == 0xff && (p[-5] & 0x38) == 0x10);
+}
+
+__declspec(noinline) void record_ui_tri(const GameVertex* v) {
+  float x0 = std::fmin(v[0].x, std::fmin(v[1].x, v[2].x)), x1 = std::fmax(v[0].x, std::fmax(v[1].x, v[2].x));
+  float y0 = std::fmin(v[0].y, std::fmin(v[1].y, v[2].y)), y1 = std::fmax(v[0].y, std::fmax(v[1].y, v[2].y));
+  g_ui_min_x = std::fmin(g_ui_min_x, x0);
+  g_ui_max_x = std::fmax(g_ui_max_x, x1);
+  uintptr_t chain[6] = {};
+  auto* sp = static_cast<const uintptr_t*>(_AddressOfReturnAddress());
+  for (int i = 0, n = 0; i < 400 && n < 6; ++i)
+    if (is_u9_return(sp[i])) chain[n++] = sp[i];
+  for (int i = 0; i < g_ui_caller_count; ++i) {
+    UiCaller& c = g_ui_callers[i];
+    if (std::memcmp(c.chain, chain, sizeof(chain)) != 0) continue;
+    ++c.tris;
+    c.x0 = std::fmin(c.x0, x0), c.x1 = std::fmax(c.x1, x1), c.y0 = std::fmin(c.y0, y0), c.y1 = std::fmax(c.y1, y1);
+    return;
+  }
+  if (g_ui_caller_count == int(std::size(g_ui_callers))) return;
+  UiCaller& c = g_ui_callers[g_ui_caller_count++];
+  std::memcpy(c.chain, chain, sizeof(chain));
+  c.tris = 1, c.x0 = x0, c.x1 = x1, c.y0 = y0, c.y1 = y1;
+}
+
+template <class Call>
+int with_ui_shift(void* rast, GameVertex* a, GameVertex* b, GameVertex* c, Call call) {
+  int e = g_ui_shift ? 0 : ui_shift_for(rast);
+  if (!e || !is_ui_tri(rast, *a, *b, *c)) return call(a, b, c);
+  GameVertex s[3] = {*a, *b, *c};
+  if (config().trace_cursor) record_ui_tri(s);
+  for (auto& v : s) v.x += float(e);
+  field<int>(rast, 0x44) += 2 * e;
+  g_ui_shift = e;
+  int r = call(&s[0], &s[1], &s[2]);
+  g_ui_shift = 0;
+  field<int>(rast, 0x44) -= 2 * e;
+  return r;
+}
+
+int __fastcall outcode_tri(void* rast, void* edx, GameVertex* a, GameVertex* b, GameVertex* c, unsigned flags) {
+  return with_ui_shift(rast, a, b, c, [&](GameVertex* x, GameVertex* y, GameVertex* z) {
+    return orig_outcode_tri(rast, edx, x, y, z, flags);
+  });
+}
+
+// The caller's outcodes describe the unshifted triangle: 0 makes the clip recompute them.
+int __fastcall clip_tri(void* rast, void* edx, GameVertex* a, GameVertex* b, GameVertex* c, unsigned codes) {
+  return with_ui_shift(rast, a, b, c, [&](GameVertex* x, GameVertex* y, GameVertex* z) {
+    return orig_clip_tri(rast, edx, x, y, z, x != a ? 0 : codes);
+  });
+}
+
+// Vertices reaching here during a shift are our copies or the clip's scratch buffers.
+int __fastcall draw_tri(void* rast, void* edx, GameVertex* a, GameVertex* b, GameVertex* c, unsigned alpha) {
+  int e = g_ui_shift;
+  if (!e) return orig_draw_tri(rast, edx, a, b, c, alpha);
+  for (GameVertex* v : {a, b, c}) v->x -= float(e);
+  g_ui_shift = 0;
+  int r = orig_draw_tri(rast, edx, a, b, c, alpha);
+  g_ui_shift = e;
+  return r;
+}
+
+int __fastcall draw_poly(void* rast, void* edx, int n, GameVertex* v, float arg, int flag) {
+  int e = g_ui_shift;
+  if (!e) return orig_draw_poly(rast, edx, n, v, arg, flag);
+  for (int i = 0; i < n; ++i) v[i].x -= float(e);
+  g_ui_shift = 0;
+  int r = orig_draw_poly(rast, edx, n, v, arg, flag);
+  g_ui_shift = e;
+  return r;
+}
+
+// [Debug] TraceCursor: mouse events reaching the game view gump's handler (mouse_event_process
+// 0x498780, thiscall(event) ret 4; event +0 type, +4 x, +8 y, +0x14 flags) near or past the 4:3 edges.
+using MouseEventFn = int(__fastcall*)(void* gump, void* edx, int* ev);
+MouseEventFn orig_mouse_event;
+int __fastcall mouse_event_trace(void* gump, void* edx, int* ev) {
+  static int lines = 0;
+  int msg = int(std::floor(g_last_msg_ui_x));
+  if (lines < 300 && (ev[1] <= 1 || ev[1] >= 636 || msg < 0 || msg > 639)) {
+    uintptr_t chain[6] = {};
+    auto* sp = static_cast<const uintptr_t*>(_AddressOfReturnAddress());
+    for (int i = 0, n = 0; i < 400 && n < 6; ++i)
+      if (is_u9_return(sp[i])) chain[n++] = sp[i];
+    ++lines;
+    U9R_LOG("cursor trace: event type %x x %d y %d flags %x (msg_ui_x %d) from %x %x %x %x %x %x", ev[0], ev[1], ev[2],
+            ev[5], msg, chain[0], chain[1], chain[2], chain[3], chain[4], chain[5]);
+  }
+  return orig_mouse_event(gump, edx, ev);
+}
+
+// Gump "contains point" 0x5c4d10 (thiscall(event) ret 4: PtInRect(this+0x2c, event +4/+8)) decides
+// which gump gets a mouse event (dispatch 0x5c4a30 via vtable +0x40) and the hover hit test 0x5c4890.
+// Full-screen gumps (game view, vtable 0x745b18; modal menus) have the rect 0,0,640,480, so without a
+// button held (no capture) events in the side bars reached no gump and the free cursor froze at
+// 0 / 638. Their test now spans the visible width; the rects stay, so children keep their offsets.
+RECT g_ui_visible{0, 0, 640, 480};
+using ContainsFn = int(__fastcall*)(void* gump, void* edx, const int* ev);
+ContainsFn orig_contains;
+int __fastcall gump_contains(void* gump, void* edx, const int* ev) {
+  const RECT& r = field<RECT>(gump, 0x2c);
+  if (r.left == 0 && r.top == 0 && r.right == 640 && r.bottom == 480)
+    return ev[1] >= g_ui_visible.left && ev[1] < g_ui_visible.right && ev[2] >= 0 && ev[2] < 480;
+  return orig_contains(gump, edx, ev);
+}
+
+// Cursor sprite update 0x4e8cf0 (from mouse_event_process 0x499029) moves the sprite (+0x46c/+0x470,
+// drawn by 0x4e8730) only when PtInRect(GetClientRect, x, y) at 0x4e8d25; x is in UI units and the
+// client rect is the game size, so x < 0 failed (sprite stuck at the 4:3 left edge) while the right
+// side passed. The x test now spans the visible width.
+BOOL WINAPI cursor_in_client(const RECT* rc, LONG x, LONG y) {
+  return x >= std::min(rc->left, g_ui_visible.left) && x < std::max(rc->right, g_ui_visible.right) && y >= rc->top &&
+         y < rc->bottom;
+}
+
+void install_ui_clip_hooks() {
+  static const uint8_t k_pt_in_rect[] = {0xff, 0x15, 0xec, 0x03, 0x74, 0x00};  // call [PtInRect]
+  uint8_t call[6] = {0xe8, 0, 0, 0, 0, 0x90};
+  int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&cursor_in_client) - (0x4e8d25 + 5));
+  std::memcpy(call + 1, &rel, 4);
+  hook::patch(0x4e8d25, k_pt_in_rect, call, "Cursor sprite in client (0x4e8d25)");
+  static const uint8_t k_contains[] = {0x8b, 0x44, 0x24, 0x04, 0x83, 0xc1, 0x2c, 0x8b};
+  hook::install(0x5c4d10, k_contains, &gump_contains, &orig_contains, "Gump contains point (full-screen gumps wide)");
+  if (config().trace_cursor) {
+    static const uint8_t k_mouse[] = {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x15};
+    hook::install(0x498780, k_mouse, &mouse_event_trace, &orig_mouse_event, "mouse_event_process (TraceCursor)");
+  }
+  static const uint8_t k_outcode[] = {0x83, 0xec, 0x18, 0x8a, 0x44, 0x24, 0x28, 0x53};
+  static const uint8_t k_clip[] = {0x83, 0xec, 0x4c, 0x8b, 0x44, 0x24, 0x5c, 0x53};
+  static const uint8_t k_draw_tri[] = {0x83, 0xec, 0x08, 0x53, 0x55, 0x8b, 0xe9, 0x56};
+  static const uint8_t k_draw_poly[] = {0x83, 0xec, 0x28, 0x53, 0x55, 0x8b, 0xe9, 0x56};
+  // Undo hooks first: a shift must never reach the draws unrestored.
+  if (!hook::install(0x5a0840, k_draw_tri, &draw_tri, &orig_draw_tri, "Rasterizer draw triangle (UI unshift)") ||
+      !hook::install(0x5a0f20, k_draw_poly, &draw_poly, &orig_draw_poly, "Rasterizer draw polygon (UI unshift)"))
+    return;
+  hook::install(0x588290, k_outcode, &outcode_tri, &orig_outcode_tri, "Rasterizer outcodes (UI wide clip)");
+  hook::install(0x589f50, k_clip, &clip_tri, &orig_clip_tri, "Rasterizer screen clip (UI wide clip)");
+}
+
 bool install_ui_patches() {
   struct Site {
     uintptr_t addr;
@@ -187,6 +384,7 @@ bool install_ui_patches() {
   rel = int32_t(reinterpret_cast<uintptr_t>(&hover_null_check) - (0x5cd7ea + 5));
   std::memcpy(hover + 1, &rel, 4);
   hook::patch(0x5cd7ea, k_hover, hover, "UI hover null hit (0x5cd7ea)");
+  install_ui_clip_hooks();
   return true;
 }
 
@@ -205,8 +403,10 @@ void update_ui_mapping(unsigned w, unsigned h) {
   hook::write(0x4990d0, &left_clamp, 4);
   hook::write(0x4990f1, &right_trigger, 4);
   hook::write(0x49913c, &right_clamp, 4);
-  U9R_LOG("camera: UI scale %.4f offset %.2f, cursor edges %d..%d", g_ui_scale, g_ui_offset, g_left_trigger,
-          right_trigger);
+  g_ui_visible.left = LONG(std::floor((0.0f - g_ui_offset) / g_ui_scale));
+  g_ui_visible.right = LONG(std::ceil((w - g_ui_offset) / g_ui_scale));
+  U9R_LOG("camera: UI scale %.4f offset %.2f, cursor edges %d..%d, full-screen gumps hit %ld..%ld", g_ui_scale,
+          g_ui_offset, g_left_trigger, right_trigger, g_ui_visible.left, g_ui_visible.right);
 }
 
 // The camera (SetViewport) and the Glide rasterizer (Init 0x59f540 -> SetResolution, called first
@@ -315,6 +515,33 @@ void dump_state() {
 }
 
 bool ui_centered() { return g_ui_patched; }
+
+void trace_cursor() {
+  if (!config().trace_cursor) return;
+  static int last_x = INT_MIN, last_y = INT_MIN, last_mode = -1, last_msg = INT_MIN;
+  static DWORD last_tick = 0;
+  int x = *reinterpret_cast<int*>(0x83d3b8), y = *reinterpret_cast<int*>(0x83d3bc);
+  int mode = -1;
+  auto* app = *reinterpret_cast<uint8_t**>(0x850228);
+  if (!IsBadReadPtr(app, 0xcc)) {
+    auto* in = *reinterpret_cast<uint8_t**>(app + 0xc8);
+    if (!IsBadReadPtr(in, 0xc)) mode = *reinterpret_cast<int*>(in + 8);
+  }
+  int msg = int(std::floor(g_last_msg_ui_x));
+  DWORD now = GetTickCount();
+  if ((x != last_x || y != last_y || mode != last_mode || msg != last_msg) && now - last_tick >= 250) {
+    U9R_LOG("cursor trace: free %d,%d mode %d msg_ui_x %d | ui tris x %.0f..%.0f (game px, w %d)", x, y, mode, msg,
+            g_ui_min_x, g_ui_max_x, g_custom_w);
+    for (int i = 0; i < g_ui_caller_count; ++i) {
+      const UiCaller& c = g_ui_callers[i];
+      U9R_LOG("cursor trace:   %d tris x %.0f..%.0f y %.0f..%.0f from %x %x %x %x %x %x", c.tris, c.x0, c.x1, c.y0,
+              c.y1, c.chain[0], c.chain[1], c.chain[2], c.chain[3], c.chain[4], c.chain[5]);
+    }
+    last_x = x, last_y = y, last_mode = mode, last_msg = msg, last_tick = now;
+  }
+  g_ui_min_x = 1e9f, g_ui_max_x = -1e9f;
+  g_ui_caller_count = 0;
+}
 
 void install() {
   if (!config().trace_camera && !config().widescreen) return;

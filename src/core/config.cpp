@@ -203,6 +203,7 @@ Config load() {
   c.actor_check_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"ActorCheck", c.actor_check_s, path), 0, 3600);
   c.memory_map = GetPrivateProfileIntW(L"Debug", L"MemoryMap", c.memory_map, path) != 0;
   c.memory_log_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"MemoryLog", c.memory_log_s, path), 0, 3600);
+  c.trace_cursor = GetPrivateProfileIntW(L"Debug", L"TraceCursor", c.trace_cursor, path) != 0;
   c.trace_conversation = GetPrivateProfileIntW(L"Debug", L"TraceConversation", c.trace_conversation, path) != 0;
   c.verify_collision = GetPrivateProfileIntW(L"Debug", L"VerifyCollision", c.verify_collision, path) != 0;
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;

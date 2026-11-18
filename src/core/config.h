@@ -265,6 +265,7 @@ struct Config {
   int actor_check_s = 0;  // [Debug] ActorCheck: seconds between actor consistency scans (actor_check.cpp); 0 = off.
   bool memory_map = false;  // [Debug] MemoryMap: address space by owner with each memory line (memory_log.cpp).
   int memory_log_s = 60;  // [Debug] MemoryLog: seconds between memory lines (memory_log.cpp); 0 = off.
+  bool trace_cursor = false;  // [Debug] TraceCursor: free cursor, input mode and UI x range changes (camera_patch.cpp).
   bool trace_conversation = false;  // [Debug] TraceConversation: conversation/freeze state changes (strafe.cpp).
   bool verify_collision = false;  // [Debug] VerifyCollision: CollisionShortcut checked against the stock swap (collision_fast.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.

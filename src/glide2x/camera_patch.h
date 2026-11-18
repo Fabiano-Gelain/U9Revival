@@ -10,6 +10,8 @@ bool custom_game_size(int& w, int& h);
 
 // True when the UI is drawn 4:3 centered: mouse x then converts to UI units by h/480, not w/640.
 bool ui_centered();
+// [Debug] TraceCursor: per-frame free cursor / input mode / UI x range changes to the log.
+void trace_cursor();
 // Logs the active camera object (diagnostics, F10 frame dump).
 void dump_state();
 
