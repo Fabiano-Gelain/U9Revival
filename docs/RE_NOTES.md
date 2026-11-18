@@ -229,6 +229,7 @@ Reference of how u9.exe (Ultima IX: Ascension) works, organized by engine subsys
 
 - Save headers hold the Avatar position; identify each save in a multi-save log by the camera position at load vs the header, never by the stated order or the ambient color. The game log is recreated per launch: multi-save tests need one launch or a copy per run.
 - Saves carry simulation state: a save made during the 20000 experiments (u9game9.sav) crashes stock nGlide at 0x4bf619 on load and has enemies that never attack far from the load point; older saves behave normally on stock and on our build. Processes are per loaded area (e.g. PuzzleTimerProcess 0x653c50 counts differ by area), so a process-class diff between saves is not conclusive.
+- Save compatibility at the release settings (user 2026-11-17): u9game22.sav made with our build (DrawDistance 8000, ObjectDistance 4000, DiagonalMovement, GpuMeshes/GpuWater, engine patches on; ~5 min in town, clean log: guards 0, ActorCheck no problems) loaded on stock nGlide and played 10 min in town (buildings, dialogue, combat where possible): no crash, nothing out of place, enemies normal.
 - Game clock matters for lighting tests: house lamps give no light from 7:30 to 16:30 (section 13). The user's save backups: `<game>\u9r_backup\savegame_2026-11-16` (25 files), `savegame_newgame_2026-11-16`.
 
 ## 22. Engine crashes and guards
