@@ -10,6 +10,9 @@ namespace u9r::hook {
 bool install(uintptr_t addr, const uint8_t* expect, size_t expect_len, void* detour, void** original,
              const char* name);
 
+// Detours a system DLL export (no byte check: its code differs between Windows builds).
+bool install_api(void* target, void* detour, void** original, const char* name);
+
 // Overwrites code at addr with `replace` after checking it holds `expect`.
 bool patch(uintptr_t addr, const uint8_t* expect, size_t expect_len, const uint8_t* replace, size_t replace_len,
            const char* name);

@@ -12,6 +12,7 @@
 #include "glide2x/input_inject.h"
 #include "glide2x/game_timing.h"
 #include "glide2x/lighting_budget.h"
+#include "glide2x/memory_log.h"
 #include "glide2x/night_lights.h"
 #include "glide2x/bitmap_ids.h"
 #include "glide2x/cell_cache.h"
@@ -36,7 +37,14 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::glide::set_module(module);
       u9r::log::init();
       u9r::crash_log::install();
-      U9R_LOG("U9Remaster glide2x loaded (trace=%d)", u9r::config().trace_glide);
+      u9r::memory_log::install();
+      {
+        // PE timestamp: tools/logcheck.py symbolizes faults only when it matches the build's PDB.
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(module) + dos->e_lfanew);
+        U9R_LOG("U9Remaster glide2x loaded (build %08lx, trace=%d)", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp),
+                u9r::config().trace_glide);
+      }
       u9r::camera::install();
       u9r::draw_distance::install();
       u9r::texture_slots::install();

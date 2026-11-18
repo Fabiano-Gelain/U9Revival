@@ -10,11 +10,26 @@
 
 namespace u9r::hook {
 
+// One MinHook initialization for every installer: a second MH_Initialize returns
+// MH_ERROR_ALREADY_INITIALIZED, which once made every u9.exe hook skip itself when MemoryMap's
+// install_api ran first (2026-11-17).
+bool ready() {
+  static const bool ok = [] {
+    const MH_STATUS st = MH_Initialize();
+    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) U9R_LOG("hook: MH_Initialize failed (%d)", int(st));
+    return st == MH_OK || st == MH_ERROR_ALREADY_INITIALIZED;
+  }();
+  return ok;
+}
+
 bool install(uintptr_t addr, const uint8_t* expect, size_t expect_len, void* detour, void** original,
              const char* name) {
-  static bool initialized = MH_Initialize() == MH_OK;
   auto* target = reinterpret_cast<void*>(addr);
-  if (!initialized || IsBadReadPtr(target, expect_len) || std::memcmp(target, expect, expect_len) != 0) {
+  if (!ready()) {
+    U9R_LOG("hook: %s at %08x skipped (MinHook not initialized)", name, unsigned(addr));
+    return false;
+  }
+  if (IsBadReadPtr(target, expect_len) || std::memcmp(target, expect, expect_len) != 0) {
     U9R_LOG("hook: %s at %08x skipped (unexpected code)", name, unsigned(addr));
     return false;
   }
@@ -23,6 +38,15 @@ bool install(uintptr_t addr, const uint8_t* expect, size_t expect_len, void* det
     return false;
   }
   U9R_LOG("hook: %s at %08x installed", name, unsigned(addr));
+  return true;
+}
+
+bool install_api(void* target, void* detour, void** original, const char* name) {
+  if (!ready() || !target || MH_CreateHook(target, detour, original) != MH_OK || MH_EnableHook(target) != MH_OK) {
+    U9R_LOG("hook: %s failed", name);
+    return false;
+  }
+  U9R_LOG("hook: %s installed", name);
   return true;
 }
 

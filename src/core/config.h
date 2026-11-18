@@ -319,6 +319,7 @@ struct Config {
   int crash_dump = 1;  // [Debug] CrashDump: minidump on a fatal exception (0 off, 1 small, 2 full memory).
   int dump_key = 0x13;  // [Debug] DumpKey: full-memory snapshot of the live process (0x13 = Pause); 0 = off.
   int actor_check_s = 0;  // [Debug] ActorCheck: seconds between actor consistency scans (actor_check.cpp); 0 = off.
+  bool memory_map = false;  // [Debug] MemoryMap: address space by owner with each memory line (memory_log.cpp).
   int memory_log_s = 60;  // [Debug] MemoryLog: seconds between memory lines (memory_log.cpp); 0 = off.
   bool trace_conversation = false;  // [Debug] TraceConversation: conversation/freeze state changes (strafe.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.

@@ -40,7 +40,7 @@ cmake --preset x86
 cmake --build --preset x86-release
 ```
 
-After any HLSL change also run `python tools/shader_check.py` (shaders compile at runtime; this catches errors without starting the game). Diagnostic tools and what each one answers: `docs/RE_NOTES.md` "Diagnostics and test methods".
+Before every user test run `tools\check.ps1 -Deploy` (build + shader check + static checks + deploy); after every user session run `python tools/logcheck.py` before drawing any conclusion. After any HLSL change also run `python tools/shader_check.py` (shaders compile at runtime; this catches errors without starting the game). Diagnostic tools and what each one answers: `docs/RE_NOTES.md` "Diagnostics and test methods".
 
 `cmake` lives at `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe` (not on PATH).
 

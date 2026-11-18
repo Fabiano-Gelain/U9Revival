@@ -127,6 +127,27 @@ void patch_call(uintptr_t site, void (*fn)()) {
   hook::write(site, code, sizeof(code));
 }
 
+// UI hover update 0x5cd7e5 calls the hit test 0x5c4890 and links its result into a list
+// ([result+0x18], 0x5e0c00) without a null check. Stock confines the cursor to 0..639, where at
+// least the root widget is hit; our widescreen cursor reaches -106..745 and a point in the side
+// bars hits nothing: crash at 0x5e0c00 reading [0x20] while looting a corpse (minidump
+// 2026-11-17: mouse event x -14, y 421). A null result now takes the "hover unchanged" exit
+// 0x5cd8bb; the other three callers of 0x5c4890 already check for null.
+const void* g_hover_back = reinterpret_cast<const void*>(0x5cd7f1);    // je 0x5cd8bb (same hover)
+const void* g_hover_same = reinterpret_cast<const void*>(0x5cd8bb);
+__declspec(naked) void hover_null_check() {
+  __asm {
+    mov ebx, eax
+    test ebx, ebx
+    jz none
+    mov eax, dword ptr [ebp + 0x24]
+    cmp ebx, eax
+    jmp g_hover_back
+  none:
+    jmp g_hover_same
+  }
+}
+
 bool install_ui_patches() {
   struct Site {
     uintptr_t addr;
@@ -160,6 +181,12 @@ bool install_ui_patches() {
   std::memcpy(jmp + 1, &rel, 4);
   hook::write(0x499085, jmp, sizeof(jmp));
   U9R_LOG("patch: UI centering applied");
+  // mov ebx, eax; mov eax, [ebp+0x24]; cmp ebx, eax (then je 0x5cd8bb at 0x5cd7f1)
+  static const uint8_t k_hover[] = {0x8b, 0xd8, 0x8b, 0x45, 0x24, 0x3b, 0xd8};
+  uint8_t hover[7] = {0xe9, 0, 0, 0, 0, 0x90, 0x90};
+  rel = int32_t(reinterpret_cast<uintptr_t>(&hover_null_check) - (0x5cd7ea + 5));
+  std::memcpy(hover + 1, &rel, 4);
+  hook::patch(0x5cd7ea, k_hover, hover, "UI hover null hit (0x5cd7ea)");
   return true;
 }
 

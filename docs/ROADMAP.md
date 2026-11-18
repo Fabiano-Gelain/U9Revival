@@ -70,7 +70,7 @@ Stability
 - [ ] Decision (user, only if the measurement shows pressure): large-address-aware through a patched copy of u9.exe started by the launcher (the original is never modified)
 
 Regression protection
-- [ ] `tools/check.ps1`: build + `shader_check` + static checks in one command, run before every user test
+- [x] `tools/check.ps1`: build + `shader_check` + static checks in one command, run before every user test
 - [ ] Hook integrity: every patch checks the original bytes at install; on a mismatch (another u9.exe build) it disables itself and logs instead of patching
 - [ ] Offline image tests: record the Glide call stream of representative frames (town, tavern, church, beach, swamp, under water, journal) and replay it through the DLL in a small test host, compared against reference images with a tolerance (no game needed)
 - [ ] Verify modes for the exact engine patches (like `VerifyMeshPath`): CollisionShortcut contact lists and the other replacements compared against the stock path, opt-in before each release

@@ -7,6 +7,11 @@ namespace u9r::memory_log {
 // Called once per frame.
 void frame();
 
+// [Debug] MemoryMap=1: hooks NtAllocateVirtualMemory from DllMain so each memory line is followed by
+// the address space split by type and owner (image per module, mapped per file, private per
+// allocating module). Opt-in diagnostic.
+void install();
+
 // The same line once more at grSstWinClose (peaks of the whole session).
 void final_report();
 
