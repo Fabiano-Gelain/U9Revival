@@ -109,11 +109,12 @@ void apply_lod_scale() {
   done = true;
   const float k = config().lod_distance_scale, kt = config().terrain_lod_scale;
   auto* text = reinterpret_cast<char*>(kLodScaleText);
-  // Integrity: the text is LODScale as u9.exe read it from Options.ini (digits), the thresholds are
-  // u9.exe's constants 3072/5120/6144; anything else means another u9.exe build.
+  // Integrity: the text is LODScale as u9.exe read it from Options.ini (a number; the shipped INI has
+  // "1.0", which the camera ctor atoi's to 1), the thresholds are u9.exe's constants 3072/5120/6144;
+  // anything else means another u9.exe build.
   const size_t len = strnlen(text, 8);
-  bool text_ok = len > 0 && len < 8;
-  for (size_t i = 0; i < len; ++i) text_ok = text_ok && text[i] >= '0' && text[i] <= '9';
+  bool text_ok = len > 0 && len < 8 && text[0] >= '0' && text[0] <= '9';
+  for (size_t i = 0; i < len; ++i) text_ok = text_ok && ((text[i] >= '0' && text[i] <= '9') || text[i] == '.');
   static const float kStockTerrainLod[3] = {3072.0f, 5120.0f, 6144.0f};
   if (!text_ok || std::memcmp(reinterpret_cast<void*>(kTerrainLodThresholds), kStockTerrainLod, sizeof kStockTerrainLod) != 0) {
     U9R_LOG("draw distance: LOD scale skipped (unexpected data at 0x990efc / 0x74ce58)");

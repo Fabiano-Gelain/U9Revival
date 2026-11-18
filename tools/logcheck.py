@@ -69,7 +69,7 @@ def main():
     problems = []
     print('session: %d lines, %.1f min' % (len(lines), (times[-1] - times[0]) / 60000 if times else 0))
 
-    skipped = [l for l in lines if re.search(r'\] (hook|patch|strafe)[^\n]*(skipped|failed)', l)]
+    skipped = [l for l in lines if re.search(r'\] (hook|patch|strafe|draw distance|camera|input)[^\n]*(skipped|failed)', l)]
     if skipped:
         problems.append('%d hooks/patches not installed' % len(skipped))
         for l in skipped[:10]:

@@ -103,7 +103,7 @@ bool Renderer::post_init() {
               {"ps_ssao_depth", nullptr, &ps_ssao_depth_},     {"ps_ssao_depth", ms, &ps_ssao_depth_ms_},
               {"ps_hbao_depth", nullptr, &ps_hbao_depth_},     {"ps_hbao_depth", ms, &ps_hbao_depth_ms_},
               {"ps_xegtao_depth", nullptr, &ps_xg_depth_},     {"ps_xegtao_depth", ms, &ps_xg_depth_ms_},
-              {"ps_xegtao_resolve", nullptr, &ps_xg_resolve_},
+              {"ps_xegtao_resolve", nullptr, &ps_xg_resolve_}, {"ps_xegtao_accum", nullptr, &ps_xg_accum_},
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
               {"ps_gtao", nullptr, &ps_gtao_},                 {"ps_contact", nullptr, &ps_contact_},
               {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},

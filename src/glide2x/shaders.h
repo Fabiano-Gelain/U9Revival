@@ -1790,7 +1790,7 @@ cbuffer Taa : register(b8) {
   float4 t_screen;                   // game px per target px (x, y), game height if lower-left origin, w: Voodoo depth
   float4 t_size;                     // target w, h, 1 / w, 1 / h
   float4 t_jit;                      // xy: this frame's jitter (target px), z: history weight, w: history valid
-  float4 t_depth;                    // x: oow scale (far / 65535)
+  float4 t_depth;                    // x: oow scale (far / 65535), y: XeGTAO history valid, z: its weight
 };
 Texture2D<float4> t_color : register(t26);
 Texture2D<float4> t_hist : register(t27);
@@ -1811,7 +1811,7 @@ float taa_depth(int2 p) {
 
 // Unjittered target position u (px) at camera depth d (0 = direction only) -> its position in the
 // previous frame (px); false when it was behind that camera.
-bool taa_reproject(float2 u, float d, out float2 prev) {
+bool taa_reproject_d(float2 u, float d, out float2 prev, out float prev_d) {
   float2 g = u * t_screen.xy;
   if (t_screen.z != 0) g.y = t_screen.z - g.y;
   float3 ray = float3((g.x - t_proj.z) / t_proj.x, 1.0, (t_proj.w - g.y) / t_proj.y);
@@ -1824,11 +1824,58 @@ bool taa_reproject(float2 u, float d, out float2 prev) {
     q = float3(dot(t_prev0.xyz, w), dot(t_prev1.xyz, w), dot(t_prev2.xyz, w));
   }
   prev = u;
+  prev_d = q.y;
   if (q.y <= 1e-3) return false;
   float2 gp = float2(t_pproj.x * q.x / q.y + t_pproj.z, t_pproj.w - t_pproj.y * q.z / q.y);
   if (t_screen.z != 0) gp.y = t_screen.z - gp.y;
   prev = gp / t_screen.xy;
   return true;
+}
+bool taa_reproject(float2 u, float d, out float2 prev) {
+  float pd;
+  return taa_reproject_d(u, d, prev, pd);
+}
+
+// XeGTAO temporal accumulation (xegtao.cpp, [Post] XeGtaoHistory). XeGTAO's noise cycles over 64
+// frames, which the image TAA (~10-frame history, neighborhood clip) never fully averages: a static
+// crawl in AO gradients (video std map 2026-11-18). The AO keeps a longer history of its own,
+// reprojected like the TAA, dropped where the stored depth differs from the reprojected one and
+// clamped to the current 3x3 AO range so moving contact shadows do not trail.
+Texture2D<float2> p_xg_hist : register(t31);  // x: accumulated AO, y: camera depth (0 = none)
+Texture2D<float> p_xg_raw : register(t32);    // ps_xegtao_depth output: -1 / camera depth
+struct XgAccumOut {
+  float ao : SV_Target0;
+  float2 hist : SV_Target1;
+};
+XgAccumOut ps_xegtao_accum(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
+  int2 p = int2(pos.xy);
+  float cur = p_xegtao.Load(int3(p, 0)) / 255.0;
+  float d = -1.0 / p_xg_raw.Load(int3(p, 0));
+  XgAccumOut o;
+  o.ao = cur;
+  o.hist = float2(cur, 0.0);
+  if (!(d > 0.0 && d < 6e4)) return o;  // Sky / water / no-fx are stored at 1e6; float16 tops at 65504.
+  o.hist.y = d;
+  if (t_depth.y == 0 || t_cam.w == 0) return o;
+  float2 un = pos.xy - t_jit.xy, prev;
+  float pd;
+  if (!taa_reproject_d(un, d, prev, pd)) return o;
+  int2 hp = int2(floor(pos.xy - (un - prev)));
+  if (any(hp < 0) || any(hp >= int2(t_size.xy))) return o;
+  float2 h = p_xg_hist.Load(int3(hp, 0));
+  if (abs(h.y - pd) > 0.03 * pd) return o;
+  float lo = cur, hi = cur;
+  int2 m = int2(t_size.xy) - 1;
+  [unroll] for (int y = -1; y <= 1; ++y) {
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      float v = p_xegtao.Load(int3(clamp(p + int2(x, y), 0, m), 0)) / 255.0;
+      lo = min(lo, v);
+      hi = max(hi, v);
+    }
+  }
+  o.ao = lerp(cur, clamp(h.x, lo, hi), t_depth.z);
+  o.hist.x = o.ao;
+  return o;
 }
 
 float3 to_ycocg(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * (c.r - c.b), 0.5 * c.g - 0.25 * (c.r + c.b)); }

@@ -627,6 +627,7 @@ class Renderer {
   Com<ID3D11PixelShader> ps_hbao_depth_, ps_hbao_depth_ms_;
   // Intel XeGTAO (xegtao.cpp, SsaoMode=xegtao): compute passes at full resolution into ao_[0].ao.
   bool xegtao_run();
+  bool xegtao_accumulate();
   bool xg_failed_ = false;
   UINT xg_w_ = 0, xg_h_ = 0;
   Com<ID3D11Texture2D> xg_raw_, xg_depth_, xg_ao_[2], xg_edges_, xg_final_;
@@ -636,7 +637,7 @@ class Renderer {
   Com<ID3D11ComputeShader> cs_xg_prefilter_, cs_xg_main_, cs_xg_denoise_, cs_xg_denoise_last_;
   Com<ID3D11Buffer> cb_xg_;
   Com<ID3D11SamplerState> xg_point_clamp_;
-  Com<ID3D11PixelShader> ps_xg_depth_, ps_xg_depth_ms_, ps_xg_resolve_;
+  Com<ID3D11PixelShader> ps_xg_depth_, ps_xg_depth_ms_, ps_xg_resolve_, ps_xg_accum_;
   bool interior() const;  // Camera in an interior portal space (post.cpp).
   mutable uint32_t interior_frame_ = 0;  // Last frame the camera was in a space (interior() hold).
   mutable bool interior_seen_ = false;
@@ -656,6 +657,11 @@ class Renderer {
   FxTarget taa_hist_[2];
   Com<ID3D11PixelShader> ps_taa_, ps_taa_ms_;
   Com<ID3D11Buffer> cb_taa_;
+  bool taa_upload(float ao_valid, float ao_weight, bool* cam);
+  // XeGTAO's own temporal history (R16G16F: AO, camera depth), read one / write the other.
+  FxTarget xg_hist_[2];
+  int xg_hist_cur_ = 0;
+  bool xg_hist_valid_ = false;
   int taa_cur_ = 0;
   bool taa_hist_valid_ = false;
   bool taa_world_prev_ = false;   // The previous frame drew the 3D world: this one is jittered.

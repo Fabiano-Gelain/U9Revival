@@ -171,10 +171,61 @@ bool Renderer::xegtao_run() {
   }
   ctx_->CSSetShader(nullptr, nullptr, 0);
 
-  // Final term -> ao_[0].ao (R8_UNORM) for the composite.
+  // Final term -> ao_[0].ao (R8_UNORM) for the composite; with TAA through the AO's own history.
   ctx_->PSSetShaderResources(30, 1, xg_final_srv_.GetAddressOf());
-  post_pass(ao_[0].ao_rtv.Get(), ps_xg_resolve_.Get(), nullptr);
+  if (!xegtao_accumulate()) {
+    xg_hist_valid_ = false;
+    post_pass(ao_[0].ao_rtv.Get(), ps_xg_resolve_.Get(), nullptr);
+  }
   ctx_->PSSetShaderResources(30, 1, no_srv);
+  return true;
+}
+
+// ps_xegtao_accum: the final term blended into a longer history than the image TAA's (shaders.h).
+// Only on jittered world frames, when the noise index changes every frame (cfg.taa).
+bool Renderer::xegtao_accumulate() {
+  const Config& cfg = config();
+  if (!cfg.taa || cfg.xegtao_history <= 0.0f || !ps_xg_accum_ || !cb_taa_ || !proj_valid_ || !taa_jittered_) return false;
+  D3D11_TEXTURE2D_DESC have{};
+  if (xg_hist_[0].tex) xg_hist_[0].tex->GetDesc(&have);
+  if (!xg_hist_[0].rtv || have.Width != rt_w_ || have.Height != rt_h_) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = rt_w_;
+    td.Height = rt_h_;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    for (auto& h : xg_hist_) {
+      h = FxTarget{};
+      if (FAILED(device_->CreateTexture2D(&td, nullptr, &h.tex)) ||
+          FAILED(device_->CreateRenderTargetView(h.tex.Get(), nullptr, &h.rtv)) ||
+          FAILED(device_->CreateShaderResourceView(h.tex.Get(), nullptr, &h.srv))) {
+        U9R_LOG("xegtao: history %ux%u failed, no AO accumulation", rt_w_, rt_h_);
+        xg_hist_[0] = xg_hist_[1] = FxTarget{};
+        return false;
+      }
+    }
+    xg_hist_valid_ = false;
+    U9R_LOG("xegtao: AO history %ux%u, weight %.2f", rt_w_, rt_h_, cfg.xegtao_history);
+  }
+  bool cam = false;
+  if (!taa_upload(xg_hist_valid_ ? 1.0f : 0.0f, cfg.xegtao_history, &cam)) return false;
+  const FxTarget& out = xg_hist_[xg_hist_cur_];
+  const FxTarget& hist = xg_hist_[xg_hist_cur_ ^ 1];
+  ID3D11RenderTargetView* rtv[2] = {ao_[0].ao_rtv.Get(), out.rtv.Get()};
+  ctx_->OMSetRenderTargets(2, rtv, nullptr);
+  ctx_->PSSetShader(ps_xg_accum_.Get(), nullptr, 0);
+  ctx_->PSSetConstantBuffers(8, 1, cb_taa_.GetAddressOf());
+  ID3D11ShaderResourceView* srv[2] = {hist.srv.Get(), xg_raw_srv_.Get()};
+  ctx_->PSSetShaderResources(31, 2, srv);
+  ctx_->Draw(3, 0);
+  ID3D11ShaderResourceView* none[2] = {};
+  ctx_->PSSetShaderResources(31, 2, none);
+  ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+  xg_hist_cur_ ^= 1;
+  xg_hist_valid_ = true;
   return true;
 }
 

@@ -91,6 +91,8 @@ struct Config {
   // which darkened the sides of the characters' legs); XeGtaoPower: final AO curve (XeGTAO default 2.2).
   float xegtao_thin = 0.7f;
   float xegtao_power = 2.2f;
+  // [Post] XeGtaoHistory: weight of XeGTAO's own temporal history with TAA on (0 = off; 0.95 ~ 20 frames).
+  float xegtao_history = 0.95f;
   float ssao_thickness = 0.7f;  // [Post] SsaoThickness: GTAO thin-occluder compensation (0 = off, 0..4).  // [Post] SsaoMode: gtao (1, horizon-based) or classic (0, hemisphere kernel).
   float ssao_max_screen = 0.5f;
   // [Post] GlobalIllumination: one screen-space diffuse bounce (0 = off, up to 3), gathered over

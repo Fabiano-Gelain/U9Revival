@@ -101,25 +101,14 @@ void Renderer::taa_targets() {
   U9R_LOG("taa: on, history %ux%u, weight %.2f, msaa %d, scale %d", rt_w_, rt_h_, config().taa_history, msaa_, scale_);
 }
 
-ID3D11ShaderResourceView* Renderer::taa_resolve(ID3D11ShaderResourceView* color) {
+// The Taa constants of this frame into cb_taa_ (camera, both projections, jitter); also used by the
+// XeGTAO accumulation (ao_valid / ao_weight: its own history state and weight).
+bool Renderer::taa_upload(float ao_valid, float ao_weight, bool* cam) {
   const Config& cfg = config();
-  if (!cfg.taa || !color || !cb_taa_ || !taa_hist_[0].rtv || !taa_hist_[1].rtv || !(msaa_ > 1 ? ps_taa_ms_ : ps_taa_))
-    return color;
-  if (taa_resolved_) return taa_out_ ? taa_out_ : color;
-  taa_resolved_ = true;
-  taa_out_ = nullptr;
-  // Menus, movies and the journal capture: no world, no jitter, nothing to accumulate.
-  if (!proj_valid_ || !taa_jittered_) {
-    if (taa_hist_valid_) ++g_stats.resets;
-    taa_hist_valid_ = false;
-    ++g_stats.passthrough;
-    return color;
-  }
   TaaConstants t{};
-  const bool cam = view_valid_ && invert_rows(view_.m, t.inv);
-  if (cam) std::memcpy(t.cam, view_.pos, sizeof(view_.pos));
-  t.cam[3] = cam && taa_prev_valid_ ? 1.0f : 0.0f;
-  if (!cam) ++g_stats.no_camera;
+  const bool has_cam = view_valid_ && invert_rows(view_.m, t.inv);
+  if (has_cam) std::memcpy(t.cam, view_.pos, sizeof(view_.pos));
+  t.cam[3] = has_cam && taa_prev_valid_ ? 1.0f : 0.0f;
   for (int r = 0; r < 3; ++r) std::memcpy(t.prev[r], taa_prev_view_.m + 4 * r, 4 * sizeof(float));
   std::memcpy(t.proj, view_.proj, sizeof(t.proj));
   std::memcpy(t.pproj, taa_prev_view_.proj, sizeof(t.pproj));
@@ -136,10 +125,33 @@ ID3D11ShaderResourceView* Renderer::taa_resolve(ID3D11ShaderResourceView* color)
   t.jit[2] = cfg.taa_history;
   t.jit[3] = taa_hist_valid_ ? 1.0f : 0.0f;
   t.depth[0] = view_.oow_scale;
+  t.depth[1] = ao_valid;
+  t.depth[2] = ao_weight;
   D3D11_MAPPED_SUBRESOURCE m;
-  if (FAILED(ctx_->Map(cb_taa_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return color;
+  if (FAILED(ctx_->Map(cb_taa_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
   std::memcpy(m.pData, &t, sizeof(t));
   ctx_->Unmap(cb_taa_.Get(), 0);
+  *cam = has_cam;
+  return true;
+}
+
+ID3D11ShaderResourceView* Renderer::taa_resolve(ID3D11ShaderResourceView* color) {
+  const Config& cfg = config();
+  if (!cfg.taa || !color || !cb_taa_ || !taa_hist_[0].rtv || !taa_hist_[1].rtv || !(msaa_ > 1 ? ps_taa_ms_ : ps_taa_))
+    return color;
+  if (taa_resolved_) return taa_out_ ? taa_out_ : color;
+  taa_resolved_ = true;
+  taa_out_ = nullptr;
+  // Menus, movies and the journal capture: no world, no jitter, nothing to accumulate.
+  if (!proj_valid_ || !taa_jittered_) {
+    if (taa_hist_valid_) ++g_stats.resets;
+    taa_hist_valid_ = false;
+    ++g_stats.passthrough;
+    return color;
+  }
+  bool cam = false;
+  if (!taa_upload(0.0f, 0.0f, &cam)) return color;
+  if (!cam) ++g_stats.no_camera;
 
   const FxTarget& out = taa_hist_[taa_cur_];
   const FxTarget& hist = taa_hist_[taa_cur_ ^ 1];

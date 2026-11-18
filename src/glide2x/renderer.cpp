@@ -678,7 +678,8 @@ void Renderer::snapshot() {
     uint32_t min = t.min_filter, mag = t.mag_filter, aniso = 0, mip_blend = 0;
     switch (filter) {
       case Config::Filter::Nearest: min = mag = GR_TEXTUREFILTER_POINT_SAMPLED; break;
-      case Config::Filter::Sharp: min = mag = GR_TEXTUREFILTER_BILINEAR, mip_blend = 1; break;
+      // Anisotropic too: an isotropic mip on grazing ground (roads, slopes) blurred it with distance (s706).
+      case Config::Filter::Sharp: min = mag = GR_TEXTUREFILTER_BILINEAR, mip_blend = 1, aniso = 1; break;
       case Config::Filter::Bilinear: min = mag = GR_TEXTUREFILTER_BILINEAR; break;
       case Config::Filter::Anisotropic: min = mag = GR_TEXTUREFILTER_BILINEAR, aniso = 1; break;
       default: break;
