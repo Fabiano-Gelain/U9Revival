@@ -499,7 +499,19 @@ class Renderer {
   Com<ID3D11Texture2D> world_depth_;
   Com<ID3D11ShaderResourceView> world_depth_srv_;
   bool world_depth_saved_ = false;
+  // Deferred near water (WaterLook=1): its color (the game's, alpha unblended) and its own depth, so the
+  // scene keeps the bed; the composite blends it back and depth_at merges its depth for the post passes.
+  Com<ID3D11Texture2D> water_depth_, water_col_;
+  Com<ID3D11DepthStencilView> water_dsv_;
+  Com<ID3D11RenderTargetView> water_rtv_;
+  Com<ID3D11ShaderResourceView> water_depth_srv_, water_col_srv_;
+  bool water_deferred_ = false;  // Something was drawn into the water targets this frame.
   uint32_t depth_writes_after_ui_ = 0, depth_snapshot_frames_ = 0;
+  // Draw order around the near (translucent) water, for the planned refraction copy: batches after the
+  // first translucent water batch of a frame, by kind, logged every 600 frames with near water.
+  bool water_seen_ = false;
+  uint32_t water_frames_ = 0, after_water_depth_ = 0, after_water_blend_ = 0, after_water_res_ = 0;
+  void water_order_note(const Snapshot& s, bool resident);
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
   Com<ID3D11PixelShader> ps_gtao_, ps_contact_;

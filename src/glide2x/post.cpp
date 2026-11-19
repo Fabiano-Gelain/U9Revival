@@ -50,6 +50,7 @@ struct PostConstants {
   float sky2[4];
   float fx2[4];
   float fx3[4];
+  float wat[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -787,6 +788,12 @@ bool Renderer::post_run() {
   c.sky2[1] = cfg.shadow_fade_end > cfg.shadow_fade_start ? cfg.shadow_fade_end / (2.0f * kShadowDepthRange) : 0.0f;
   c.fx3[0] = cfg.gi_emissive;
   c.fx3[1] = float(scale_);
+  c.fx3[2] = water_deferred_ && cfg.voodoo_depth ? 1.0f : 0.0f;
+  c.fx3[3] = cfg.water_look >= 2 ? 1.0f : 0.0f;
+  c.wat[0] = cfg.water_clarity;
+  c.wat[1] = 0.35f;
+  c.wat[2] = 300.0f;
+  c.wat[3] = 10.0f;
   for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
   c.sun_col[3] = std::log2(float(kFxScale)) + 1.0f;  // Ray mask: one mip under the ray resolution.
   c.fx[0] = float(kFxScale);
@@ -867,8 +874,10 @@ bool Renderer::post_run() {
   ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);  // The depth must not stay bound as DSV while read.
   ID3D11ShaderResourceView* srv[2] = {ms ? scene_ms_srv_.Get() : scene_srv_.Get(), depth_srv_.Get()};
-  ID3D11ShaderResourceView* world_depth = world_depth_saved_ ? world_depth_srv_.Get() : nullptr;
-  ctx_->PSSetShaderResources(37, 1, &world_depth);
+  ID3D11ShaderResourceView* extra_depth[3] = {world_depth_saved_ ? world_depth_srv_.Get() : nullptr,
+                                              water_deferred_ ? water_depth_srv_.Get() : nullptr,
+                                              water_deferred_ ? water_col_srv_.Get() : nullptr};
+  ctx_->PSSetShaderResources(37, 3, extra_depth);
   ctx_->PSSetShaderResources(5, 2, srv);
   ctx_->PSSetShaderResources(10, 1, sky_srv_.GetAddressOf());
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
@@ -1011,7 +1020,7 @@ bool Renderer::post_run() {
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};
   ctx_->PSSetShaderResources(5, 21, none);
-  ctx_->PSSetShaderResources(33, 5, none);
+  ctx_->PSSetShaderResources(33, 7, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -1100,6 +1109,13 @@ void Renderer::post_frame_end() {
               depth_writes_after_ui_, depth_snapshot_frames_);
     depth_writes_after_ui_ = depth_snapshot_frames_ = 0;
   }
+  water_seen_ = false;
+  if (water_frames_ >= 600) {
+    U9R_LOG("water order: %u frames with near translucent water; after its first batch: %u resident, %u depth-writing, "
+            "%u translucent non-water batches",
+            water_frames_, after_water_res_, after_water_depth_, after_water_blend_);
+    water_frames_ = after_water_res_ = after_water_depth_ = after_water_blend_ = 0;
+  }
   view_valid_ = false;
   proj_valid_ = false;
 }
@@ -1108,9 +1124,9 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 7;
+      ssao_debug_ = (ssao_debug_ + 1) % 8;
       static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "sun shadows",
-                                           "contact shadows", "point lights"};
+                                           "contact shadows", "point lights", "reflections"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;

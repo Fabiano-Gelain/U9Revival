@@ -51,7 +51,16 @@ def main():
         print(f"{'OK  ' if ok else 'FAIL'} {entry} {profile} {define}".rstrip() + (f"\n{msg}" if msg and not ok else ''))
     if not sys.argv[1:]:
         failed += check_xegtao(d3d, Macro)
+        failed += check_piece_sizes()
     sys.exit(1 if failed else 0)
+
+
+def check_piece_sizes():
+    # MSVC caps one string literal at 16380 bytes (C2026): each R"hlsl(...)" piece must stay below it.
+    src = open(SRC, encoding='utf-8').read()
+    big = [len(p) for p in re.findall(r'R"hlsl\((.*?)\)hlsl"', src, re.S) if len(p) > 16000]
+    print(f"{'OK  ' if not big else 'FAIL'} raw string pieces <= 16000 chars" + (f": {big}" if big else ''))
+    return 1 if big else 0
 
 
 def check_xegtao(d3d, Macro):

@@ -97,6 +97,9 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"GiDistance", L"8000", buf, MAX_PATH, path);
   c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
   c.gi_water = GetPrivateProfileIntW(L"Post", L"GiWater", 1, path) != 0;
+  c.water_look = std::clamp(int(GetPrivateProfileIntW(L"Post", L"WaterLook", 2, path)), 0, 2);
+  GetPrivateProfileStringW(L"Post", L"WaterClarity", L"1", buf, MAX_PATH, path);
+  c.water_clarity = std::clamp(float(_wtof(buf)), 0.05f, 10.0f);
   GetPrivateProfileStringW(L"Post", L"GiMode", L"bitmask", buf, MAX_PATH, path);
   c.gi_mode = _wcsicmp(buf, L"classic") == 0 ? 0 : 1;
   GetPrivateProfileStringW(L"Post", L"GiThickness", L"60", buf, MAX_PATH, path);

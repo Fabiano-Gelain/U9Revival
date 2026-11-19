@@ -332,6 +332,18 @@ bool Renderer::create_targets(HWND hwnd) {
     device_->CreateShaderResourceView(depth_.Get(), &sv, &depth_srv_);
     if (SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &world_depth_)))
       device_->CreateShaderResourceView(world_depth_.Get(), &sv, &world_depth_srv_);
+    if (SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &water_depth_))) {
+      device_->CreateDepthStencilView(water_depth_.Get(), &dv, &water_dsv_);
+      device_->CreateShaderResourceView(water_depth_.Get(), &sv, &water_depth_srv_);
+    }
+    D3D11_TEXTURE2D_DESC wd = td;
+    wd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    wd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(device_->CreateTexture2D(&wd, nullptr, &water_col_))) {
+      device_->CreateRenderTargetView(water_col_.Get(), nullptr, &water_rtv_);
+      device_->CreateShaderResourceView(water_col_.Get(), nullptr, &water_col_srv_);
+    }
+    water_deferred_ = true;  // Cleared with the scene's first depth clear.
   }
   post_targets();
   taa_targets();
@@ -484,6 +496,9 @@ void Renderer::release_targets() {
   depth_srv_.Reset();
   world_depth_srv_.Reset();
   world_depth_.Reset();
+  water_dsv_.Reset(), water_rtv_.Reset(), water_depth_srv_.Reset(), water_col_srv_.Reset();
+  water_depth_.Reset(), water_col_.Reset();
+  water_deferred_ = false;
   world_depth_saved_ = false;
   scene_ms_srv_.Reset();
   post_.Reset();
@@ -615,6 +630,10 @@ void Renderer::bind_target(int target) {
     D3D11_VIEWPORT vp{taa_jit_[0], taa_jit_[1], float(rt_w_), float(rt_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
     ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), dsv_.Get());
+  } else if (target == 3) {  // Deferred near water: same jittered viewport as the scene.
+    D3D11_VIEWPORT vp{taa_jit_[0], taa_jit_[1], float(rt_w_), float(rt_h_), 0, 1};
+    ctx_->RSSetViewports(1, &vp);
+    ctx_->OMSetRenderTargets(1, water_rtv_.GetAddressOf(), water_dsv_.Get());
   } else {
     D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
@@ -997,10 +1016,21 @@ void Renderer::flush_verts() {
         ctx_->Draw(chunk, first);
       }
     } else {
+      water_order_note(snap_, false);
       // A world draw that writes depth after the snapshot would be missing from the post passes.
       if (world_depth_saved_ && (snap_.depth & 16)) ++depth_writes_after_ui_;
-      bind_target(1);
-      set_om(blend, depth);
+      // Near water (translucent, the CPU path) into its own targets, unblended: the scene keeps the
+      // bed and what lies under the water; the composite puts the water back (WaterLook).
+      const bool defer = (snap_.c.flags[0] & 1024) && blended && water_rtv_ && config().water_look && post_active() &&
+                         world_drawing_ && !underwater_;
+      if (defer) {
+        bind_target(3);
+        set_om(opaque_.Get(), depth);
+        water_deferred_ = true;
+      } else {
+        bind_target(1);
+        set_om(blend, depth);
+      }
       ctx_->Draw(chunk, first);
       if (fx_tile) fx_mask_draw(chunk, first);
     }
@@ -1403,8 +1433,17 @@ void Renderer::water_draw(WaterConstants& c, int count) {
   ctx_->VSSetConstantBuffers(3, 1, cb_water_.GetAddressOf());
   ID3D11ShaderResourceView* srv[4] = {water_srv_[0].Get(), water_srv_[1].Get(), water_srv_[2].Get(), water_srv_[3].Get()};
   ctx_->VSSetShaderResources(4, 4, srv);
-  bind_target(1);
-  set_om(blend, depth);
+  // The far (opaque) water goes to the deferred water targets too (WaterLook 2): the terrain under it
+  // was drawn first, so the new look reaches the distance (user 2026-11-19: far away the pond was the
+  // game's water again).
+  if (config().water_look >= 2 && water_rtv_ && post_active() && world_drawing_ && !underwater_) {
+    bind_target(3);
+    set_om(opaque_.Get(), depth);
+    water_deferred_ = true;
+  } else {
+    bind_target(1);
+    set_om(blend, depth);
+  }
   ctx_->DrawInstanced(6, UINT(count) * c.info[1], 0, 0);
   pipeline_bound_ = false;  // Input layout and vertex shader changed: rebind on the next draw.
 }
@@ -1484,6 +1523,21 @@ uint32_t Renderer::res_instance(const ResInstance& inst) {
   if (inst.fade_on != 0.0f && inst.fade_start > 0.0f) object_fade_start_ = inst.fade_start;
   res_inst_cpu_.push_back(inst);
   return uint32_t(res_inst_cpu_.size() - 1);
+}
+
+void Renderer::water_order_note(const Snapshot& s, bool resident) {
+  if (!world_drawing_) return;
+  const bool blended = (s.blend & 0xffff) != (GR_BLEND_ONE | (GR_BLEND_ZERO << 8));
+  const bool water = (s.c.flags[0] & 1024) != 0;
+  if (water && blended) {
+    if (!water_seen_) ++water_frames_;
+    water_seen_ = true;
+    return;
+  }
+  if (!water_seen_ || water) return;
+  if (resident) ++after_water_res_;
+  else if (s.depth & 16) ++after_water_depth_;
+  else if (blended) ++after_water_blend_;
 }
 
 void Renderer::res_push(uint32_t tri_base, uint32_t ntri, uint32_t inst, float s_scale, float t_scale) {
@@ -1582,8 +1636,10 @@ void Renderer::flush_res() {
               snap_.c.ac[1], snap_.c.ac[2], snap_.c.ac[3], snap_.c.tc0[0], snap_.c.tc0[2], st_.tmu[0].rgb_func,
               st_.tmu[0].rgb_factor, st_.tmu[0].alpha_func, st_.tmu[0].alpha_factor, st_.tmu[0].rgb_invert,
               st_.tmu[0].alpha_invert, st_.chroma, snap_.c.flags[0]);
-  if (scene_rtv_ && res_ok_ && !snap_.ui && !snap_.backdrop)
+  if (scene_rtv_ && res_ok_ && !snap_.ui && !snap_.backdrop) {
+    water_order_note(snap_, true);
     draw_res_list(snap_, res_st_, res_list_.data(), res_list_.size() / 2);
+  }
   res_list_.clear();
 }
 
@@ -1722,6 +1778,12 @@ void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
     float d = w_mode ? (depth >= 0xfff0 ? 0.0f : 1.0f) : depth / 65535.0f;
     ctx_->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, d, 0);
     scene_clear_depth_ = d;
+    if (water_deferred_ && water_dsv_) {
+      float none[4] = {};
+      ctx_->ClearDepthStencilView(water_dsv_.Get(), D3D11_CLEAR_DEPTH, d, 0);
+      ctx_->ClearRenderTargetView(water_rtv_.Get(), none);
+      water_deferred_ = false;
+    }
   }
 }
 

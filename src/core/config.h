@@ -109,6 +109,11 @@ struct Config {
   // [Post] ShadowFadeStart/End: sun shadows fade out as the gap between caster and receiver along the
   // sun ray grows from start to end (world units; end <= start = no fade).
   float shadow_fade_start = 250.0f, shadow_fade_end = 600.0f;
+  // [Post] WaterLook: 2 = near (translucent) water drawn into its own targets (the scene keeps the bed
+  // and everything under it) and shaded in the composite: absorption by the real depth, refraction,
+  // shore foam; 1 = same targets with the game's own blend (A/B); 0 = the game's blend into the scene.
+  int water_look = 2;
+  float water_clarity = 1.0f;  // [Post] WaterClarity: absorption scale (lower = clearer water).
   float gi_thickness = 60.0f;  // [Post] GiThickness: assumed depth of what the bitmask scan sees (world units).
   float gi_history = 0.9f;     // [Post] GiHistory: weight of the bitmask GI's temporal history with TAA on (0 = off).
   float gi_emissive = 4.0f;  // [Post] GiEmissive: how strongly spells, flames and glows light their surroundings (0 = off).

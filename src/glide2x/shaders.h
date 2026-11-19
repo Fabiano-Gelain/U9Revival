@@ -691,20 +691,27 @@ cbuffer Post : register(b5) {
   float4 p_planar;  // x: planar reflection drawn, y: its water height, z: height tolerance, w: depth clear value
   float4 p_sky2;    // xy: shadow fade start / end (caster-receiver gap, light-depth units; y 0 = off), z: fx mask valid, w: world depth copy valid (t37)
   float4 p_fx2;     // x: bitmask GI scale (2; 0 = classic GI), y: noise frame, z: GiThickness, w: actor self-shadow bias (light depth)
-  float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale
+  float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale, z: deferred water drawn (t38/t39), w: water shading (WaterLook 2)
+  float4 p_wat;     // x: WaterClarity (absorption scale), y: refraction strength, z: refraction path cap, w: path where the water fully appears
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
 Texture2DMS<float> p_depth : register(t6);
 Texture2DMS<float> p_world_depth : register(t37);
+Texture2DMS<float> p_water_depth : register(t38);
+Texture2DMS<float4> p_water_col : register(t39);
 float depth_live(int2 p) { return p_depth.Load(p, 0); }
 float depth_world(int2 p) { return p_world_depth.Load(p, 0); }
+float depth_water(int2 p) { return p_water_depth.Load(p, 0); }
 #else
 Texture2D<float4> p_scene : register(t5);
 Texture2D<float> p_depth : register(t6);
 Texture2D<float> p_world_depth : register(t37);
+Texture2D<float> p_water_depth : register(t38);
+Texture2D<float4> p_water_col : register(t39);
 float depth_live(int2 p) { return p_depth.Load(int3(p, 0)); }
 float depth_world(int2 p) { return p_world_depth.Load(int3(p, 0)); }
+float depth_water(int2 p) { return p_water_depth.Load(int3(p, 0)); }
 #endif
 Texture2D<float> p_ao_tex : register(t7);
 Texture2D<float> p_lin : register(t8);  // Camera depth at AO resolution (ps_ssao_depth), 0 = none.
@@ -741,9 +748,16 @@ float oow_from_depth(float v) {
 // pass, so there the copy taken before the first UI depth write is used (Renderer::world_depth_).
 // The live depth stays everywhere else: ~100 water batches per frame write depth after the HUD at
 // the beach, and a plain copy lost the water surface (AO/GI on the lake bed, user 2026-11-19).
-float depth_at(int2 p) {
+// Deferred near water (p_fx3.z, WaterLook) lives in its own depth: the nearer of it and the scene is
+// what the post passes see (W buffer: larger = nearer, cleared to 0), water mark included.
+float depth_scene(int2 p) {
   float v = depth_live(p);
   [branch] if (p_sky2.w != 0 && oow_from_depth(v) >= 2e-3) v = depth_world(p);
+  return v;
+}
+float depth_at(int2 p) {
+  float v = depth_scene(p);
+  if (p_fx3.z != 0 && p_info.x != 0) v = max(v, depth_water(p));
   return v;
 }
 
@@ -1819,12 +1833,14 @@ float3 point_lights(float3 Pw, float3 Nw) {
 // surface in a cast shadow stays fully shaded whatever its facing. The earlier cast x facing + facing
 // loss made faces turned away inside a building's shadow half as dark as their surroundings (light
 // patches around the boots and on terrain bumps, s410/s415, effects review 2026-11-14).
-float sun_shadow_core(int2 p, out float3 dbg) {
+// bed: the shadow on the bed under deferred water (WaterLook 2) at camera depth d: the surface is
+// transparent there, so the shadow falls on the bed and is absorbed with it (user 2026-11-19: the
+// Avatar's shadow lay on top of the new water).
+float sun_shadow_core(int2 p, float d, bool bed, out float3 dbg) {
   dbg = 0;
-  float d = view_depth(p);
   // Water takes cast shadows (ShadowOnWater): skipping it cut tree shadows along the straight polygon
   // edges of the swamp's semi-solid water sheets (user s468/s470, 2026-11-15).
-  bool water = is_water(p);
+  bool water = is_water(p) || bed;
   if (d <= 0.0 || is_no_fx(p) || (water && p_gi2.w == 0)) return 0.0;
   // InteriorShadow: indoors, the interior's own surfaces are fully in the building's shadow: missing
   // roof casters let brief sun patches onto the church's upper walls and altar (s480 vs s481, 3 s
@@ -1836,6 +1852,7 @@ float sun_shadow_core(int2 p, out float3 dbg) {
   if (d >= p_sh_dir.w) return 0.0;
   float3 P = view_pos(p, d);
   float3 N = shade_normal(p, d, P);
+  if (bed) N = p_inv2.xyz;  // The bed's own normal is hidden behind the water's depth: take world up.
   float facing = saturate(dot(N, p_sh_dir.xyz) * 4.0);
   // Characters (actor mark, only drawn with ActorSelfShadow > 0): no facing shade. Their normals come
   // from the depth buffer, one flat normal per low-poly face, so the body showed its polygons as
@@ -1873,7 +1890,8 @@ float sun_shadow_core(int2 p, out float3 dbg) {
   return cast;
 }
 
-float sun_shadow(int2 p, out float3 dbg) { return sun_shadow_core(p, dbg); }
+float sun_shadow(int2 p, out float3 dbg) { return sun_shadow_core(p, view_depth(p), false, dbg); }
+float sun_shadow_d(int2 p, float d, bool bed, out float3 dbg) { return sun_shadow_core(p, d, bed, dbg); }
 
 )hlsl" R"hlsl(
 // Darkening the shadows apply at p (c' = c (1 - kk) before fog), from the sun/interior term k, with the
@@ -1936,6 +1954,78 @@ float4 ps_bloom_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Tar
   return float4(c * w, 1);
 }
 
+)hlsl" R"hlsl(
+// ---- Deferred near water shading ([Post] WaterLook 2; post.cpp, renderer.cpp target 3). The scene
+// holds the bed and everything under the water, water_col_/water_depth_ the game's water layer. The
+// light that crosses the water: the bed seen through the rippled surface (refraction, the ripples
+// SSR reflects with), absorbed per channel along the real water path (red first, then green), with
+// the game's own water color as the in-scattered deep color. A ripple-driven foam line was tried and
+// removed: it whitened the game's water sheets lying over barely submerged paths and drew contour
+// rings on shallow beaches (s743, s748). Reflection and sun glint come after, from the SSR/planar term (Fresnel).
+// The far GPU water is deferred too, so the look is the same at every distance.
+float wt_depth(float v) {
+  float o = oow_from_depth(v);
+  return (o > 0.0 && o < 2e-3) ? p_fog.y / o : 0.0;
+}
+float3 wt_lin(float3 c) { return pow(saturate(c), 2.2); }
+
+struct WaterPix {
+  float2 off;  // Refraction offset in target pixels per unit of path (scaled by the thickness).
+  float d;     // Camera depth of the surface at the pixel.
+};
+WaterPix water_pix(int2 p, float surf_v) {
+  WaterPix w;
+  w.d = wt_depth(surf_v);
+  w.off = 0;
+  if (w.d <= 0.0) return w;
+  float3 P = view_pos(p, w.d), V = normalize(P);
+  float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+  float fp = w.d * p_screen.y / p_proj.y / max(abs(dot(V, p_inv2.xyz)), 0.03);
+  float2 sl = ripple_slope(Pw.xy, p_ssr2.w, fp);
+  // World slope -> camera-space shift, projected: px per unit of path at the surface's depth.
+  float3 sc = sl.x * p_inv0.xyz + sl.y * p_inv1.xyz;
+  float focal = p_proj.y / p_screen.y;
+  w.off = float2(sc.x, -sc.z) * (focal / w.d) * p_wat.y;
+  return w;
+}
+
+// Shaded water over sample i of pixel p (wc: the game's water color and alpha there).
+// presence: 0 where the water is only a thin film over the bed, 1 from p_wat.w units of path on. The
+// game's water sheets reach over barely submerged ground and end in straight polygon edges; without
+// this the reflection drew them as grey sheets with polygonal borders (user s751).
+float3 water_shade(int2 p, uint i, WaterPix w, float surf_v, float4 wc, float3 bed_here, float bed_v_here, float bed_k,
+                   out float presence) {
+  float3 game = lerp(bed_here, wc.rgb, wc.a);
+  presence = 1.0;
+  if (w.d <= 0.0) return game;
+  float db = wt_depth(bed_v_here);
+  float path0 = db > 0.0 ? max(db - w.d, 0.0) / max(normalize(view_pos(p, 1.0)).y, 0.05) : 4000.0;
+  // Refracted lookup; it must still land under the water, else the unrefracted bed.
+  int2 q = int2(float2(p) + 0.5 + w.off * min(path0, p_wat.z));
+  q = clamp(q, 0, int2(p_ao2.zw * p_ao2.x) - 1);
+  float3 bed = bed_here;
+  float bv = bed_v_here;
+#ifdef POST_MS
+  float qs = p_depth.Load(q, i), qw = p_water_depth.Load(q, i);
+  if (qw > qs) bed = p_scene.Load(q, i).rgb, bv = qs;
+#else
+  float qs = p_depth.Load(int3(q, 0)), qw = p_water_depth.Load(int3(q, 0));
+  if (qw > qs) bed = p_scene.Load(int3(q, 0)).rgb, bv = qs;
+#endif
+  db = wt_depth(bv);
+  float path = db > 0.0 ? max(db - w.d, 0.0) / max(normalize(view_pos(p, 1.0)).y, 0.05) : 4000.0;
+  // Absorption per world unit (one unit ~ 1.2 cm): coastal water, scaled by WaterClarity.
+  float3 sigma = float3(0.0072, 0.0016, 0.0013) * p_wat.x;
+  float3 T = exp(-sigma * path);
+  float3 deep = wt_lin(wc.rgb) * 0.85;
+  float3 col = wt_lin(bed) * (1.0 - bed_k) * T + deep * (1.0 - T);
+  // No fade into the game's blend: its alpha grows with distance (opaque at ~1270 units), and blending
+  // toward it brought back the old near-opaque sheets with their polygon edges (s751, s752); the far
+  // GPU water is deferred too.
+  presence = smoothstep(0.0, p_wat.w, path0);
+  return pow(col, 1.0 / 2.2);
+}
+)hlsl" R"hlsl(
 float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
   // The scene is already fogged per fragment (ps_main): occlusion and bounce only on what the fog
@@ -1953,14 +2043,51 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     if (dot(N, P) > 0) N = -N;
     return float4(N * 0.5 + 0.5, 1);
   }
+  // Deferred water in front (sample 0): its sun shadow is taken on the bed and absorbed with it.
+  float bed_v = depth_scene(p);
+  bool wpx = p_fx3.w != 0 && p_fx3.z != 0 && depth_water(p) > bed_v;
+  float3 sh_dbg;
+  float sh = p_sh.x > 0 ? sun_shadow_d(p, wpx ? wt_depth(bed_v) : view_depth(p), wpx, sh_dbg) : 0.0;
+  float bed_k = wpx ? sh * p_sh.x : 0.0;
 #ifdef POST_MS
   uint w, h, n;
   p_scene.GetDimensions(w, h, n);
   float4 acc = 0;
-  for (uint i = 0; i < n; ++i) acc += p_scene.Load(p, i);
+  WaterPix wp;
+  bool wp_done = false;
+  float wpres = 0.0;  // Water presence summed over the samples (reflection weight).
+  for (uint i = 0; i < n; ++i) {
+    float4 s = p_scene.Load(p, i);
+    // Deferred near water per sample (antialiased shore): the game's own blend, over the bed.
+    if (p_fx3.z != 0) {
+      float lv = p_depth.Load(p, i);
+      if (p_sky2.w != 0 && oow_from_depth(lv) >= 2e-3) lv = p_world_depth.Load(p, i);
+      float wv = p_water_depth.Load(p, i);
+      if (wv > lv) {
+        float4 wc = p_water_col.Load(p, i);
+        if (p_fx3.w != 0) {
+          if (!wp_done) wp = water_pix(p, wv), wp_done = true;
+          float pres;
+          s.rgb = water_shade(p, i, wp, wv, wc, s.rgb, lv, bed_k, pres);
+          wpres += pres;
+        } else {
+          s.rgb = lerp(s.rgb, wc.rgb, wc.a);
+        }
+      }
+    }
+    acc += s;
+  }
   float4 c = acc / n;
+  wpres /= n;
 #else
   float4 c = p_scene.Load(int3(p, 0));
+  float wpres = 1.0;
+  if (p_fx3.z != 0 && depth_water(p) > depth_scene(p)) {
+    float4 wc = p_water_col.Load(int3(p, 0));
+    float wv = depth_water(p);
+    if (p_fx3.w != 0) c.rgb = water_shade(p, 0, water_pix(p, wv), wv, wc, c.rgb, depth_scene(p), bed_k, wpres);
+    else c.rgb = lerp(c.rgb, wc.rgb, wc.a);
+  }
 #endif
   // The target cursor as drawn: no occlusion, bounce, shadow or bloom on it; in the debug views it shows
   // as "no effect" instead of its own color (it read as part of the GI/shadow terms, s721).
@@ -1976,9 +2103,9 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   } else if (p_info.w == 2) {
     return float4(0, 0, 0, 1);
   }
-  float3 sh_dbg;
-  float sh = p_sh.x > 0 ? sun_shadow(p, sh_dbg) : 0.0;
+)hlsl" R"hlsl(
   if (p_info.w == 4) return float4(p_sh.x > 0 ? sh_dbg : float3(0.2, 0, 0.2), 1);
+  if (wpx) sh = 0.0;  // Already on the bed, under the water.
   if (p_info.w == 5) return float4(p_sh.x > 0 && p_ao3.z != 0 ? contact_at(p).xxx : float3(0.2, 0, 0.2), 1);
   // Translucent draws without depth (glows, fire, particles; fx mask) show the surface behind in the
   // depth buffer: neither its shadow nor its occlusion applies to them.
@@ -2010,6 +2137,14 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   float4 refl = 0;
   if (p_ssr.x > 0 && is_water(p)) {
     refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
+    if (wpx) refl *= wpres;
+  }
+  if (p_info.w == 7) {
+    // Debug: on water the reflected color before Fresnel (red = no reflection term); elsewhere the
+    // planar mirror target at half brightness (purple = no planar pass this frame).
+    float2 suv = (pos.xy / p_ssr2.x) / p_ssr2.yz;
+    if (is_water(p)) return refl.a > 0.002 ? float4(pow(saturate(refl.rgb / refl.a), 1.0 / 2.2), 1) : float4(0.5, 0, 0, 1);
+    return p_planar.x > 0 ? float4(p_planar_col.SampleLevel(p_lin_smp, suv, 0).rgb * 0.5, 1) : float4(0.2, 0, 0.2, 1);
   }
   float3 add = 0;
   if (p_sun.z != 0) {
