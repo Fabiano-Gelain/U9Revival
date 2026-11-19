@@ -18,6 +18,13 @@ src = entry.replace('#include "XeGTAO.h"', read('third_party', 'xegtao', 'XeGTAO
 hlsli = read('third_party', 'xegtao', 'XeGTAO.hlsli').replace('#include "XeGTAO.h"', '')
 # FXC (d3dcompiler_47) rejects swizzles on integer literals ('2.xx'), which DXC accepts.
 hlsli = re.sub(r'(?<![.\w])(\d+)\.(x{2,4})', lambda m: 'uint%d(%s)' % (len(m.group(2)), ', '.join([m.group(1)] * len(m.group(2)))), hlsli)
+# Off-screen samples: the clamp sampler repeats the edge texel there, which XeGTAO projects as real
+# geometry past the border; with the slice directions changing every frame (NoiseIndex) the AO near the
+# screen edges jumped for single frames (video blink count 2026-11-18). Such samples do not occlude.
+anchor = '                // sample horizon cos\n'
+assert hlsli.count(anchor) == 1
+hlsli = hlsli.replace(anchor, '                weight0 *= (lpfloat)all(sampleScreenPos0 == saturate(sampleScreenPos0));\n'
+                      '                weight1 *= (lpfloat)all(sampleScreenPos1 == saturate(sampleScreenPos1));\n' + anchor)
 src = src.replace('#include "XeGTAO.hlsli"', hlsli)
 lines = src.splitlines(keepends=True)
 pieces, cur = [], ''

@@ -493,6 +493,15 @@ class Renderer {
   bool fog_set_ = false;
 
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
+  // The scene depth copied before the first UI-plane depth write of a frame: the HUD, cursor and
+  // dialogs write their depth into the scene (render() ui_depth), which the post passes read as sky.
+  Com<ID3D11Texture2D> world_depth_;
+  Com<ID3D11ShaderResourceView> world_depth_srv_;
+  bool world_depth_saved_ = false;
+  uint32_t depth_writes_after_ui_ = 0, depth_snapshot_frames_ = 0;
+  ID3D11ShaderResourceView* post_depth_srv() const {
+    return world_depth_saved_ ? world_depth_srv_.Get() : depth_srv_.Get();
+  }
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
   Com<ID3D11PixelShader> ps_gtao_, ps_contact_;

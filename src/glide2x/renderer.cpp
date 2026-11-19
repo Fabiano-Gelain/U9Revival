@@ -330,6 +330,8 @@ bool Renderer::create_targets(HWND hwnd) {
     sv.ViewDimension = msaa_ > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
     sv.Texture2D.MipLevels = 1;
     device_->CreateShaderResourceView(depth_.Get(), &sv, &depth_srv_);
+    if (SUCCEEDED(device_->CreateTexture2D(&td, nullptr, &world_depth_)))
+      device_->CreateShaderResourceView(world_depth_.Get(), &sv, &world_depth_srv_);
   }
   post_targets();
   taa_targets();
@@ -480,6 +482,9 @@ void Renderer::release_targets() {
   depth_.Reset();
   dsv_.Reset();
   depth_srv_.Reset();
+  world_depth_srv_.Reset();
+  world_depth_.Reset();
+  world_depth_saved_ = false;
   scene_ms_srv_.Reset();
   post_.Reset();
   post_rtv_.Reset();
@@ -982,11 +987,18 @@ void Renderer::flush_verts() {
       // The HUD also writes depth (a 1/w = 0.0102 plane), which hides the translucent world geometry
       // and the Avatar's shadow that u9.exe draws after it; keep that by writing it into the scene.
       if (ui_depth) {
+        if (!world_depth_saved_ && world_drawing_ && world_depth_srv_ && post_active()) {
+          ctx_->CopyResource(world_depth_.Get(), depth_.Get());
+          world_depth_saved_ = true;
+          ++depth_snapshot_frames_;
+        }
         bind_target(1);
         set_om(depth_only_.Get(), depth);
         ctx_->Draw(chunk, first);
       }
     } else {
+      // A world draw that writes depth after the snapshot would be missing from the post passes.
+      if (world_depth_saved_ && (snap_.depth & 16)) ++depth_writes_after_ui_;
       bind_target(1);
       set_om(blend, depth);
       ctx_->Draw(chunk, first);

@@ -164,7 +164,8 @@ ID3D11ShaderResourceView* Renderer::taa_resolve(ID3D11ShaderResourceView* color)
   ctx_->PSSetShader(msaa_ > 1 ? ps_taa_ms_.Get() : ps_taa_.Get(), nullptr, 0);
   ctx_->PSSetConstantBuffers(8, 1, cb_taa_.GetAddressOf());
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
-  ctx_->PSSetShaderResources(6, 1, depth_srv_.GetAddressOf());
+  ID3D11ShaderResourceView* depth = post_depth_srv();
+  ctx_->PSSetShaderResources(6, 1, &depth);
   ID3D11ShaderResourceView* srv[2] = {color, hist.srv.Get()};
   ctx_->PSSetShaderResources(26, 2, srv);
   ctx_->OMSetBlendState(opaque_.Get(), nullptr, 0xffffffff);

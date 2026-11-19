@@ -49,7 +49,26 @@ def main():
         ok = hr == 0
         failed += not ok
         print(f"{'OK  ' if ok else 'FAIL'} {entry} {profile} {define}".rstrip() + (f"\n{msg}" if msg and not ok else ''))
+    if not sys.argv[1:]:
+        failed += check_xegtao(d3d, Macro)
     sys.exit(1 if failed else 0)
+
+
+def check_xegtao(d3d, Macro):
+    # XeGTAO's compute shaders (xegtao_source.h, compiled by xegtao.cpp) at High (3x3) and Ultra (9x3).
+    src = open(os.path.join(os.path.dirname(SRC), 'xegtao_source.h'), encoding='utf-8').read()
+    code = ''.join(re.findall(r'R"xg\((.*?)\)xg"', src, re.S)).encode()
+    failed = 0
+    for slices, steps in (('3', '3'), ('9', '3')):
+        macros = (Macro * 3)(Macro(b'XG_SLICES', slices.encode()), Macro(b'XG_STEPS', steps.encode()), Macro(None, None))
+        for entry in ('CSPrefilterDepths16x16', 'CSGTAOMain', 'CSDenoisePass', 'CSDenoiseLastPass'):
+            blob, err = ctypes.c_void_p(), ctypes.c_void_p()
+            hr = d3d.D3DCompile(code, len(code), b'xegtao', macros, None, entry.encode(), b'cs_5_0', 1 << 15, 0,
+                                ctypes.byref(blob), ctypes.byref(err))
+            msg = blob_text(err).strip() if err.value else ''
+            failed += hr != 0
+            print(f"{'OK  ' if hr == 0 else 'FAIL'} {entry} cs_5_0 XG_SLICES={slices}" + (f"\n{msg}" if msg and hr else ''))
+    return failed
 
 
 if __name__ == '__main__':

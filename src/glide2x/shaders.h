@@ -767,6 +767,44 @@ bool is_interior(int2 p) {
   return m > 0.15625 && m <= 0.21875;
 }
 bool is_no_fx(int2 p) { return depth_mark(p) >= 0.3125; }
+// Depth of the surface hidden under the target cursor (NO_FX, a world mesh drawn before the terrain
+// with a depth write, mesh_path.cpp cursor_draw): AO treated its pixels as a hole, so the occlusion
+// around and under the star moved with the mouse (user 2026-11-18). 1/depth is linear in screen space
+// across a plane, so the nearest marked-free pixels left and right (or above and below) give the
+// ground under it; 0 when none is found within the search.
+float no_fx_fill(int2 p) {
+  const int kStep = 2, kMax = 96;
+  float iw[4] = {0, 0, 0, 0}, dist[4] = {0, 0, 0, 0};
+  // Only the depth prepasses call this (once per pixel): inlined into view_depth(), which every post
+  // pass calls many times, it made the composite take 4-14 s to compile instead of 0.8 s and the game
+  // sat on a black screen while loading (2026-11-18).
+  [loop] for (int k = 0; k < 4; ++k) {
+    int2 dir = k == 0 ? int2(-1, 0) : k == 1 ? int2(1, 0) : k == 2 ? int2(0, -1) : int2(0, 1);
+    [loop] for (int i = 1; i <= kMax; ++i) {
+      int2 q = p + dir * (i * kStep);
+      float d = view_depth(q);
+      if (d <= 0.0) break;
+      if (!is_no_fx(q)) {
+        iw[k] = 1.0 / d;
+        dist[k] = float(i * kStep);
+        break;
+      }
+    }
+  }
+  // Interpolate only between two sides of the same surface (within 2%): across a silhouette (the
+  // star over a leg in front of the ground, s720) it built a slanted bogus surface that AO darkened.
+  // Otherwise the nearest side's depth.
+  [loop] for (int a = 0; a < 4; a += 2) {
+    if (iw[a] > 0.0 && iw[a + 1] > 0.0 && abs(iw[a] - iw[a + 1]) < 0.02 * max(iw[a], iw[a + 1]))
+      return 1.0 / lerp(iw[a], iw[a + 1], dist[a] / (dist[a] + dist[a + 1]));
+  }
+  float best = 0.0, bd = 1e9;
+  [loop] for (int b = 0; b < 4; ++b) {
+    if (iw[b] > 0.0 && dist[b] < bd) best = iw[b], bd = dist[b];
+  }
+  return best > 0.0 ? 1.0 / best : 0.0;
+}
+
 bool is_actor(int2 p) {
   float m = depth_mark(p);
   return m > 0.03 && m < 0.09;
@@ -781,7 +819,8 @@ float ps_ssao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
   // lower sand, which would read as a roof over the shore. Negative = water, 0 = sky.
   int2 p = int2(pos.xy) * int(p_ao2.x);
   float d = view_depth(p);
-  return is_water(p) || is_no_fx(p) ? -d : d;
+  [branch] if (d > 0.0 && is_no_fx(p)) d = no_fx_fill(p);
+  return is_water(p) ? -d : d;
 }
 
 // HBAO+ input (hbao.cpp): camera depth at full resolution. Sky, water and effects without depth are
@@ -789,7 +828,8 @@ float ps_ssao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 float ps_hbao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
   float d = view_depth(p);
-  return d <= 0.0 || is_water(p) || is_no_fx(p) ? 1e6 : d;
+  [branch] if (d > 0.0 && is_no_fx(p)) d = no_fx_fill(p);
+  return d <= 0.0 || is_water(p) ? 1e6 : d;
 }
 
 // XeGTAO input (xegtao.cpp): -1 / camera depth, which its depth unpack (DepthUnpackConsts 1, 0) turns
@@ -797,7 +837,8 @@ float ps_hbao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 float ps_xegtao_depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
   float d = view_depth(p);
-  return -1.0 / (d <= 0.0 || is_water(p) || is_no_fx(p) ? 1e6 : d);
+  [branch] if (d > 0.0 && is_no_fx(p)) d = no_fx_fill(p);
+  return -1.0 / (d <= 0.0 || is_water(p) ? 1e6 : d);
 }
 // XeGTAO's final term (R8_UINT, visibility x 255) into the AO target the composite reads.
 Texture2D<uint> p_xegtao : register(t30);
@@ -1142,6 +1183,7 @@ float4 ps_gi_color(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   float3 c = 0;
   [unroll] for (int k = 0; k < 4; ++k) {
     int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
+    if (is_no_fx(q)) continue;  // The target cursor's color neither bounces nor blooms.
 #ifdef POST_MS
     c += p_scene.Load(q, 0).rgb;
 #else
@@ -1356,6 +1398,11 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
       float2 e = min(qf, p_ssr2.yz - qf) / (0.1 * p_ssr2.z);
       found = saturate(min(e.x, e.y));
       int2 tp = int2((qf + 0.5) * p_ssr2.x);
+      if (is_no_fx(tp)) {  // The target cursor is not reflected.
+        found = 0.0;
+        prev_t = t;
+        continue;
+      }
 #ifdef POST_MS
       hit = p_scene.Load(tp, 0).rgb;
 #else
@@ -1654,6 +1701,7 @@ float4 ps_bloom_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Tar
   float3 c = 0;
   [unroll] for (int k = 0; k < 4; ++k) {
     int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
+    if (is_no_fx(q)) continue;  // The target cursor's color neither bounces nor blooms.
 #ifdef POST_MS
     c += p_scene.Load(q, 0).rgb;
 #else
@@ -1706,6 +1754,9 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
 #else
   float4 c = p_scene.Load(int3(p, 0));
 #endif
+  // The target cursor as drawn: no occlusion, bounce, shadow or bloom on it; in the debug views it shows
+  // as "no effect" instead of its own color (it read as part of the GI/shadow terms, s721).
+  if (is_no_fx(p)) return p_info.w == 0 ? c : float4(0, 0, 0, 1);
   if (p_gi.x > 0) {
     // The scene only holds albedo x light: the receiver's albedo is guessed from its hue at a mid
     // reflectance, half way to its lit color, so shadowed surfaces still receive bounce light.

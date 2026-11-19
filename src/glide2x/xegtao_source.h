@@ -771,6 +771,8 @@ R"xg(            omega *= screenspaceRadius;
                 lpfloat weight1         = saturate( falloffBase1 * falloffMul + falloffAdd );
 #endif
 
+                weight0 *= (lpfloat)all(sampleScreenPos0 == saturate(sampleScreenPos0));
+                weight1 *= (lpfloat)all(sampleScreenPos1 == saturate(sampleScreenPos1));
                 // sample horizon cos
                 lpfloat shc0 = (lpfloat)dot(sampleHorizonVec0, viewVec);
                 lpfloat shc1 = (lpfloat)dot(sampleHorizonVec1, viewVec);
@@ -840,10 +842,10 @@ R"xg(            omega *= screenspaceRadius;
             bentNormal += localBentNormal;
 #endif
         }
-        visibility /= (lpfloat)sliceCount;
-        visibility = pow( visibility, (lpfloat)consts.FinalValuePower );
 )xg"
-R"xg(        visibility = max( (lpfloat)0.03, visibility ); // disallow total occlusion (which wouldn't make any sense anyhow since pixel is visible but also helps with packing bent normals)
+R"xg(        visibility /= (lpfloat)sliceCount;
+        visibility = pow( visibility, (lpfloat)consts.FinalValuePower );
+        visibility = max( (lpfloat)0.03, visibility ); // disallow total occlusion (which wouldn't make any sense anyhow since pixel is visible but also helps with packing bent normals)
 
 #ifdef XE_GTAO_COMPUTE_BENT_NORMALS
         bentNormal = normalize(bentNormal) ;
@@ -1070,9 +1072,9 @@ void XeGTAO_Denoise( const uint2 pixCoordBase, const GTAOConstants consts, Textu
 #endif
 
         // for diagonals; used by first and second pass
-        weightTL[side] = diagWeight * (edgesC_LRTB[side].x * edgesL_LRTB.z + edgesC_LRTB[side].z * edgesT_LRTB.x);
 )xg"
-R"xg(        weightTR[side] = diagWeight * (edgesC_LRTB[side].z * edgesT_LRTB.y + edgesC_LRTB[side].y * edgesR_LRTB.z);
+R"xg(        weightTL[side] = diagWeight * (edgesC_LRTB[side].x * edgesL_LRTB.z + edgesC_LRTB[side].z * edgesT_LRTB.x);
+        weightTR[side] = diagWeight * (edgesC_LRTB[side].z * edgesT_LRTB.y + edgesC_LRTB[side].y * edgesR_LRTB.z);
         weightBL[side] = diagWeight * (edgesC_LRTB[side].w * edgesB_LRTB.x + edgesC_LRTB[side].x * edgesL_LRTB.w);
         weightBR[side] = diagWeight * (edgesC_LRTB[side].y * edgesR_LRTB.w + edgesC_LRTB[side].w * edgesB_LRTB.y);
 

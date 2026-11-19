@@ -847,7 +847,7 @@ bool Renderer::post_run() {
   ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);  // The depth must not stay bound as DSV while read.
-  ID3D11ShaderResourceView* srv[2] = {ms ? scene_ms_srv_.Get() : scene_srv_.Get(), depth_srv_.Get()};
+  ID3D11ShaderResourceView* srv[2] = {ms ? scene_ms_srv_.Get() : scene_srv_.Get(), post_depth_srv()};
   ctx_->PSSetShaderResources(5, 2, srv);
   ctx_->PSSetShaderResources(10, 1, sky_srv_.GetAddressOf());
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
@@ -1020,6 +1020,13 @@ void Renderer::post_frame_end() {
   planar_frame_end();
   fx_mask_drawn_ = false;
   world_drawing_ = false;
+  world_depth_saved_ = false;
+  if (depth_snapshot_frames_ >= 600) {
+    if (depth_writes_after_ui_)
+      U9R_LOG("post: %u world depth-writing batches after the UI depth snapshot in %u frames", depth_writes_after_ui_,
+              depth_snapshot_frames_);
+    depth_writes_after_ui_ = depth_snapshot_frames_ = 0;
+  }
   view_valid_ = false;
   proj_valid_ = false;
 }
