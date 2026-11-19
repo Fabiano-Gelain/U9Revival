@@ -111,6 +111,9 @@ bool Renderer::post_init() {
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
               {"ps_gi_color", nullptr, &ps_gi_color_},         {"ps_gi_color", ms, &ps_gi_color_ms_},
               {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_},
+              {"ps_gib_prep", nullptr, &ps_gib_prep_},         {"ps_gib_prep", ms, &ps_gib_prep_ms_},
+              {"ps_gib", nullptr, &ps_gib_},                   {"ps_gib_blur", nullptr, &ps_gib_blur_},
+              {"ps_gib_accum", nullptr, &ps_gib_accum_},
               {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_},
               {"ps_main", fxmask, &ps_fx_mask_},
               {"ps_main", fxmask_ms, &ps_fx_mask_ms_}};
@@ -387,6 +390,13 @@ void Renderer::post_targets() {
     fx_target(fx_gi_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   }
   fx_target(fx_gi_col_, fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  gib_w_ = std::max<UINT>(rt_w_ / 2, 1), gib_h_ = std::max<UINT>(rt_h_ / 2, 1);
+  fx_target(gib_col_, gib_w_, gib_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  fx_target(gib_nd_, gib_w_, gib_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  fx_target(gib_raw_, gib_w_, gib_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  for (auto& h : gib_hist_) fx_target(h, gib_w_, gib_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  fx_target(gib_out_, gib_w_, gib_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  gib_hist_valid_ = false;
   // Reflections at half the scene size: at 1/kFxScale they looked blurry (user 2026-11-13).
   ssr_w_ = std::max<UINT>(rt_w_ / 2, 1), ssr_h_ = std::max<UINT>(rt_h_ / 2, 1);
   fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -713,6 +723,9 @@ bool Renderer::post_run() {
   // Off under water: per-face normals of the big terrain triangles showed as facets there.
   const bool gi = cfg.gi > 0.0f && !underwater_ && proj_valid_ && targets && fx_gi_col_.rtv && fx_gi_[0].rtv && fx_gi_[1].rtv &&
                   ps_gi_color_ && ps_gi_color_ms_ && ps_gi_ && ps_gi_blur_;
+  const bool gib = gi && cfg.gi_mode == 1 && gib_col_.rtv && gib_nd_.rtv && gib_raw_.rtv && gib_hist_[0].rtv &&
+                   gib_hist_[1].rtv && gib_out_.rtv && ps_gib_prep_ && ps_gib_prep_ms_ && ps_gib_ && ps_gib_blur_ &&
+                   ps_gib_accum_;
   const bool tone = cfg.tonemap && proj_valid_;
   // Under water (camera below the water height, gpu_water): absorption, caustics and light shafts in
   // place of the sky-based god rays, which need the sun on screen.
@@ -769,6 +782,9 @@ bool Renderer::post_run() {
   c.sun[2] = rays ? 1.0f : 0.0f;
   c.sun[3] = (uw ? cfg.underwater_rays : cfg.god_rays) * sun_strength();
   c.sky2[2] = cfg.fx_mask && fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
+  c.sky2[3] = world_depth_saved_ ? 1.0f : 0.0f;
+  c.sky2[0] = cfg.shadow_fade_start / (2.0f * kShadowDepthRange);
+  c.sky2[1] = cfg.shadow_fade_end > cfg.shadow_fade_start ? cfg.shadow_fade_end / (2.0f * kShadowDepthRange) : 0.0f;
   c.fx3[0] = cfg.gi_emissive;
   c.fx3[1] = float(scale_);
   for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
@@ -779,7 +795,10 @@ bool Renderer::post_run() {
   c.fx_size[0] = float(fx_w_), c.fx_size[1] = float(fx_h_), c.fx_size[2] = float(fx2_w_), c.fx_size[3] = float(fx2_h_);
   c.gi[0] = gi ? cfg.gi : 0.0f;
   c.gi[1] = cfg.gi_radius;
-  c.gi[2] = 0.25f * float(fx_h_);
+  c.gi[2] = gib ? 0.25f * float(gib_h_) : 0.25f * float(fx_h_);
+  c.fx2[0] = gib ? 2.0f : 0.0f;
+  c.fx2[1] = cfg.taa ? float(frame_index_ % 4096) : 0.0f;
+  c.fx2[2] = cfg.gi_thickness;
   c.gi[3] = std::min(cfg.gi_distance, effect_end);
   c.gi2[0] = sky_captured_ && !interior() ? cfg.gi_sky : 0.0f;  // Sky through church windows is not sky light.
   c.gi2[1] = sky_mip_fog_;
@@ -847,7 +866,9 @@ bool Renderer::post_run() {
   ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
   ctx_->OMSetRenderTargets(0, nullptr, nullptr);  // The depth must not stay bound as DSV while read.
-  ID3D11ShaderResourceView* srv[2] = {ms ? scene_ms_srv_.Get() : scene_srv_.Get(), post_depth_srv()};
+  ID3D11ShaderResourceView* srv[2] = {ms ? scene_ms_srv_.Get() : scene_srv_.Get(), depth_srv_.Get()};
+  ID3D11ShaderResourceView* world_depth = world_depth_saved_ ? world_depth_srv_.Get() : nullptr;
+  ctx_->PSSetShaderResources(37, 1, &world_depth);
   ctx_->PSSetShaderResources(5, 2, srv);
   ctx_->PSSetShaderResources(10, 1, sky_srv_.GetAddressOf());
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
@@ -934,7 +955,13 @@ bool Renderer::post_run() {
   }
   post_time(kPmSsr);
   ID3D11ShaderResourceView* gi_srv[2] = {};
-  if (gi) {
+  ID3D11ShaderResourceView* gib_nd_srv = nullptr;
+  if (gib) {
+    if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
+    gib_nd_srv = gib_frame(ms);
+    gi_srv[1] = gib_out_.srv.Get();
+    ctx_->RSSetViewports(1, &fvp);
+  } else if (gi) {
     if (c.sky2[2] != 0.0f) ctx_->PSSetShaderResources(25, 1, fx_mask_.srv.GetAddressOf());
     post_pass(fx_gi_col_.rtv.Get(), ms ? ps_gi_color_ms_.Get() : ps_gi_color_.Get(), nullptr);
     ctx_->OMSetRenderTargets(1, fx_gi_[0].rtv.GetAddressOf(), nullptr);
@@ -973,6 +1000,7 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(9, 1, &rays_srv);
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
   ctx_->PSSetShaderResources(15, 2, gi_srv);
+  ctx_->PSSetShaderResources(35, 1, &gib_nd_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(),
             ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr);
@@ -983,10 +1011,55 @@ bool Renderer::post_run() {
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};
   ctx_->PSSetShaderResources(5, 21, none);
+  ctx_->PSSetShaderResources(33, 5, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
   return true;
+}
+
+// Bitmask GI passes at half the scene size (shaders.h ps_gib_*): inputs, scan, temporal history with
+// TAA on (reprojected with the TAA constants), 3x3 smoothing into gib_out_. Returns the normal/depth
+// input the composite's upsample reads.
+ID3D11ShaderResourceView* Renderer::gib_frame(bool ms) {
+  const Config& cfg = config();
+  D3D11_VIEWPORT vp{0, 0, float(gib_w_), float(gib_h_), 0, 1};
+  ctx_->RSSetViewports(1, &vp);
+  ID3D11RenderTargetView* prep[2] = {gib_col_.rtv.Get(), gib_nd_.rtv.Get()};
+  ctx_->OMSetRenderTargets(2, prep, nullptr);
+  ctx_->PSSetShader(ms ? ps_gib_prep_ms_.Get() : ps_gib_prep_.Get(), nullptr, 0);
+  ctx_->Draw(3, 0);
+  ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+  ID3D11ShaderResourceView* in[2] = {gib_nd_.srv.Get(), gib_col_.srv.Get()};
+  ctx_->PSSetShaderResources(35, 2, in);
+  post_pass(gib_raw_.rtv.Get(), ps_gib_.Get(), nullptr);
+  ID3D11ShaderResourceView* smooth_in = gib_raw_.srv.Get();
+  bool cam = false;
+  if (cfg.taa && cfg.gi_history > 0.0f && taa_jittered_ && cb_taa_ &&
+      taa_upload(0.0f, 0.0f, &cam, gib_hist_valid_ ? cfg.gi_history : 0.0f)) {
+    const FxTarget& out = gib_hist_[gib_cur_];
+    // gib_raw_ is still the bound render target: D3D11 silently drops an SRV of it (all black).
+    ctx_->OMSetRenderTargets(1, out.rtv.GetAddressOf(), nullptr);
+    ID3D11ShaderResourceView* acc[2] = {gib_raw_.srv.Get(), gib_hist_[gib_cur_ ^ 1].srv.Get()};
+    ctx_->PSSetShaderResources(33, 2, acc);
+    ctx_->PSSetConstantBuffers(8, 1, cb_taa_.GetAddressOf());
+    post_pass(out.rtv.Get(), ps_gib_accum_.Get(), nullptr);
+    ID3D11ShaderResourceView* none2[2] = {};
+    ctx_->PSSetShaderResources(33, 2, none2);
+    smooth_in = out.srv.Get();
+    gib_cur_ ^= 1;
+    gib_hist_valid_ = true;
+  } else {
+    gib_hist_valid_ = false;
+  }
+  ctx_->OMSetRenderTargets(1, gib_out_.rtv.GetAddressOf(), nullptr);
+  ctx_->PSSetShaderResources(11, 1, &smooth_in);
+  post_pass(gib_out_.rtv.Get(), ps_gib_blur_.Get(), nullptr);
+  ID3D11ShaderResourceView* none = nullptr;
+  ctx_->PSSetShaderResources(11, 1, &none);
+  ID3D11ShaderResourceView* none2[2] = {};
+  ctx_->PSSetShaderResources(35, 2, none2);
+  return gib_nd_.srv.Get();
 }
 
 void Renderer::post_frame_end() {
@@ -1022,9 +1095,9 @@ void Renderer::post_frame_end() {
   world_drawing_ = false;
   world_depth_saved_ = false;
   if (depth_snapshot_frames_ >= 600) {
-    if (depth_writes_after_ui_)
-      U9R_LOG("post: %u world depth-writing batches after the UI depth snapshot in %u frames", depth_writes_after_ui_,
-              depth_snapshot_frames_);
+    if (depth_writes_after_ui_ && config().trace_post)
+      U9R_LOG("post: %u world depth-writing batches after the UI depth snapshot in %u frames (live depth kept there)",
+              depth_writes_after_ui_, depth_snapshot_frames_);
     depth_writes_after_ui_ = depth_snapshot_frames_ = 0;
   }
   view_valid_ = false;

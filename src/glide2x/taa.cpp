@@ -102,8 +102,9 @@ void Renderer::taa_targets() {
 }
 
 // The Taa constants of this frame into cb_taa_ (camera, both projections, jitter); also used by the
-// XeGTAO accumulation (ao_valid / ao_weight: its own history state and weight).
-bool Renderer::taa_upload(float ao_valid, float ao_weight, bool* cam) {
+// XeGTAO accumulation (ao_valid / ao_weight: its own history state and weight) and the bitmask GI's
+// (gi_weight: 0 = no valid history).
+bool Renderer::taa_upload(float ao_valid, float ao_weight, bool* cam, float gi_weight) {
   const Config& cfg = config();
   TaaConstants t{};
   const bool has_cam = view_valid_ && invert_rows(view_.m, t.inv);
@@ -127,6 +128,7 @@ bool Renderer::taa_upload(float ao_valid, float ao_weight, bool* cam) {
   t.depth[0] = view_.oow_scale;
   t.depth[1] = ao_valid;
   t.depth[2] = ao_weight;
+  t.depth[3] = gi_weight;
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_taa_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
   std::memcpy(m.pData, &t, sizeof(t));
@@ -164,8 +166,7 @@ ID3D11ShaderResourceView* Renderer::taa_resolve(ID3D11ShaderResourceView* color)
   ctx_->PSSetShader(msaa_ > 1 ? ps_taa_ms_.Get() : ps_taa_.Get(), nullptr, 0);
   ctx_->PSSetConstantBuffers(8, 1, cb_taa_.GetAddressOf());
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
-  ID3D11ShaderResourceView* depth = post_depth_srv();
-  ctx_->PSSetShaderResources(6, 1, &depth);
+  ctx_->PSSetShaderResources(6, 1, depth_srv_.GetAddressOf());
   ID3D11ShaderResourceView* srv[2] = {color, hist.srv.Get()};
   ctx_->PSSetShaderResources(26, 2, srv);
   ctx_->OMSetBlendState(opaque_.Get(), nullptr, 0xffffffff);

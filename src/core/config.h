@@ -103,6 +103,14 @@ struct Config {
   float gi_distance = 8000.0f;
   float gi_sky = 0.5f;  // GiSky: weight of the light from samples that reach the open sky (0..2).
   bool gi_water = true;  // [Post] GiWater: water surfaces receive bounce light (never occlude or emit it).
+  // [Post] GiMode: 1 bitmask (visibility-bitmask horizon scan, Therrien et al. 2023, as Blender EEVEE's
+  // fast GI; half resolution, own temporal history), 0 classic (12-sample gather at 1/4 resolution).
+  int gi_mode = 1;
+  // [Post] ShadowFadeStart/End: sun shadows fade out as the gap between caster and receiver along the
+  // sun ray grows from start to end (world units; end <= start = no fade).
+  float shadow_fade_start = 250.0f, shadow_fade_end = 600.0f;
+  float gi_thickness = 60.0f;  // [Post] GiThickness: assumed depth of what the bitmask scan sees (world units).
+  float gi_history = 0.9f;     // [Post] GiHistory: weight of the bitmask GI's temporal history with TAA on (0 = off).
   float gi_emissive = 4.0f;  // [Post] GiEmissive: how strongly spells, flames and glows light their surroundings (0 = off).
   bool shadow_on_water = true;  // [Post] ShadowOnWater: water surfaces receive sun cast shadows.
   // [Post] InteriorShadow: indoors, interior surfaces are fully in shadow (no sun through openings).

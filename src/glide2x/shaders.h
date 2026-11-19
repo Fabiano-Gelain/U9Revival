@@ -689,18 +689,22 @@ cbuffer Post : register(b5) {
   float4 p_ao3;     // x: GTAO thin-occluder compensation, y: contact ray length (world), z: contact shadows on, w: their end (camera depth)
   float4 p_casc[3]; // per cascade: light-space center x, y, 1 / half-size, texel size (world units)
   float4 p_planar;  // x: planar reflection drawn, y: its water height, z: height tolerance, w: depth clear value
-  float4 p_sky2;    // z: fx mask valid; xyw unused
-  float4 p_fx2;     // xyz: unused, w: actor self-shadow bias (light depth)
+  float4 p_sky2;    // xy: shadow fade start / end (caster-receiver gap, light-depth units; y 0 = off), z: fx mask valid, w: world depth copy valid (t37)
+  float4 p_fx2;     // x: bitmask GI scale (2; 0 = classic GI), y: noise frame, z: GiThickness, w: actor self-shadow bias (light depth)
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
 Texture2DMS<float> p_depth : register(t6);
-float depth_at(int2 p) { return p_depth.Load(p, 0); }
+Texture2DMS<float> p_world_depth : register(t37);
+float depth_live(int2 p) { return p_depth.Load(p, 0); }
+float depth_world(int2 p) { return p_world_depth.Load(p, 0); }
 #else
 Texture2D<float4> p_scene : register(t5);
 Texture2D<float> p_depth : register(t6);
-float depth_at(int2 p) { return p_depth.Load(int3(p, 0)); }
+Texture2D<float> p_world_depth : register(t37);
+float depth_live(int2 p) { return p_depth.Load(int3(p, 0)); }
+float depth_world(int2 p) { return p_world_depth.Load(int3(p, 0)); }
 #endif
 Texture2D<float> p_ao_tex : register(t7);
 Texture2D<float> p_lin : register(t8);  // Camera depth at AO resolution (ps_ssao_depth), 0 = none.
@@ -730,6 +734,17 @@ float oow_from_depth(float v) {
   uint e = wf >> 12;
   uint temp = (1u << (31 - e)) | ((~wf & 0xfff) << (19 - e)) | (1u << (18 - e));
   return temp / 4294967296.0;
+}
+
+// Post depth: the live scene depth, except under the HUD, cursor and dialogs. Their UI-plane depth
+// (written into the scene so later translucent world draws stay hidden) read as sky to every post
+// pass, so there the copy taken before the first UI depth write is used (Renderer::world_depth_).
+// The live depth stays everywhere else: ~100 water batches per frame write depth after the HUD at
+// the beach, and a plain copy lost the water surface (AO/GI on the lake bed, user 2026-11-19).
+float depth_at(int2 p) {
+  float v = depth_live(p);
+  [branch] if (p_sky2.w != 0 && oow_from_depth(v) >= 2e-3) v = depth_world(p);
+  return v;
 }
 
 float2 game_xy(float2 px) {
@@ -1287,24 +1302,206 @@ float4 ps_gi_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   return float4(wsum > 0.0 ? sum / wsum : 0.0, 1);
 }
 
+// Bitmask GI targets (half the scene size, p_fx2.x = 2): normal + signed linear depth (negative =
+// water) and the radiance the scan gathers.
+Texture2D<float4> p_gb_nd : register(t35);
+Texture2D<float4> p_gb_col : register(t36);
+
 // Depth-aware bilinear upsample of the bounce light (no bleeding across silhouettes).
+float gi_lowres_depth(int2 q) {
+  if (p_fx2.x == 0) return gi_rdepth(q);
+  float d = p_gb_nd.Load(int3(q, 0)).w;
+  return p_gi2.z != 0 ? abs(d) : d;
+}
 float3 gi_at(int2 p) {
   float d = view_depth(p);
   if (d <= 0.0) return 0;
-  float2 c = (float2(p) + 0.5) / p_fx.x - 0.5;
+  float2 c = (float2(p) + 0.5) / (p_fx2.x != 0 ? p_fx2.x : p_fx.x) - 0.5;
   int2 q = int2(floor(c));
   float2 f = c - q;
   float3 sum = 0;
   float wsum = 0;
   [unroll] for (int k = 0; k < 4; ++k) {
     int2 o = int2(k & 1, k >> 1);
-    float dq = gi_rdepth(q + o);
+    float dq = gi_lowres_depth(q + o);
     float wb = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) + 1e-3;
     float w = dq > 0.0 ? wb * saturate(1.0 - abs(dq - d) / (0.03 * d)) : 0.0;
     sum += p_gi_tex.Load(int3(q + o, 0)).rgb * w;
     wsum += w;
   }
   return wsum > 0.0 ? sum / wsum : 0;
+}
+
+)hlsl" R"hlsl(
+// ---- Bitmask GI ([Post] GiMode=bitmask): screen-space indirect lighting with a visibility bitmask
+// (Therrien, Levesque, Gilet 2023), following Blender EEVEE's fast GI (eevee_fast_gi.bsl.hh): per
+// slice, 32 sectors of the half circle around the normal; each sample covers the sectors between
+// its front face and its back face (front pushed by GiThickness), and only adds light through the
+// sectors no nearer sample covered, so nothing behind an occluder leaks (the classic gather's halos,
+// user 2026-11-18). Runs at half the scene size; the noise changes every frame with TAA and the
+// history (ps_gib_accum) averages it.
+float3 gb_pos(int2 h, float d) { return ray_at(game_xy((float2(h) + 0.5) * 2.0)) * d; }
+
+// Ordered pair of angles in [-pi/2, pi/2] around the normal -> covered sectors (EEVEE
+// angles_to_bitmask: floor start, ceil width; the paper's extra half pi in the width is wrong).
+uint gb_bitmask(float2 theta) {
+  float2 r = saturate(theta * 0.31830989 + 0.5);
+  uint a = uint(floor(32.0 * r.x));
+  uint b = uint(ceil(32.0 * (r.y - r.x)));
+  return ((b < 32u ? 1u << b : 0u) - 1u) << a;
+}
+
+// Half-resolution inputs: radiance (2x2 scene average, emissive effects added as in ps_gi_color, the
+// target cursor left out) and the normal from the linear depth (side with the smaller jump).
+struct GbPrepOut {
+  float4 col : SV_Target0;
+  float4 nd : SV_Target1;
+};
+float gb_lin(int2 h) {
+  int2 q = int2((float2(h) * 2.0 + 1.0) / p_ao2.x);
+  if (any(h < 0) || any(q >= int2(p_ao2.zw))) return 0.0;
+  return p_lin.Load(int3(q, 0));
+}
+GbPrepOut ps_gib_prep(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
+  int2 h = int2(pos.xy);
+  GbPrepOut o;
+  float3 c = 0;
+  float n = 0;
+  [unroll] for (int k = 0; k < 4; ++k) {
+    int2 q = h * 2 + int2(k & 1, k >> 1);
+    if (is_no_fx(q)) continue;
+#ifdef POST_MS
+    float3 s = p_scene.Load(q, 0).rgb;
+#else
+    float3 s = p_scene.Load(int3(q, 0)).rgb;
+#endif
+    if (p_sky2.z != 0 && p_fx3.x > 0) s += p_fx_mask.Load(int3(q, 0)).rgb * p_fx3.x;
+    c += s;
+    n += 1.0;
+  }
+  o.col = float4(n > 0 ? c / n : 0, 1);
+  float sd = gb_lin(h), d = abs(sd);
+  o.nd = float4(0, 0, 0, sd);
+  if (d > 0.0) {
+    float3 P = gb_pos(h, d);
+    float dr = abs(gb_lin(h + int2(1, 0))), dl = abs(gb_lin(h - int2(1, 0)));
+    float du = abs(gb_lin(h - int2(0, 1))), dd = abs(gb_lin(h + int2(0, 1)));
+    bool use_r = dr > 0 && (dl <= 0 || abs(dr - d) < abs(d - dl));
+    bool use_d = dd > 0 && (du <= 0 || abs(dd - d) < abs(d - du));
+    if ((use_r || dl > 0) && (use_d || du > 0)) {
+      float3 tx = use_r ? gb_pos(h + int2(1, 0), dr) - P : P - gb_pos(h - int2(1, 0), dl);
+      float3 ty = use_d ? gb_pos(h + int2(0, 1), dd) - P : P - gb_pos(h - int2(0, 1), du);
+      float3 N = normalize(cross(tx, ty));
+      if (dot(N, P) > 0) N = -N;
+      o.nd.xyz = N;
+    }
+  }
+  return o;
+}
+
+)hlsl" R"hlsl(
+// Cosine-weighted visibility of the sectors left open (EEVEE bitmask_to_occlusion_cosine: the cosine
+// lobe as a 4-piece approximation over the 32 sectors).
+float gb_open_cosine(uint mask) {
+  const float4 w = float4(0.0095061, 0.0270951, 0.0405571, 0.0478421);
+  const uint4 m = uint4(0xF000000Fu, 0x0F0000F0u, 0x00F00F00u, 0x000FF000u);
+  return saturate(1.0 - dot(float4(countbits(uint4(mask, mask, mask, mask) & m)), w));
+}
+
+float gb_ign(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
+
+float4 ps_gib(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 h = int2(pos.xy);
+  float4 nd = p_gb_nd.Load(int3(h, 0));
+  float d = p_gi2.z != 0 ? abs(nd.w) : nd.w;
+  if (d <= 0.0 || d >= p_gi.w || dot(nd.xyz, nd.xyz) < 0.5) return 0;
+  float3 P = gb_pos(h, d), N = nd.xyz, V = -normalize(P);
+  float R = p_gi.y, thick = p_fx2.z;
+  float focal = p_proj.y / (p_screen.y * 2.0);  // Half-resolution px per world unit at depth 1.
+  float rpx = min(R * focal / d, p_gi.z);
+  if (rpx < 2.0) return 0;
+  float n0 = frac(gb_ign(pos.xy) + p_fx2.y * 0.6180340);
+  float n1 = frac(gb_ign(pos.xy + 37.0) + p_fx2.y * 0.7548777);
+  int2 hmax = int2(p_ao2.zw * p_ao2.x * 0.5) - 1;
+  float3 sky = p_gi2.x > 0 ? p_sky.SampleLevel(p_lin_smp, (pos.xy * 2.0) / (p_ao2.zw * p_ao2.x), p_gi2.y).rgb : 0;
+  const int NSL = 2, NST = 8;
+  float3 sum = 0;
+  float wsum = 0;
+  [loop] for (int sl = 0; sl < NSL; ++sl) {
+    // Two slices over half the circle; each traces both sides.
+    float a = (float(sl) + n0) * (3.14159265 / float(NSL));
+    float2 dir = float2(cos(a), sin(a));
+    float3 dir3 = float3(dir.x, 0.0, -dir.y);  // Screen y grows down, camera z up.
+    float3 B = normalize(cross(V, dir3));
+    float3 T = cross(B, V);
+    float3 Np = N - B * dot(N, B);
+    float nlen = length(Np);
+    Np /= max(nlen, 1e-4);
+    float n_angle = (dot(Np, T) < 0.0 ? -1.0 : 1.0) * acos(clamp(dot(Np, V), -1.0, 1.0));
+    uint mask = 0u;
+    float3 ssum = 0;
+    [loop] for (int side = 0; side < 2; ++side) {
+      float2 sdir = side == 0 ? dir : -dir;
+      [loop] for (int j = 0; j < NST; ++j) {
+        float f = (float(j) + n1) / float(NST);
+        float t = 1.0 + f * f * rpx;  // Always cross at least one pixel; denser near the receiver.
+        int2 q = int2(floor(pos.xy + sdir * t));
+        if (any(q < 0) || any(q > hmax)) break;
+        float4 nq = p_gb_nd.Load(int3(q, 0));
+        float dq = nq.w;
+        if (dq <= 0.0) continue;  // Sky (0) or water (negative): neither occludes nor lights.
+        float3 Sf = gb_pos(q, dq);
+        float3 Sb = Sf + normalize(Sf) * thick;
+        // Sphere of radius R around P, clipped along the view axis (camera y), as EEVEE does.
+        float3 lf = (Sf - P) / R, lb = (Sb - P) / R;
+        float md = sqrt(saturate(1.0 - (lf.x * lf.x + lf.z * lf.z)));
+        lf.y = clamp(lf.y, -md, md);
+        lb.y = clamp(lb.y, -md, md);
+        if (lf.y == lb.y) continue;
+        float3 Lf = normalize(lf), Lb = normalize(lb);
+        float2 th = acos(clamp(float2(dot(Lf, V), dot(Lb, V)), -1.0, 1.0));
+        th.y = max(th.x, th.y);
+        th = side == 0 ? th : -th.yx;
+        uint bits = gb_bitmask(th - n_angle);
+        float vis = float(countbits(bits & ~mask)) / 32.0;
+        if (vis > 0.0) {
+          // Back-facing emitters give nothing (EEVEE backface_hit_scale 0); cosine at both ends.
+          float facing = dot(nq.xyz, -Lf);
+          if (facing > 0.0) ssum += p_gb_col.Load(int3(q, 0)).rgb * (vis * facing * saturate(dot(N, Lf)));
+        }
+        mask |= bits;
+      }
+    }
+    // Sky light through the open sectors, as the classic gather took it for samples escaping to the
+    // sky (GiSky; none indoors, where nothing is drawn before the world).
+    if (p_gi2.x > 0) ssum += sky * (p_gi2.x * gb_open_cosine(mask) / 1.5707963);
+    sum += ssum * nlen;
+    wsum += nlen;
+  }
+  // Fully surrounded by radiance c with cosine-facing emitters the slices sum to ~(2 / pi) c.
+  float3 e = wsum > 0.0 ? sum / wsum * 1.5707963 : 0;
+  return float4(e * (1.0 - smoothstep(0.5 * p_gi.w, p_gi.w, d)), 1);
+}
+
+)hlsl" R"hlsl(
+// Depth- and normal-aware 3x3 smoothing of the accumulated bounce (half resolution).
+float4 ps_gib_blur(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 h = int2(pos.xy);
+  float4 nd = p_gb_nd.Load(int3(h, 0));
+  float d = abs(nd.w);
+  if (d <= 0.0) return 0;
+  float3 sum = 0;
+  float wsum = 0;
+  [unroll] for (int y = -1; y <= 1; ++y)
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      int2 q = h + int2(x, y);
+      float4 nq = p_gb_nd.Load(int3(q, 0));
+      float w = abs(nq.w) > 0.0 ? saturate(1.0 - abs(abs(nq.w) - d) / (0.03 * d)) : 0.0;
+      w *= saturate(dot(nq.xyz, nd.xyz) * 2.0 - 1.0) * (x == 0 && y == 0 ? 2.0 : 1.0);
+      sum += p_src.Load(int3(q, 0)).rgb * w;
+      wsum += w;
+    }
+  return float4(wsum > 0.0 ? sum / wsum : 0, 1);
 }
 
 // Screen-space reflections on water at 1/p_fx.x. Water pixels are the negative linear depths
@@ -1564,10 +1761,21 @@ float cascade_cast(int ci, float3 P, float3 off, float bias, float tanv) {
   // by (radius x tan); without it tree trunks, walls and big rocks kept the striped acne the normal
   // offset removed from flat ground (user 2026-11-15). Light depth spans 2 x 8000 units.
   bias += cs.w * (1.0 + rt) * min(tanv, 6.0) / 16000.0;
-  float lit = 0.0;
-  [unroll] for (int k = 0; k < 12; ++k)
-    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), l.z - bias);
-  return 1.0 - lit / 12.0;
+  float lit = 0.0, bsum = 0.0, bn = 0.0;
+  uint sw, shh, sn;
+  p_shadow_map.GetDimensions(sw, shh, sn);
+  [unroll] for (int k = 0; k < 12; ++k) {
+    float2 t = suv + kShadowTaps[k] * r;
+    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(t, ci), l.z - bias);
+    float bd = p_shadow_map.Load(int4(int2(t * float2(sw, shh)), ci, 0));
+    if (bd < l.z - bias) bsum += bd, bn += 1.0;
+  }
+  float sh = 1.0 - lit / 12.0;
+  // Fade with the gap between the casters and the receiver along the sun ray ([Post] ShadowFadeStart/
+  // End): birds over the lake and the low morning sun threw loose black blots onto the water (user
+  // s728-s731, 2026-11-19); what stands on the ground keeps its shadow.
+  if (bn > 0.0 && p_sky2.y > 0.0) sh *= 1.0 - smoothstep(p_sky2.x, p_sky2.y, l.z - bsum / bn);
+  return sh;
 }
 
 // Faces turned from the sun read the map with the lookup pushed toward the sun and their nearest 30
@@ -1927,6 +2135,37 @@ XgAccumOut ps_xegtao_accum(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
   o.ao = lerp(cur, clamp(h.x, lo, hi), t_depth.z);
   o.hist.x = o.ao;
   return o;
+}
+
+// Bitmask GI temporal history (post.cpp, [Post] GiHistory = t_depth.w): half-resolution bounce
+// reprojected like the TAA, dropped where the stored depth differs from the reprojected one (3%),
+// clamped to the current 3x3 range so moving light does not trail. w = depth (0 = none).
+Texture2D<float4> p_gib_raw : register(t33);
+Texture2D<float4> p_gib_hist : register(t34);
+float4 ps_gib_accum(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 h = int2(pos.xy);
+  float3 cur = p_gib_raw.Load(int3(h, 0)).rgb;
+  float d = abs(p_gb_nd.Load(int3(h, 0)).w);
+  if (d <= 0.0) return float4(cur, 0);
+  if (t_depth.w == 0 || t_cam.w == 0) return float4(cur, d);
+  float2 full = pos.xy * 2.0;
+  float2 un = full - t_jit.xy, prev;
+  float pd;
+  if (!taa_reproject_d(un, d, prev, pd)) return float4(cur, d);
+  int2 hp = int2(floor((full - (un - prev)) * 0.5));
+  int2 m = int2(t_size.xy * 0.5) - 1;
+  if (any(hp < 0) || any(hp > m)) return float4(cur, d);
+  float4 hist = p_gib_hist.Load(int3(hp, 0));
+  if (abs(hist.w - pd) > 0.03 * pd) return float4(cur, d);
+  float3 lo = cur, hi = cur;
+  [unroll] for (int y = -1; y <= 1; ++y) {
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      float3 v = p_gib_raw.Load(int3(clamp(h + int2(x, y), 0, m), 0)).rgb;
+      lo = min(lo, v);
+      hi = max(hi, v);
+    }
+  }
+  return float4(lerp(cur, clamp(hist.rgb, lo, hi), t_depth.w), d);
 }
 
 float3 to_ycocg(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * (c.r - c.b), 0.5 * c.g - 0.25 * (c.r + c.b)); }

@@ -494,14 +494,12 @@ class Renderer {
 
   Com<ID3D11ShaderResourceView> depth_srv_, scene_ms_srv_, post_srv_;
   // The scene depth copied before the first UI-plane depth write of a frame: the HUD, cursor and
-  // dialogs write their depth into the scene (render() ui_depth), which the post passes read as sky.
+  // dialogs write their depth into the scene (render() ui_depth); the post passes read this copy only
+  // where the live depth is the UI plane (shaders.h depth_at).
   Com<ID3D11Texture2D> world_depth_;
   Com<ID3D11ShaderResourceView> world_depth_srv_;
   bool world_depth_saved_ = false;
   uint32_t depth_writes_after_ui_ = 0, depth_snapshot_frames_ = 0;
-  ID3D11ShaderResourceView* post_depth_srv() const {
-    return world_depth_saved_ ? world_depth_srv_.Get() : depth_srv_.Get();
-  }
   Com<ID3D11Texture2D> post_;
   Com<ID3D11RenderTargetView> post_rtv_;
   Com<ID3D11PixelShader> ps_gtao_, ps_contact_;
@@ -666,7 +664,15 @@ class Renderer {
   FxTarget taa_hist_[2];
   Com<ID3D11PixelShader> ps_taa_, ps_taa_ms_;
   Com<ID3D11Buffer> cb_taa_;
-  bool taa_upload(float ao_valid, float ao_weight, bool* cam);
+  bool taa_upload(float ao_valid, float ao_weight, bool* cam, float gi_weight = 0.0f);
+  // Bitmask GI (post.cpp, GiMode=bitmask) at half the scene size: radiance + normal/depth inputs, the
+  // raw scan, its temporal history (rgb + depth, read one / write the other) and the smoothed result.
+  FxTarget gib_col_, gib_nd_, gib_raw_, gib_hist_[2], gib_out_;
+  UINT gib_w_ = 0, gib_h_ = 0;
+  int gib_cur_ = 0;
+  bool gib_hist_valid_ = false;
+  ID3D11ShaderResourceView* gib_frame(bool ms);
+  Com<ID3D11PixelShader> ps_gib_prep_, ps_gib_prep_ms_, ps_gib_, ps_gib_blur_, ps_gib_accum_;
   // XeGTAO's own temporal history (R16G16F: AO, camera depth), read one / write the other.
   FxTarget xg_hist_[2];
   int xg_hist_cur_ = 0;

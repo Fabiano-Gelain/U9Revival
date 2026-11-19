@@ -75,6 +75,10 @@ void load_post(Config& c, const wchar_t* path) {
   c.actor_shadows = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"ShadowDistance", L"3500", buf, MAX_PATH, path);
   c.shadow_distance = std::clamp(float(_wtof(buf)), 200.0f, 8000.0f);
+  GetPrivateProfileStringW(L"Post", L"ShadowFadeStart", L"250", buf, MAX_PATH, path);
+  c.shadow_fade_start = std::clamp(float(_wtof(buf)), 0.0f, 16000.0f);
+  GetPrivateProfileStringW(L"Post", L"ShadowFadeEnd", L"600", buf, MAX_PATH, path);
+  c.shadow_fade_end = std::clamp(float(_wtof(buf)), 0.0f, 16000.0f);
   GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"3", buf, MAX_PATH, path);
   c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
   GetPrivateProfileStringW(L"Post", L"ActorSelfShadow", L"60", buf, MAX_PATH, path);
@@ -93,6 +97,12 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"GiDistance", L"8000", buf, MAX_PATH, path);
   c.gi_distance = std::clamp(float(_wtof(buf)), 100.0f, 100000.0f);
   c.gi_water = GetPrivateProfileIntW(L"Post", L"GiWater", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"GiMode", L"bitmask", buf, MAX_PATH, path);
+  c.gi_mode = _wcsicmp(buf, L"classic") == 0 ? 0 : 1;
+  GetPrivateProfileStringW(L"Post", L"GiThickness", L"60", buf, MAX_PATH, path);
+  c.gi_thickness = std::clamp(float(_wtof(buf)), 1.0f, 1000.0f);
+  GetPrivateProfileStringW(L"Post", L"GiHistory", L"0.9", buf, MAX_PATH, path);
+  c.gi_history = std::clamp(float(_wtof(buf)), 0.0f, 0.98f);
   GetPrivateProfileStringW(L"Post", L"GiEmissive", L"10", buf, MAX_PATH, path);
   c.gi_emissive = std::clamp(float(_wtof(buf)), 0.0f, 16.0f);
   c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
