@@ -113,7 +113,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.gi_emissive = std::clamp(float(_wtof(buf)), 0.0f, 16.0f);
   c.shadow_on_water = GetPrivateProfileIntW(L"Post", L"ShadowOnWater", 1, path) != 0;
   c.interior_shadow = GetPrivateProfileIntW(L"Post", L"InteriorShadow", 0, path) != 0;
-  c.contact_shadows = GetPrivateProfileIntW(L"Post", L"ContactShadows", 1, path) != 0;
+  c.contact_shadows = GetPrivateProfileIntW(L"Post", L"ContactShadows", 0, path) != 0;
   GetPrivateProfileStringW(L"Post", L"ContactShadowLength", L"120", buf, MAX_PATH, path);
   c.contact_shadow_length = std::clamp(float(_wtof(buf)), 5.0f, 300.0f);
   c.indoor_lamps = GetPrivateProfileIntW(L"Post", L"IndoorLamps", 0, path) != 0;

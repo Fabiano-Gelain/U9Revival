@@ -127,7 +127,7 @@ struct Config {
   // interior (night_lights.cpp); the game gives them zero range from 7:30 to 16:30.
   // [Post] ContactShadows: short screen-space rays toward the sun for detail the shadow map misses
   // (feet, props, folds); ContactShadowLength: ray length in world units.
-  bool contact_shadows = true;
+  bool contact_shadows = false;  // Off by default: the 48-px ray cap thins them near the camera, uncapped they break up (user 2026-11-20).
   float contact_shadow_length = 120.0f;
   bool indoor_lamps = false;
   // [Post] SwampLayer: the swamp's mud layer (water mode 0x16) drawn opaque at every distance (1) instead of

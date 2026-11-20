@@ -2204,11 +2204,16 @@ WaterPix water_pix(int2 p, float surf_v) {
   float3 sc = sl.x * p_inv0.xyz + sl.y * p_inv1.xyz;
   float focal = p_proj.y / p_screen.y;
   w.off = float2(sc.x, -sc.z) * (focal / w.d) * p_wat.y;
+  // Shading slope: the interaction rings in full, the base waves in full near the camera and at 30%
+  // from 1500 units: at full strength everywhere the six sines read as regular parallel stripes over
+  // the whole sea seen from a height (user s788).
+  float4 rw4 = ring_wave(Pw.xy, p_ssr2.w, fp);
+  float2 ssl = (sl - rw4.xy) * lerp(1.0, 0.3, saturate((w.d - 300.0) / 1200.0)) + rw4.xy;
   float2 vh = float2(dot(p_inv0.xyz, V), dot(p_inv1.xyz, V));
-  w.tilt = dot(sl, vh / max(length(vh), 1e-3));
-  w.crest = ring_crest(Pw.xy, p_ssr2.w, fp);
+  w.tilt = dot(ssl, vh / max(length(vh), 1e-3));
+  w.crest = saturate(rw4.w);
   if (fog_sun.w > 0) {
-    float3 N = normalize(-sl.x * p_inv0.xyz - sl.y * p_inv1.xyz + p_inv2.xyz);
+    float3 N = normalize(-ssl.x * p_inv0.xyz - ssl.y * p_inv1.xyz + p_inv2.xyz);
     w.lit = (dot(N, fog_sun.xyz) - dot(p_inv2.xyz, fog_sun.xyz)) * fog_sun.w;
     w.spark = pow(saturate(dot(reflect(V, N), fog_sun.xyz)), 80.0) * fog_sun.w;
   }
@@ -2601,9 +2606,10 @@ float4 ps_taa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float3 cur = t_color.Load(int3(p, 0)).rgb;
   float3 m1 = 0, m2 = 0, mn = 1e9, mx = -1e9;
   // Current frame reconstructed at the unjittered pixel center: each neighbor's sample sits at its
-  // own center minus the jitter, weighted by a Blackman-Harris approximation exp(-2.29 d^2) (Karis,
-  // "High Quality Temporal Supersampling"). The raw jittered sample alone made the image wobble by the
-  // jitter and left the history to absorb it.
+  // own center minus the jitter, weighted by a Blackman-Harris approximation (Karis, "High Quality
+  // Temporal Supersampling"). The raw jittered sample alone made the image wobble by the jitter. Width
+  // 0.75 px (exp(-4.07 d^2)): Karis' 1 px (exp(-2.29 d^2)) removed more aliasing but blurred the image
+  // (user 2026-11-19).
   float3 fsum = 0;
   float fw = 0;
   // Motion of the nearest surface in the 3x3: edges of foreground objects keep their own motion
@@ -2615,7 +2621,7 @@ float4 ps_taa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
       int2 q = clamp(p + int2(x, y), 0, hi);
       float3 rgb = t_color.Load(int3(q, 0)).rgb;
       float2 dj = float2(x, y) - t_jit.xy;
-      float wj = exp(-2.29 * dot(dj, dj));
+      float wj = exp(-4.07 * dot(dj, dj));
       fsum += rgb * wj;
       fw += wj;
       float3 c = to_ycocg(rgb);
