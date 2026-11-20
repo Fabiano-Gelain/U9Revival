@@ -91,6 +91,7 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
 - [ ] Depth-of-field blur on the journal/book backdrop (the renderer already identifies it: UI plane, no depth write, no alpha test)
 - [ ] Bug (user 2026-11-19): "muito pop in na renderização do SSAO" (AO appearing abruptly). Isolate first: XeGtaoHistory 0.98 convergence after disocclusion vs SsaoDistance fade vs objects fading in at the draw distance (AO on them before their alpha fade)
 - [ ] Bug (user 2026-11-19): the soft draw-distance fade does not work under water (objects pop at the edge). Isolate first: underwater look (absorption/visibility) vs the object fade-in (object_fade.cpp) vs fog
+- [x] Water surface from above (user 2026-11-19, "de cima parece a velha água"): deferred water (WaterLook 2, near and far): bed through the water with depth absorption, refraction, bed shadow and AO through the water, soft screen edge (ShoreSoft), reflection by Fresnel; GI blended multiplicatively (GiBlend). User: "tudo excelente"; the wet shore band was tried and removed
 - [ ] Underwater caustics from the water surface's own wave normals (current ones look odd)
 - [ ] Bloom: dual-filter / 13-tap downsample chain (wider glow, no flicker on small highlights)
 - [ ] Water interaction: expanding ripples where the Avatar and actors move through water (actor positions per frame are known; the GPU water vertex shader and the SSR ripples can take a list of sources)

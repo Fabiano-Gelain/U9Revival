@@ -114,6 +114,9 @@ struct Config {
   // shore foam; 1 = same targets with the game's own blend (A/B); 0 = the game's blend into the scene.
   int water_look = 2;
   float water_clarity = 1.0f;  // [Post] WaterClarity: absorption scale (lower = clearer water).
+  int shore_soft = 1;
+  // [Post] GiBlend: multiply (bounce scales the lit color in linear light, keeps contrast) or screen.
+  bool gi_blend_multiply = true;  // [Post] ShoreSoft: the water fades into its bed near its screen edge (0 = off).
   float gi_thickness = 60.0f;  // [Post] GiThickness: assumed depth of what the bitmask scan sees (world units).
   float gi_history = 0.9f;     // [Post] GiHistory: weight of the bitmask GI's temporal history with TAA on (0 = off).
   float gi_emissive = 4.0f;  // [Post] GiEmissive: how strongly spells, flames and glows light their surroundings (0 = off).

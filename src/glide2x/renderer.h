@@ -672,6 +672,7 @@ class Renderer {
     Com<ID3D11ShaderResourceView> srv;
   };
   FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
+  FxTarget fx_shore_;  // Deferred water fraction around each 1/kFxScale texel (soft water edge).
   // Temporal AA: two float16 histories at the scene target size, read one / write the other.
   FxTarget taa_hist_[2];
   Com<ID3D11PixelShader> ps_taa_, ps_taa_ms_;
@@ -684,7 +685,7 @@ class Renderer {
   int gib_cur_ = 0;
   bool gib_hist_valid_ = false;
   ID3D11ShaderResourceView* gib_frame(bool ms);
-  Com<ID3D11PixelShader> ps_gib_prep_, ps_gib_prep_ms_, ps_gib_, ps_gib_blur_, ps_gib_accum_;
+  Com<ID3D11PixelShader> ps_gib_prep_, ps_gib_prep_ms_, ps_gib_, ps_gib_blur_, ps_gib_accum_, ps_shore_, ps_shore_ms_;
   // XeGTAO's own temporal history (R16G16F: AO, camera depth), read one / write the other.
   FxTarget xg_hist_[2];
   int xg_hist_cur_ = 0;

@@ -51,6 +51,7 @@ struct PostConstants {
   float fx2[4];
   float fx3[4];
   float wat[4];
+  float wat2[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -114,7 +115,8 @@ bool Renderer::post_init() {
               {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_},
               {"ps_gib_prep", nullptr, &ps_gib_prep_},         {"ps_gib_prep", ms, &ps_gib_prep_ms_},
               {"ps_gib", nullptr, &ps_gib_},                   {"ps_gib_blur", nullptr, &ps_gib_blur_},
-              {"ps_gib_accum", nullptr, &ps_gib_accum_},
+              {"ps_gib_accum", nullptr, &ps_gib_accum_},     {"ps_shore", nullptr, &ps_shore_},
+              {"ps_shore", ms, &ps_shore_ms_},
               {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_},
               {"ps_main", fxmask, &ps_fx_mask_},
               {"ps_main", fxmask_ms, &ps_fx_mask_ms_}};
@@ -385,6 +387,7 @@ void Renderer::post_targets() {
   fx_w_ = std::max<UINT>(rt_w_ / kFxScale, 1), fx_h_ = std::max<UINT>(rt_h_ / kFxScale, 1);
   fx2_w_ = std::max<UINT>(fx_w_ / 2, 1), fx2_h_ = std::max<UINT>(fx_h_ / 2, 1);
   fx_target(fx_rays_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
+  fx_target(fx_shore_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
   for (int i = 0; i < 2; ++i) {
     fx_target(fx_b1_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
     fx_target(fx_b2_[i], fx2_w_, fx2_h_, DXGI_FORMAT_R11G11B10_FLOAT);
@@ -794,6 +797,8 @@ bool Renderer::post_run() {
   c.wat[1] = 0.35f;
   c.wat[2] = 300.0f;
   c.wat[3] = 10.0f;
+  c.wat2[2] = cfg.shore_soft ? 1.0f : 0.0f;
+  c.wat2[0] = cfg.gi_blend_multiply ? 1.0f : 0.0f;
   for (int i = 0; i < 3; ++i) c.sun_col[i] = sun_color_[i];
   c.sun_col[3] = std::log2(float(kFxScale)) + 1.0f;  // Ray mask: one mip under the ray resolution.
   c.fx[0] = float(kFxScale);
@@ -1003,6 +1008,12 @@ bool Renderer::post_run() {
     bloom_srv[1] = fx_b2_[0].srv.Get();
   }
   post_time(kPmBloom);
+  ID3D11ShaderResourceView* shore_srv = nullptr;
+  if (c.fx3[3] != 0.0f && c.fx3[2] != 0.0f && cfg.shore_soft && fx_shore_.rtv && ps_shore_ && ps_shore_ms_) {
+    ctx_->RSSetViewports(1, &fvp);
+    post_pass(fx_shore_.rtv.Get(), ms ? ps_shore_ms_.Get() : ps_shore_.Get(), nullptr);
+    shore_srv = fx_shore_.srv.Get();
+  }
   D3D11_VIEWPORT vp{0, 0, float(rt_w_), float(rt_h_), 0, 1};
   ctx_->RSSetViewports(1, &vp);
   ctx_->OMSetRenderTargets(1, post_rtv_.GetAddressOf(), nullptr);
@@ -1010,6 +1021,7 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(13, 2, bloom_srv);
   ctx_->PSSetShaderResources(15, 2, gi_srv);
   ctx_->PSSetShaderResources(35, 1, &gib_nd_srv);
+  ctx_->PSSetShaderResources(40, 1, &shore_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
   post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(),
             ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr);
@@ -1020,7 +1032,7 @@ bool Renderer::post_run() {
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};
   ctx_->PSSetShaderResources(5, 21, none);
-  ctx_->PSSetShaderResources(33, 7, none);
+  ctx_->PSSetShaderResources(33, 8, none);
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
