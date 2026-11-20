@@ -202,8 +202,9 @@ void Renderer::taa_frame_end() {
   const Config& cfg = config();
   taa_jittered_ = cfg.taa && cfg.separate_ui && taa_world_prev_ && taa_hist_[0].rtv;
   if (taa_jittered_) {
-    // Halton (2, 3), 8 phases: even coverage of the pixel within a short cycle.
-    const uint32_t i = (taa_phase_++ % 8) + 1;
+    // Halton (2, 3), 16 phases: even coverage of the pixel; with the longer still-image history
+    // (TaaHistory ~0.94, ~16 frames) 8 phases repeated twice within it.
+    const uint32_t i = (taa_phase_++ % 16) + 1;
     taa_jit_[0] = halton(i, 2) - 0.5f;
     taa_jit_[1] = halton(i, 3) - 0.5f;
   } else {

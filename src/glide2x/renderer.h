@@ -97,6 +97,11 @@ class Renderer {
   void set_interior_obj(bool on) {
     if (interior_obj_ != on) interior_obj_ = on, dirty_ = true;
   }
+  // Draws while set carry the OBJECT depth mark (static objects while the camera is under water): the
+  // engine darkens their light with depth like the actors' (uw_apply undoes it; terrain is not).
+  void set_object_mark(bool on) {
+    if (object_mark_ != on) object_mark_ = on, dirty_ = true;
+  }
   void dump_note(const char* fmt, ...);  // Appends a line to the running frame dump.
 
   // Camera of this frame for post-processing (post.cpp): projection from the first mesh drawn, view
@@ -154,6 +159,24 @@ class Renderer {
     water_height_ = water_height;
   }
   bool underwater() const { return underwater_; }
+  // Interaction rings on the water (gpu_water.cpp): world x, y, birth time (post clock, s), amplitude.
+  static constexpr int kWaterRings = 16;
+  void set_water_rings(const float (*rings)[4], int n) {
+    n = n < kWaterRings ? n : kWaterRings;
+    for (int i = 0; i < n; ++i)
+      for (int k = 0; k < 4; ++k) water_rings_[i][k] = rings[i][k];
+    water_ring_count_ = n;
+  }
+  // Air bubbles under water (gpu_water.cpp): world x, y, z, radius.
+  static constexpr int kBubbles = 32;
+  void set_bubbles(const float (*b)[4], int n) {
+    n = n < kBubbles ? n : kBubbles;
+    for (int i = 0; i < n; ++i)
+      for (int k = 0; k < 4; ++k) bubbles_[i][k] = b[i][k];
+    bubble_count_ = n;
+  }
+  // Clock of the water animation (ripple_slope's t): seconds, wrapping every hour.
+  static float water_clock();
   void world_begin() {  // gpu_water, at the engine's DrawObjects; reset in post_frame_end.
     if (!world_drawing_) dirty_ = true;
     world_drawing_ = true;
@@ -448,6 +471,10 @@ class Renderer {
   bool dirty_ = true;
   bool water_pass_ = false;
   bool underwater_ = false;
+  float water_rings_[kWaterRings][4] = {};
+  int water_ring_count_ = 0;
+  float bubbles_[kBubbles][4] = {};
+  int bubble_count_ = 0;
   bool world_drawing_ = false;
   float water_height_ = 0.0f;
   int water_ctx_ = 0;
@@ -574,6 +601,7 @@ class Renderer {
   bool no_fx_ = false;
   bool actor_ = false;
   bool interior_obj_ = false;
+  bool object_mark_ = false;
   // Camera depth where the rasterizer's distance fade of objects starts (vertex alpha, still writing
   // depth); 0 until a faded draw was seen. Sun shadows end before it.
   float object_fade_start_ = 0.0f;
@@ -672,7 +700,7 @@ class Renderer {
     Com<ID3D11RenderTargetView> rtv;
     Com<ID3D11ShaderResourceView> srv;
   };
-  FxTarget fx_rays_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
+  FxTarget fx_rays_, fx_rays2_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
   FxTarget fx_shore_;  // Deferred water fraction around each 1/kFxScale texel (soft water edge).
   // Temporal AA: two float16 histories at the scene target size, read one / write the other.
   FxTarget taa_hist_[2];

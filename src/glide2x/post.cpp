@@ -53,6 +53,10 @@ struct PostConstants {
   float wat[4];
   float wat2[4];
   float uw4[4];
+  float ring[Renderer::kWaterRings][4];
+  float ring_info[4];
+  float bubble[Renderer::kBubbles][4];
+  float bubble_info[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -388,6 +392,7 @@ void Renderer::post_targets() {
   fx_w_ = std::max<UINT>(rt_w_ / kFxScale, 1), fx_h_ = std::max<UINT>(rt_h_ / kFxScale, 1);
   fx2_w_ = std::max<UINT>(fx_w_ / 2, 1), fx2_h_ = std::max<UINT>(fx_h_ / 2, 1);
   fx_target(fx_rays_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
+  fx_target(fx_rays2_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
   fx_target(fx_shore_, fx_w_, fx_h_, DXGI_FORMAT_R8_UNORM);
   for (int i = 0; i < 2; ++i) {
     fx_target(fx_b1_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
@@ -402,8 +407,10 @@ void Renderer::post_targets() {
   for (auto& h : gib_hist_) fx_target(h, gib_w_, gib_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
   fx_target(gib_out_, gib_w_, gib_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   gib_hist_valid_ = false;
-  // Reflections at half the scene size: at 1/kFxScale they looked blurry (user 2026-11-13).
-  ssr_w_ = std::max<UINT>(rt_w_ / 2, 1), ssr_h_ = std::max<UINT>(rt_h_ / 2, 1);
+  // Reflections at 1/ReflectionScale of the scene: 1/kFxScale looked blurry (user 2026-11-13), half
+  // still low resolution (user 2026-11-19).
+  const UINT rs = UINT(config().reflection_scale);
+  ssr_w_ = std::max<UINT>(rt_w_ / rs, 1), ssr_h_ = std::max<UINT>(rt_h_ / rs, 1);
   fx_target(fx_ssr_, ssr_w_, ssr_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
   fx_target(fx_mask_, rt_w_, rt_h_, DXGI_FORMAT_R8G8B8A8_UNORM);
   if (cfg.post_fog) {
@@ -467,6 +474,13 @@ void Renderer::note_view(const View& v, bool matrix) {
     std::memcpy(view_.pos, v.pos, sizeof(view_.pos));
     view_valid_ = true;
   }
+}
+
+float Renderer::water_clock() {
+  LARGE_INTEGER now, freq;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  return float(double(now.QuadPart % (freq.QuadPart * 3600)) / double(freq.QuadPart));
 }
 
 void Renderer::post_pass(ID3D11RenderTargetView* rtv, ID3D11PixelShader* ps, ID3D11ShaderResourceView* ao) {
@@ -824,14 +838,15 @@ bool Renderer::post_run() {
   c.ssr[1] = cfg.reflection_distance;
   c.ssr[2] = sky_captured_ ? 2.0f : -1.0f;  // Sky mip: a little soft, as rippled water would blur it.
   c.ssr[3] = cfg.sun_glint;
-  c.ssr2[0] = 2.0f;
+  c.ssr2[0] = float(rt_w_) / float(std::max<UINT>(ssr_w_, 1));
   c.ssr2[1] = float(ssr_w_), c.ssr2[2] = float(ssr_h_);
-  {
-    LARGE_INTEGER now, freq;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&freq);
-    c.ssr2[3] = float(double(now.QuadPart % (freq.QuadPart * 3600)) / double(freq.QuadPart));
-  }
+  c.ssr2[3] = water_clock();
+  c.ring_info[0] = cfg.water_ripples > 0.0f ? float(water_ring_count_) : 0.0f;
+  c.ring_info[1] = cfg.water_ripples;
+  std::memcpy(c.ring, water_rings_, sizeof(c.ring));
+  c.bubble_info[0] = uw && cfg.underwater_bubbles > 0.0f ? float(bubble_count_) : 0.0f;
+  c.bubble_info[1] = cfg.underwater_bubbles;
+  std::memcpy(c.bubble, bubbles_, sizeof(c.bubble));
   for (int i = 0; i < 3; ++i) c.cam[i] = view_.pos[i];
   if (uw) {
     c.uw[0] = 1.0f;
@@ -956,11 +971,6 @@ bool Renderer::post_run() {
   D3D11_VIEWPORT fvp{0, 0, float(fx_w_), float(fx_h_), 0, 1};
   ctx_->RSSetViewports(1, &fvp);
   ID3D11ShaderResourceView* rays_srv = nullptr;
-  if (rays) {
-    post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
-    rays_srv = fx_rays_.srv.Get();
-  }
-  post_time(kPmRays);
   auto blur_from = [&](FxTarget& src, FxTarget& dst, ID3D11PixelShader* ps) {
     ctx_->OMSetRenderTargets(1, dst.rtv.GetAddressOf(), nullptr);
     ctx_->PSSetShaderResources(11, 1, src.srv.GetAddressOf());
@@ -968,6 +978,17 @@ bool Renderer::post_run() {
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(11, 1, &none);
   };
+  if (rays) {
+    post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
+    // Under water the jittered march at 1/kFxScale is noisy per pixel: one round of the bloom's 9-tap
+    // Gaussian (without blur a dither grid, video 21.50; two rounds smeared the beams into blotches).
+    if (uw && fx_rays2_.rtv && ps_bloom_h_ && ps_bloom_v_) {
+      blur_from(fx_rays_, fx_rays2_, ps_bloom_h_.Get());
+      blur_from(fx_rays2_, fx_rays_, ps_bloom_v_.Get());
+    }
+    rays_srv = fx_rays_.srv.Get();
+  }
+  post_time(kPmRays);
   ID3D11ShaderResourceView* ssr_srv = nullptr;
   if (ssr) {
     D3D11_VIEWPORT svp{0, 0, float(ssr_w_), float(ssr_h_), 0, 1};

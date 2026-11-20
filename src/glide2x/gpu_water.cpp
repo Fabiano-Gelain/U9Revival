@@ -504,8 +504,253 @@ void stats_log() {
   g_portal_tested = g_portal_interior = g_portal_interior_drawn = 0;
 }
 
+// Water contact (data for surface ripples and bubbles): every actor drawn last frame against the
+// water height at its position. Position = object +0x1bc, radius +0xdc (RE_NOTES §10).
+struct Contact {
+  const uint8_t* obj;
+  float last[3];
+  DWORD last_t;
+};
+const void* g_actors[64];
+int g_nactors = 0;
+Contact g_contacts[64];
+int g_ncontacts = 0;
+DWORD g_contact_log = 0;
+
+bool contact_read(const uint8_t* obj, float pos[3], float& radius, uint16_t& type) {
+  __try {
+    std::memcpy(pos, obj + 0x1bc, 12);
+    radius = at<float>(obj, 0xdc);
+    const uint8_t* entry = at<const uint8_t*>(obj, 0x14);
+    type = entry ? at<uint16_t>(entry, 10) : 0xffff;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+float speed_of(const float a[3], const float b[3], DWORD dt) {
+  if (!dt) return 0.0f;
+  const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  return std::sqrt(dx * dx + dy * dy + dz * dz) * 1000.0f / float(dt);
+}
+
+void contact_log(uint8_t* hself) {
+  const DWORD now_t = GetTickCount();
+  // Within 300 units of the surface, every 2 s (the Avatar is type 0).
+  if (now_t - g_contact_log < 2000) return;
+  g_contact_log = now_t;
+  char line[1024];
+  int len = 0, near_n = 0;
+  for (int i = 0; i < g_nactors; ++i) {
+    const auto* obj = static_cast<const uint8_t*>(g_actors[i]);
+    float p[3], r;
+    uint16_t type;
+    if (!contact_read(obj, p, r, type)) continue;
+    const float h = kWaterHeight(hself, nullptr, p[0], p[1]);
+    Contact* c = nullptr;
+    for (int k = 0; k < g_ncontacts; ++k)
+      if (g_contacts[k].obj == obj) c = &g_contacts[k];
+    float v = 0.0f;
+    if (c) v = speed_of(p, c->last, now_t - c->last_t);
+    else if (g_ncontacts < 64) c = &g_contacts[g_ncontacts++], c->obj = obj;
+    if (c) std::memcpy(c->last, p, 12), c->last_t = now_t;
+    if (std::fabs(p[2] - h) >= 300.0f) continue;
+    ++near_n;
+    if (len < int(sizeof(line)) - 80)
+      len += std::snprintf(line + len, sizeof(line) - len, " [type %u z-w %.0f r %.0f v %.0f]", type, p[2] - h, r, v);
+  }
+  if (near_n) U9R_LOG("water contact actors: %d of %d drawn near the surface:%s", near_n, g_nactors, line);
+}
+
+// Interaction rings (WaterRipples, shaders.h ring_wave): an actor's body crosses the surface while
+// -1.6 x radius < z - water < 45 (contact log 2026-11-19: Avatar r 102 wading -14..-34, swimming at
+// the surface ~-26, diving below -300, ashore +80). Moving, it drops a ring every 40 units travelled,
+// stronger with speed (swimming ~90 units/s); still in the water, a faint one every 1.2 s.
+struct Track {
+  const uint8_t* obj;
+  float pos[3];
+  float travelled;
+  double last_emit;
+  uint32_t seen;
+};
+Track g_tracks[32];
+float g_rings[Renderer::kWaterRings][4];
+int g_ring_next = 0, g_ring_n = 0;
+uint32_t g_ring_frame = 0, g_rings_emitted = 0, g_ring_contacts = 0;
+DWORD g_ring_log = 0;
+double g_ring_prev_t = -1.0;
+
+void emit_ring(const float p[3], float amp, double now_t) {
+  ++g_rings_emitted;
+  float* r = g_rings[g_ring_next];
+  r[0] = p[0], r[1] = p[1], r[2] = float(now_t), r[3] = amp;
+  g_ring_next = (g_ring_next + 1) % Renderer::kWaterRings;
+  g_ring_n = std::min(g_ring_n + 1, Renderer::kWaterRings);
+}
+
+// Air bubbles (UnderwaterBubbles, shaders.h uw_apply): from the Avatar (type 0) while fully under
+// water (z - water < -1.6 x radius; contact log 2026-11-19: diving goes below -300, swimming at the
+// surface stays ~-26). The game draws none itself (underwater frame dump 2026-11-19). A breath burst
+// every ~3 s and a thin trail while moving; they rise with a wobble and vanish at the surface.
+struct Bubble {
+  float pos[3], r, rise, phase, age;
+};
+Bubble g_bubbles[Renderer::kBubbles];
+int g_nbubbles = 0;
+double g_next_burst = 0.0, g_next_trail = 0.0, g_next_wake = 0.0;
+float g_av_prev[3];
+bool g_av_prev_ok = false;
+int g_burst_left = 0;
+uint32_t g_rand = 0x9e3779b9u;
+
+float rnd() {
+  g_rand = g_rand * 1664525u + 1013904223u;
+  return float(g_rand >> 8) / 16777216.0f;
+}
+
+void spawn_bubble(const float at_pos[3], float radius) {
+  if (g_nbubbles >= Renderer::kBubbles) return;
+  Bubble& b = g_bubbles[g_nbubbles++];
+  b.pos[0] = at_pos[0] + (rnd() - 0.5f) * 12.0f;
+  b.pos[1] = at_pos[1] + (rnd() - 0.5f) * 12.0f;
+  b.pos[2] = at_pos[2] + (rnd() - 0.5f) * 8.0f;
+  b.r = radius * (0.6f + 0.8f * rnd());
+  b.rise = 45.0f + 12.0f * b.r + 20.0f * rnd();  // Larger bubbles rise faster.
+  b.phase = rnd() * 6.2831853f;
+  b.age = 0.0f;
+}
+
+void update_bubbles(uint8_t* hself, double now_t, float dt) {
+  if (config().underwater_bubbles <= 0.0f) {
+    g_nbubbles = 0;
+    glide::renderer().set_bubbles(nullptr, 0);
+    return;
+  }
+  const uint8_t* avatar = nullptr;
+  float ap[3] = {}, ar = 0.0f;
+  for (int i = 0; i < g_nactors && !avatar; ++i) {
+    const auto* obj = static_cast<const uint8_t*>(g_actors[i]);
+    uint16_t type;
+    if (contact_read(obj, ap, ar, type) && type == 0) avatar = obj;
+  }
+  if (avatar) {
+    float speed = 0.0f;
+    if (g_av_prev_ok && dt > 0.0f) {
+      const float dx = ap[0] - g_av_prev[0], dy = ap[1] - g_av_prev[1], dz = ap[2] - g_av_prev[2];
+      speed = std::sqrt(dx * dx + dy * dy + dz * dz) / dt;
+    }
+    std::memcpy(g_av_prev, ap, 12);
+    g_av_prev_ok = true;
+    const float rel = ap[2] - kWaterHeight(hself, nullptr, ap[0], ap[1]);
+    if (rel < -1.6f * ar) {
+      const float src[3] = {ap[0], ap[1], ap[2] + 0.9f * ar};  // Upper body (pivot at the feet).
+      double to_burst = g_next_burst - now_t;
+      if (to_burst > 30.0 || to_burst < -3000.0) g_next_burst = now_t;  // Clock wrap / first dive.
+      if (now_t >= g_next_burst && !g_burst_left) g_burst_left = 5 + int(rnd() * 5.0f), g_next_burst = now_t + 2.5 + rnd() * 1.5;
+      if (g_next_trail - now_t > 30.0) g_next_trail = now_t;
+      if (g_burst_left && now_t >= g_next_trail) {
+        spawn_bubble(src, 3.0f);
+        --g_burst_left;
+        g_next_trail = now_t + 0.05;
+      }
+      // Swimming (~90 units/s): small bubbles shed from the body.
+      if (speed > 30.0f && speed < 400.0f && now_t >= g_next_wake) {
+        spawn_bubble(src, 1.5f);
+        g_next_wake = now_t + 0.2 + rnd() * 0.2;
+      }
+      if (g_next_wake - now_t > 30.0) g_next_wake = now_t;
+    } else {
+      g_burst_left = 0;
+    }
+  } else {
+    g_av_prev_ok = false;
+  }
+  int n = 0;
+  for (int i = 0; i < g_nbubbles; ++i) {
+    Bubble b = g_bubbles[i];
+    b.age += dt;
+    b.pos[2] += b.rise * dt;
+    b.pos[0] += std::sin(b.age * 7.0f + b.phase) * 10.0f * dt;
+    b.pos[1] += std::cos(b.age * 5.0f + b.phase) * 10.0f * dt;
+    const float h = kWaterHeight(hself, nullptr, b.pos[0], b.pos[1]);
+    if (b.pos[2] + b.r >= h || b.age > 12.0f) continue;
+    g_bubbles[n++] = b;
+  }
+  g_nbubbles = n;
+  float out[Renderer::kBubbles][4];
+  for (int i = 0; i < n; ++i)
+    out[i][0] = g_bubbles[i].pos[0], out[i][1] = g_bubbles[i].pos[1], out[i][2] = g_bubbles[i].pos[2], out[i][3] = g_bubbles[i].r;
+  glide::renderer().set_bubbles(out, n);
+}
+
+void update_rings(uint8_t* hself) {
+  const double now_t = Renderer::water_clock();
+  double dt = g_ring_prev_t < 0.0 ? 0.0 : now_t - g_ring_prev_t;
+  if (dt < 0.0) dt += 3600.0;
+  g_ring_prev_t = now_t;
+  update_bubbles(hself, now_t, float(std::min(dt, 0.1)));
+  if (config().water_ripples <= 0.0f) return;
+  ++g_ring_frame;
+  if (GetTickCount() - g_ring_log >= 2000) {
+    g_ring_log = GetTickCount();
+    if (g_ring_contacts || g_rings_emitted)
+      U9R_LOG("water rings: %u actor-frames in contact, %u rings emitted in 2 s, %d in the buffer", g_ring_contacts,
+              g_rings_emitted, g_ring_n);
+    g_ring_contacts = g_rings_emitted = 0;
+  }
+  for (int i = 0; i < g_nactors; ++i) {
+    const auto* obj = static_cast<const uint8_t*>(g_actors[i]);
+    float p[3], r;
+    uint16_t type;
+    if (!contact_read(obj, p, r, type)) continue;
+    Track* tr = nullptr;
+    for (Track& t : g_tracks)
+      if (t.obj == obj) tr = &t;
+    if (!tr) {
+      // Reuse the slot seen longest ago.
+      tr = &g_tracks[0];
+      for (Track& t : g_tracks)
+        if (t.seen < tr->seen) tr = &t;
+      *tr = Track{obj, {p[0], p[1], p[2]}, 0.0f, now_t, g_ring_frame};
+      continue;
+    }
+    const float dx = p[0] - tr->pos[0], dy = p[1] - tr->pos[1];
+    const float step = std::sqrt(dx * dx + dy * dy);
+    std::memcpy(tr->pos, p, 12);
+    const bool gap = g_ring_frame - tr->seen > 2;
+    tr->seen = g_ring_frame;
+    const float rel = p[2] - kWaterHeight(hself, nullptr, p[0], p[1]);
+    // The position is not at the soles: with only the feet in the water it reads 12..42 above the
+    // surface, ashore 64 and more (contact log 2026-11-19). Contact up to 45 above, weaker when shallow.
+    if (gap || step > 200.0f || !(rel < 45.0f && rel > -1.6f * r)) {
+      tr->travelled = 0.0f;
+      continue;
+    }
+    ++g_ring_contacts;
+    tr->travelled += step;
+    double since = now_t - tr->last_emit;
+    if (since < 0.0) since += 3600.0;
+    const float speed = dt > 0.0 ? float(step / dt) : 0.0f;
+    const float wet = rel > 0.0f ? 1.0f - 0.6f * rel / 45.0f : 1.0f;
+    if (tr->travelled >= 40.0f) {
+      emit_ring(p, std::clamp(0.3f + speed / 120.0f, 0.3f, 1.0f) * std::clamp(r / 100.0f, 0.4f, 1.2f) * wet, now_t);
+      tr->travelled = 0.0f, tr->last_emit = now_t;
+    } else if (since >= 1.2) {
+      emit_ring(p, 0.25f * std::clamp(r / 100.0f, 0.4f, 1.2f) * wet, now_t);
+      tr->last_emit = now_t;
+    }
+  }
+  glide::renderer().set_water_rings(g_rings, g_ring_n);
+}
+
 uint64_t __fastcall draw_objects(void* cam, void* edx) {
   poll_toggle_key();
+  if (uint8_t* ctl = camera_controller(); ctl && at<uint8_t*>(ctl, 0xcc)) {
+    contact_log(at<uint8_t*>(ctl, 0xcc));
+    update_rings(at<uint8_t*>(ctl, 0xcc));
+  }
+  g_nactors = 0;
   ++g_call;
   g_opaque_lit = g_opaque_bright = -1;
   g_lit.clear();
@@ -559,6 +804,13 @@ void install() {
   const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&draw_objects));
   hook::write(kDrawObjectsSlot, &wrapper, 4);
   U9R_LOG("gpu water: %s (toggle key 0x%x)", g_on ? "on" : "off", cfg.gpu_water_key);
+}
+
+void note_actor(const void* obj) {
+  if (!obj || g_nactors >= 64) return;
+  for (int i = 0; i < g_nactors; ++i)
+    if (g_actors[i] == obj) return;
+  g_actors[g_nactors++] = obj;
 }
 
 }  // namespace u9r::gpu_water

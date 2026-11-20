@@ -31,7 +31,7 @@ struct Config {
   // [Graphics] Taa: temporal anti-aliasing (taa.cpp), sub-pixel jitter + reprojected history. Meant
   // to replace MSAA / InternalScale (MSAA=1, InternalScale=1); needs SeparateUI so the HUD is not jittered.
   bool taa = true;
-  float taa_history = 0.9f;  // [Graphics] TaaHistory: history weight per frame (0.5..0.97).
+  float taa_history = 0.94f;  // [Graphics] TaaHistory: history weight on a still image (0.5..0.97; up to 0.08 less in motion).
   float taa_sharpen = 0.5f;  // [Graphics] TaaSharpen: contrast-adaptive sharpening of the TAA result (0 = off..1).
   // Hor+ widescreen: the game's viewport width follows the display aspect at the 4:3 vertical FOV.
   bool widescreen = true;
@@ -157,9 +157,16 @@ struct Config {
   float underwater_absorption = 1.0f;
   float underwater_caustics = 1.0f;
   float underwater_rays = 1.0f;
+  // [Post] WaterRipples: rings spreading on the water where characters wade or swim (strength, 0 = off).
+  float water_ripples = 1.0f;
+  // [Post] ReflectionScale: SSR and planar reflection targets at 1/n of the render target (1 or 2);
+  // at 2 (the old fixed half) the reflections looked low resolution (user 2026-11-19).
+  int reflection_scale = 1;
+  // [Post] UnderwaterBubbles: air bubbles rising from the Avatar while fully under water (0 = off).
+  float underwater_bubbles = 1.0f;
   // [Post] UnderwaterVisibility: view distance fully hazed under water (0 = absorption only); kept
   // inside the object fade-in distance so objects never appear in plain view.
-  float underwater_visibility = 2500.0f;
+  float underwater_visibility = 3500.0f;  // 2500 read as too murky (user 2026-11-19).
   // [Post] Preset: 0 Custom (the individual values above), 1 Low, 2 Medium, 3 High; overrides the
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
   int preset = 0;

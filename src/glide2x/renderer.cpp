@@ -511,6 +511,7 @@ void Renderer::release_targets() {
   sky_tex_.Reset();
   sky_srv_.Reset();
   fx_rays_ = FxTarget{};
+  fx_rays2_ = FxTarget{};
   fx_gi_col_ = fx_ssr_ = FxTarget{};
   for (int i = 0; i < 2; ++i) fx_b1_[i] = fx_b2_[i] = fx_gi_[i] = FxTarget{};
   readback_.Reset();
@@ -756,6 +757,7 @@ void Renderer::snapshot() {
                  (s.blend & 0xffff) != (GR_BLEND_ONE | (GR_BLEND_ZERO << 8));
   if (actor_ && !cur_ui_) s.c.flags[0] |= 4096;  // ACTOR
   if (interior_obj_ && !cur_ui_) s.c.flags[0] |= 16384;  // INTERIOR
+  if (object_mark_ && !cur_ui_) s.c.flags[0] |= 8192;  // OBJECT
   bool array = false;
   uint32_t slice = 0;
   if (snap_for_res_ && tex_arrays_on_ && s.srv[0] && !s.ui && !s.backdrop) {

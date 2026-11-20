@@ -143,7 +143,12 @@ void load_post(Config& c, const wchar_t* path) {
   c.underwater_caustics = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterRays", L"1", buf, MAX_PATH, path);
   c.underwater_rays = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"2500", buf, MAX_PATH, path);
+  c.reflection_scale = std::clamp(int(GetPrivateProfileIntW(L"Post", L"ReflectionScale", 1, path)), 1, 2);
+  GetPrivateProfileStringW(L"Post", L"WaterRipples", L"1", buf, MAX_PATH, path);
+  c.water_ripples = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"UnderwaterBubbles", L"1", buf, MAX_PATH, path);
+  c.underwater_bubbles = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"3500", buf, MAX_PATH, path);
   c.underwater_visibility = std::clamp(float(_wtof(buf)), 0.0f, 20000.0f);
   apply_preset(c);
 }
@@ -179,7 +184,7 @@ Config load() {
   if (c.msaa != 1 && c.msaa != 2 && c.msaa != 4 && c.msaa != 8) c.msaa = 1;
   c.internal_scale = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"InternalScale", c.internal_scale, path), 1, 4);
   c.taa = GetPrivateProfileIntW(L"Graphics", L"Taa", c.taa, path) != 0;
-  GetPrivateProfileStringW(L"Graphics", L"TaaHistory", L"0.9", buf, MAX_PATH, path);
+  GetPrivateProfileStringW(L"Graphics", L"TaaHistory", L"0.94", buf, MAX_PATH, path);
   c.taa_history = std::clamp(float(_wtof(buf)), 0.5f, 0.97f);
   c.widescreen = GetPrivateProfileIntW(L"Graphics", L"Widescreen", c.widescreen, path) != 0;
   c.separate_ui = GetPrivateProfileIntW(L"Graphics", L"SeparateUI", c.separate_ui, path) != 0;

@@ -6,5 +6,7 @@
 namespace u9r::gpu_water {
 
 void install();  // From DllMain, after object_fade (chains the DrawObjects vtable slot).
+// Actor objects drawn this frame (mesh_path), for the water-contact log (ripples, bubbles).
+void note_actor(const void* obj);
 
 }  // namespace u9r::gpu_water

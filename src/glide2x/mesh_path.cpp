@@ -18,6 +18,7 @@
 #include "core/log.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/gpu_mesh.h"
+#include "glide2x/gpu_water.h"
 #include "glide2x/object_fade.h"
 #include "glide2x/renderer.h"
 #include "glide2x/world_probe.h"
@@ -169,6 +170,14 @@ struct Census {
   uint64_t meshes, world, other_matrix, no_view, cam_space, resident, tris, resident_tris;
 };
 Census g_census[kCensusClasses];
+// Engine vertex lighting per object class, above / under water (uw_apply relights by lit / light;
+// the Avatar under water reads almost black while terrain sits at ~0.6, RE_NOTES 2026-11-19).
+struct LightStat {
+  double sum[3], mn = 1e9, mx = 0;
+  uint64_t corners, meshes;
+};
+LightStat g_light[2][4];
+DWORD g_light_log = 0;
 
 void stats_log() {
   const DWORD t = GetTickCount();
@@ -189,6 +198,20 @@ void stats_log() {
               kNames[i], c.meshes, c.world, c.other_matrix, c.no_view, c.cam_space, c.resident, c.tris, c.resident_tris);
     }
     std::memset(g_census, 0, sizeof(g_census));
+  }
+  if (t - g_light_log >= 10000) {
+    g_light_log = t;
+    static const char* const kNames[] = {"other", "actor", "blob", "static"};
+    for (int u = 0; u < 2; ++u)
+      for (int k = 0; k < 4; ++k) {
+        LightStat& s = g_light[u][k];
+        if (!s.corners) continue;
+        const double n = double(s.corners);
+        U9R_LOG("vertex light %s %s: rgb %.0f %.0f %.0f (mesh mean luma min %.0f max %.0f), meshes %llu corners %llu",
+                u ? "under water" : "above water", kNames[k], s.sum[0] / n, s.sum[1] / n, s.sum[2] / n, s.mn, s.mx,
+                s.meshes, s.corners);
+        s = LightStat{};
+      }
   }
   if (config().actor_shadows > 0.0f) {
     U9R_LOG("mesh path: actor shadow casters %llu, blob shadows hidden %llu", g_casters, g_blobs_hidden);
@@ -523,6 +546,29 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
         geo ? at<uint32_t>(geo, 0x10) : 0, geo ? at<uint32_t>(geo, 0x18) : 0, texs, uv[0], uv[2], uv[1], uv[3]);
   }
   const ObjectClass oc = classify(cam, mesh);
+  if (oc == kActor) gpu_water::note_actor(object_fade::current_object());
+  if (cfg.use_d3d11) {
+    const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
+    const uint8_t* tris = geo ? at<const uint8_t*>(geo, 0x1c) : nullptr;
+    const uint32_t nt = geo ? at<uint32_t>(geo, 8) : 0;
+    if (tris && nt) {
+      // Terrain and scenery every 8th triangle (cost); actors whole.
+      const uint32_t step = oc == kActor ? 1 : 8;
+      LightStat& s = g_light[glide::renderer().underwater() ? 1 : 0][oc];
+      double sum[3] = {};
+      uint64_t n = 0;
+      for (uint32_t i = 0; i < nt; i += step)
+        for (int k = 0; k < 3; ++k) {
+          const uint8_t* c = tris + i * 0x60 + k * 0x1c;
+          sum[0] += c[4], sum[1] += c[5], sum[2] += c[6];
+          ++n;
+        }
+      const double luma = (0.3 * sum[0] + 0.59 * sum[1] + 0.11 * sum[2]) / double(n);
+      for (int k = 0; k < 3; ++k) s.sum[k] += sum[k];
+      s.corners += n, ++s.meshes;
+      s.mn = std::min(s.mn, luma), s.mx = std::max(s.mx, luma);
+    }
+  }
   if (cfg.trace_shadows && cfg.use_d3d11 && at<uint8_t*>(mesh, 0xa8)) {
     Renderer& rd = glide::renderer();
     const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
@@ -570,6 +616,8 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   // Objects in an interior portal space (object +0x1c != -1, RE_NOTES "Portals").
   const bool in_space = oc == kStatic && cur && at<int32_t>(cur, 0x1c) != -1 && cfg.use_d3d11;
   if (in_space) glide::renderer().set_interior_obj(true);
+  const bool object_mark = oc == kStatic && !in_space && cfg.use_d3d11 && glide::renderer().underwater();
+  if (object_mark) glide::renderer().set_object_mark(true);
   if (oc == kBlob && glide::renderer().shadows_on()) {
     ++g_blobs_hidden;
   } else if (!eligible) {
@@ -585,6 +633,7 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   }
   if (actor_mark) glide::renderer().set_actor(false);
   if (in_space) glide::renderer().set_interior_obj(false);
+  if (object_mark) glide::renderer().set_object_mark(false);
   if (probe) world_probe::mesh_end();
   stats_log();
   if (trace) frame_trace::mesh_end();
