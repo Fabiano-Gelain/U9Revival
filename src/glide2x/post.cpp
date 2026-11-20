@@ -52,6 +52,7 @@ struct PostConstants {
   float fx3[4];
   float wat[4];
   float wat2[4];
+  float uw4[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -845,10 +846,22 @@ bool Renderer::post_run() {
     else
       c.uw2[3] = 1.0f;
     c.uw3[0] = sun_valid_ ? sun_strength() : 0.0f;
-    c.uw3[2] = cfg.caustic_texel;
     // Hazed before the object fade-in, so objects appearing at the object distance stay hidden.
     c.uw3[1] = cfg.underwater_visibility;
     if (c.uw3[1] > 0.0f && object_fade_start_ > 0.0f) c.uw3[1] = std::min(c.uw3[1], object_fade_start_ * 0.9f);
+    // The engine's flat ambient (lighting object 0x8515f0 +0x6c..0x74, 0..255; 0x4d8140): the lit
+    // color is about albedo x ambient, so uw_apply can relight things by the light at their depth.
+    const uint8_t* lighting = reinterpret_cast<const uint8_t*>(0x8515f0);
+    float amb[3];
+    std::memcpy(amb, lighting + 0x6c, sizeof(amb));
+    const bool unlit = *reinterpret_cast<const int32_t*>(lighting + 0x58) != 0;
+    for (int i = 0; i < 3; ++i) c.uw4[i] = unlit ? 1.0f : std::clamp(amb[i] / 255.0f, 0.0f, 1.0f);
+    static DWORD uw_log = 0;
+    if (GetTickCount() - uw_log >= 10000) {
+      uw_log = GetTickCount();
+      U9R_LOG("underwater: engine ambient %.0f %.0f %.0f (unlit %d), sun strength %.2f, water height %.0f, camera z %.0f, "
+              "visibility %.0f", amb[0], amb[1], amb[2], int(unlit), c.uw3[0], water_height_, view_.pos[2], c.uw3[1]);
+    }
   }
   if (shadow) {
     c.sh_info[0] = cfg.actor_shadows * sun_strength();

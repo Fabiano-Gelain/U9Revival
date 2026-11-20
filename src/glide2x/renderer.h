@@ -256,6 +256,7 @@ class Renderer {
     uint32_t blend, depth, sampler[kNumTmus];
     uint32_t ui;        // Drawn into the UI layer (see push_tri).
     uint32_t backdrop;  // Journal backdrop tile, drawn from backdrop_ (see is_backdrop).
+    uint32_t uw_surface;  // Under water: the game's surface sheet seen from below, not drawn (UnderwaterLook).
     float lod_bias[kNumTmus];
     ID3D11ShaderResourceView* srv[kNumTmus];
   };

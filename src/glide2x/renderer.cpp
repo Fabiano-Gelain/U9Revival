@@ -675,6 +675,8 @@ void Renderer::snapshot() {
                     : 0);
   c.flags[1] = st_.alpha_test_func;
   c.flags[2] = st_.fog_mode;
+  // Under water our medium (shaders.h uw_apply) replaces the game's fog, which would haze twice.
+  if (underwater_ && !cur_ui_ && config().underwater_look && post_active()) c.flags[2] &= ~0xffu;
   unpack_color(st_.constant_color, c.constant_color);
   unpack_color(st_.fog_color, c.fog_color);
   unpack_color(st_.chroma_color, c.chroma_color);
@@ -747,6 +749,11 @@ void Renderer::snapshot() {
   }
 
   if (no_fx_ && !cur_ui_) s.c.flags[0] |= 2048;  // NO_FX in the shader
+  // Under water the surface seen from below is ours (shaders.h uw_apply): the game's water-textured
+  // sheets around the camera (underwater dump 2026-11-19: ~350 batches at 1/w ~0.002, straddling the
+  // UI-plane threshold, alpha 0..230) drew the pale bands over everything.
+  s.uw_surface = underwater_ && cfg.underwater_look && post_active() && t0.sourced && water_tex_.count(t0.addr) &&
+                 (s.blend & 0xffff) != (GR_BLEND_ONE | (GR_BLEND_ZERO << 8));
   if (actor_ && !cur_ui_) s.c.flags[0] |= 4096;  // ACTOR
   if (interior_obj_ && !cur_ui_) s.c.flags[0] |= 16384;  // INTERIOR
   bool array = false;
@@ -999,7 +1006,9 @@ void Renderer::flush_verts() {
     std::memcpy(static_cast<uint8_t*>(m.pData) + vb_offset_, verts_.data() + done, chunk_bytes);
     ctx_->Unmap(vb_.Get(), 0);
     const UINT first = vb_offset_ / sizeof(Vertex);
-    if (snap_.ui) {
+    if (snap_.uw_surface) {
+      // Not drawn (see snapshot()).
+    } else if (snap_.ui) {
       bind_target(2);
       set_om(ui_blend, no_depth_.Get());
       ctx_->Draw(chunk, first);

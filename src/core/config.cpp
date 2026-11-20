@@ -143,8 +143,6 @@ void load_post(Config& c, const wchar_t* path) {
   c.underwater_caustics = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterRays", L"1", buf, MAX_PATH, path);
   c.underwater_rays = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  GetPrivateProfileStringW(L"Post", L"CausticTexel", L"6", buf, MAX_PATH, path);
-  c.caustic_texel = std::clamp(float(_wtof(buf)), 0.5f, 64.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"2500", buf, MAX_PATH, path);
   c.underwater_visibility = std::clamp(float(_wtof(buf)), 0.0f, 20000.0f);
   apply_preset(c);

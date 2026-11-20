@@ -160,7 +160,6 @@ struct Config {
   // [Post] UnderwaterVisibility: view distance fully hazed under water (0 = absorption only); kept
   // inside the object fade-in distance so objects never appear in plain view.
   float underwater_visibility = 2500.0f;
-  float caustic_texel = 6.0f;  // [Post] CausticTexel: world units per caustic block (game texture look).
   // [Post] Preset: 0 Custom (the individual values above), 1 Low, 2 Medium, 3 High; overrides the
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
   int preset = 0;

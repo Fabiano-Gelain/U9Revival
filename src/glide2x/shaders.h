@@ -682,7 +682,7 @@ cbuffer Post : register(b5) {
   float4 p_cam;     // xyz: camera world position
   float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
-  float4 p_uw3;     // x: sun strength (0 at night), y: visibility (view distance fully hazed, 0 = off), z: caustic texel size (world units)
+  float4 p_uw3;     // x: sun strength (0 at night), y: visibility (view distance fully hazed, 0 = off), z: unused
   float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in world units, depth 0..1)
   float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: fade start (camera depth), w: filter radius (texels)
   float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade end (camera depth, where objects start fading)
@@ -694,6 +694,7 @@ cbuffer Post : register(b5) {
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale, z: deferred water drawn (t38/t39), w: water shading (WaterLook 2)
   float4 p_wat;     // x: WaterClarity (absorption scale), y: refraction strength, z: refraction path cap, w: path where the water fully appears
   float4 p_wat2;    // x: GiBlend (1 multiply, 0 screen), z: ShoreSoft; yw unused
+  float4 p_uw4;     // xyz: the engine's ambient 0..1 under water (uw_apply relighting)
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -1127,43 +1128,54 @@ float ao_at(int2 p) {
   return r;
 }
 
-// God rays at 1/p_fx.x of the target: radial march from the pixel toward the sun's screen position
-// over what is sky in the final depth (occluders cut the shafts), weighted by the captured sky's
-// brightness and by closeness to the sun.
-// Under water: a caustic network (bright lines of a domain-warped sine grid), world-anchored and
-// animated, projected from the surface along the sun direction. sharp: line thinness.
-float caustic_layer(float2 p, float t, float sharp) {
-  float2 q = p + 0.6 * float2(sin(p.y * 1.3 + t * 0.7), sin(p.x * 1.1 - t * 0.6));
-  float2 r = q + 0.4 * float2(sin(q.y * 2.1 - t * 0.9), sin(q.x * 1.7 + t * 0.8));
-  return pow(saturate(1.0 - abs(sin(r.x) * sin(r.y))), sharp);
+// Ripples: slope of world-anchored travelling sine waves (wavelengths ~40-330 units). Each wave
+// fades out once it is under ~4 reflection pixels long on screen (fp: world size of one pixel along
+// the surface), like a texture mip: at a grazing angle far away the waves only produced a regular
+// moire (user 2026-11-14).
+float2 ripple_slope(float2 w, float t, float fp) {
+  const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
+                         float2(0.28, -0.96), float2(-0.94, 0.33)};
+  const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
+  const float spd[6] = {0.6, 0.9, 1.3, 1.6, 1.9, 2.7};
+  float2 g = 0;
+  [unroll] for (int i = 0; i < 6; ++i) {
+    float k = 6.2831853 / len[i];
+    float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
+    g += dir[i] * (0.04 * fade * cos(dot(dir[i], w) * k + t * spd[i]));
+  }
+  return g;
 }
-// Two layers, the second rotated and scaled, so the network does not repeat along a diagonal
-// (checked offline against the single layer).
-float caustic(float2 w, float t, float sharp) {
-  float a = caustic_layer(w / 42.0, t, sharp);
-  float2 u = float2(0.8 * w.x - 0.6 * w.y, 0.6 * w.x + 0.8 * w.y) / 57.0 + float2(3.1, 1.3);
-  return max(a, caustic_layer(u, t * 0.8 + 2.0, sharp)) * 0.85;
+// Divergence of ripple_slope (the same waves): where the surface focuses the sun into caustics.
+float ripple_div(float2 w, float t, float fp) {
+  const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
+                         float2(0.28, -0.96), float2(-0.94, 0.33)};
+  const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
+  const float spd[6] = {0.6, 0.9, 1.3, 1.6, 1.9, 2.7};
+  float dv = 0.0;
+  [unroll] for (int i = 0; i < 6; ++i) {
+    float k = 6.2831853 / len[i];
+    float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
+    dv -= 0.04 * fade * k * sin(dot(dir[i], w) * k + t * spd[i]);
+  }
+  return dv;
 }
 
-// Surface caustics in the game's texture style: the pattern sampled at the centre of world-space
-// texel blocks (p_uw3.z units), so it is as blocky as the magnified game textures instead of
-// screen-resolution lines (user 2026-11-14).
-float caustic_pixel(float2 w, float t, float sharp) {
-  float2 q = (floor(w / p_uw3.z) + 0.5) * p_uw3.z;
-  return caustic(q, t, sharp);
-}
-
-// Where light reaching world point S (below the surface) entered the water.
-float2 caustic_origin(float3 S, float below) { return S.xy + p_uw2.yz * (below / max(p_uw2.w, 0.2)); }
-
-// Light shafts under water at 1/p_fx.x: march along the view ray, each sample lit by the caustic
-// pattern above it (soft lines, so they read as beams), absorbed with depth and distance.
+// Light shafts under water (phase 4, [Post] UnderwaterRays), at 1/p_fx.x: marched along the view
+// ray through the water; each sample takes the caustic focusing of the surface spot above it along
+// the sun (ripple_div, the same as the caustics on the bed), so the shafts are the caustics seen in
+// the volume and move with the same waves. Attenuated like the medium (uw_apply): downwelling with
+// depth, extinction toward the camera.
 float uw_shafts(float2 pos) {
+  if (p_uw2.w == 1.0 || p_uw2.w < 0.05) return 0.0;  // No sun, or the sun at the horizon.
   int2 ip = int2(pos);
   float d = abs(p_lin.Load(int3((float2(ip) + 0.5) * (p_fx.x / p_ao2.x), 0)));
   float L = d > 0.0 ? min(d, 1500.0) : 1500.0;
   float3 dc = ray_at(game_xy(pos * p_fx.x));  // Camera space per unit of depth.
-  float3 dw = float3(dot(p_inv0.xyz, dc), dot(p_inv1.xyz, dc), dot(p_inv2.xyz, dc));
+  float lenc = length(dc);
+  float3 dw = float3(dot(p_inv0.xyz, dc), dot(p_inv1.xyz, dc), dot(p_inv2.xyz, dc)) / lenc;
+  L *= lenc;
+  float vis = p_uw3.y > 0 ? p_uw3.y : 2500.0;
+  float sig = (3.0 / vis) * 1.15 * max(p_uw.y, 0.05);  // Green extinction (uw_apply).
   float jitter = BAYER4[(ip.y & 3) * 4 + (ip.x & 3)] / 16.0;
   const int N = 16;
   float sum = 0.0;
@@ -1173,13 +1185,16 @@ float uw_shafts(float2 pos) {
     float3 S = p_cam.xyz + dw * t;
     float below = p_uw2.x - S.z;
     if (below <= 0.0) continue;
-    sum += caustic(caustic_origin(S, below), p_ssr2.w, 4.0) * exp(-below / 500.0) * exp(-t / 900.0) * step;
+    float2 Ps = S.xy + p_uw2.yz / p_uw2.w * below;
+    float I = 1.0 / clamp(1.0 + 0.25 * below * ripple_div(Ps, p_ssr2.w, 8.0), 0.3, 4.0);
+    sum += max(I - 0.9, 0.0) * exp(-0.8 * sig * below) * exp(-sig * t) * step;
   }
-  // In-scattered light grows with the length of water in front of the pixel: per sample weighted by
-  // its step, not averaged (that put a full veil over the Avatar, user 2026-11-14).
-  return saturate(sum / 800.0);
+  return saturate(sum / 600.0);
 }
 
+// God rays at 1/p_fx.x of the target: radial march from the pixel toward the sun's screen position
+// over what is sky in the final depth (occluders cut the shafts), weighted by the captured sky's
+// brightness and by closeness to the sun. Under water: uw_shafts.
 float ps_godrays(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   if (p_uw.x != 0) return uw_shafts(pos.xy);
   float2 p = pos.xy;
@@ -1556,24 +1571,6 @@ float ssr_depth(int2 q) {
   return p_lin.Load(int3((float2(q) + 0.5) * (p_ssr2.x / p_ao2.x), 0));
 }
 
-// Ripples: slope of world-anchored travelling sine waves (wavelengths ~40-330 units). Each wave
-// fades out once it is under ~4 reflection pixels long on screen (fp: world size of one pixel along
-// the surface), like a texture mip: at a grazing angle far away the waves only produced a regular
-// moire (user 2026-11-14).
-float2 ripple_slope(float2 w, float t, float fp) {
-  const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
-                         float2(0.28, -0.96), float2(-0.94, 0.33)};
-  const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
-  const float spd[6] = {0.6, 0.9, 1.3, 1.6, 1.9, 2.7};
-  float2 g = 0;
-  [unroll] for (int i = 0; i < 6; ++i) {
-    float k = 6.2831853 / len[i];
-    float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
-    g += dir[i] * (0.04 * fade * cos(dot(dir[i], w) * k + t * spd[i]));
-  }
-  return g;
-}
-
 float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 p = int2(pos.xy);
   float d = -ssr_depth(p);
@@ -1676,42 +1673,107 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 // too dark, user 2026-11-14): light reaching a point is absorbed over its depth below the surface (red
 // first), the water color behind gets darker with the camera's depth, and the view path absorbs only
 // mildly. Caustics on surfaces facing up.
-float3 uw_extinction(float meters) { return exp(-meters * p_uw.y * float3(1.6, 0.7, 0.45) / 1000.0); }
-
+// ---- Under water (camera below the surface, [Post] UnderwaterLook), reworked 2026-11-19 from scratch:
+// one participating medium for everything. The game's own fog is off under water (renderer.cpp
+// snapshot), so h is the lit color; each pixel keeps h x T(t) plus the light the water scatters toward
+// the camera along the run t. That light comes down from the surface and fades with depth (kd), so
+// the water is brighter near the surface and looking up, darker deep and looking down. Empty
+// directions take the same scattered light to infinity, so anything fully lost in the water has
+// exactly the color around it: no dark silhouettes, nothing popping in at the draw distance (the old
+// distance haze gave fully hazed objects a dark color the open water around them did not have).
+// Rays that reach the surface first: inside Snell's window (within ~49 degrees of the vertical) the
+// world above shows through; outside it the surface mirrors the water (total internal reflection).
 float3 uw_apply(float3 h, int2 p) {
+  float vis = p_uw3.y > 0 ? p_uw3.y : 2500.0;
+  // Extinction per world unit: ~5% of blue left at the visibility distance, red gone far sooner.
+  float3 sig = (3.0 / vis) * float3(2.4, 1.15, 1.0) * max(p_uw.y, 0.05);
+  float3 kd = sig * 0.8;                        // Downwelling light lost per unit of depth.
+  const float3 alb = float3(0.10, 0.45, 0.62);  // Single-scattering albedo: the water body's color.
+  float L0 = 0.05 + 0.9 * p_uw3.x;              // Light entering at the surface (moonlight at night).
+  float H = p_uw2.x;
+  float zc = max(H - p_cam.z, 0.0);
+  float3 rc = ray_at(game_xy(float2(p) + 0.5));
+  float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
+  float rz = rw.z;
   float d = view_depth(p);
-  float dist = 4000.0;
-  float cam_below = max(p_uw2.x - p_cam.z, 0.0);
-  float below = cam_below;
+  float t = 1e6;
+  bool above = true;  // What the ray meets lies above the water (or nothing is there).
   if (d > 0.0) {
     float3 P = view_pos(p, d);
-    dist = length(P);
+    t = length(P);
     float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
-    below = max(p_uw2.x - Pw.z, 0.0);
-    float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
-    if (p_uw.z > 0 && below > 0.0 && dr > 0.0 && dd > 0.0) {
-      float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
-      if (dot(N, P) > 0) N = -N;
-      float up = saturate(dot(p_inv2.xyz, N));  // World z of the normal.
-      float c = caustic_pixel(caustic_origin(Pw, below), p_ssr2.w, 6.0);
-      h *= 1.0 + c * p_uw.z * up * exp(-below / 400.0) * p_uw3.x;
+    // The far water surface seen from below is geometry at the water height (s768): it counts as the
+    // surface, not as something under the water.
+    above = Pw.z > H - 4.0;
+    if (!above) {
+      // Relit by the light reaching its depth. Under water the engine keeps its ambient at 255 but
+      // lights vertices at ~0.6 (dump 2026-11-19: terrain batches rgb 146-165), so albedo ~ lit / 0.6.
+      float3 albedo = saturate(h / (0.62 * max(p_uw4.xyz, 0.05)));
+      float zo = H - Pw.z;
+      float light = 1.0;
+      // Caustics (phase 3): the sun refracted by the same rippled surface reaches this point from the
+      // surface spot along the sun ray; where the ripples focus it (negative divergence) it is brighter.
+      // Ray offset ~ (1 - 1/1.333) x slope x depth, so the intensity is 1 / (1 + 0.25 x depth x div).
+      // Blurred out with depth; only on faces turned up.
+      if (p_uw.z > 0 && p_uw2.w != 1.0 && p_uw2.w > 0.05) {
+        float2 Ps = Pw.xy + p_uw2.yz / p_uw2.w * zo;
+        float fpb = t * p_screen.y / p_proj.y;
+        float I = 1.0 / clamp(1.0 + 0.25 * zo * ripple_div(Ps, p_ssr2.w, fpb), 0.3, 4.0);
+        float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
+        float up = 0.0;
+        if (dr > 0.0 && dd > 0.0) {
+          float3 N = normalize(cross(view_pos(p + int2(2, 0), dr) - P, view_pos(p + int2(0, 2), dd) - P));
+          if (dot(N, P) > 0) N = -N;
+          up = saturate(dot(p_inv2.xyz, N));
+        }
+        light = lerp(1.0, I, saturate(p_uw.z) * up * exp(-zo / 900.0) * p_uw3.x);
+      }
+      h = albedo * (L0 * 0.7) * exp(-kd * zo) * light;
     }
-    h *= uw_extinction(below);
-  } else {
-    // No depth looking up is the surface itself: near water (< ~1270 units) is the engine's
-    // translucent path without depth write, so it took the 4000-unit "far" absorption and showed as
-    // a dark disc following the camera, while the opaque water beyond kept its real distance (user
-    // 2026-11-14, gone with post off). Its distance is the ray's run up to the surface plane.
-    float3 rc = ray_at(game_xy(float2(p) + 0.5));
-    float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
-    if (rw.z > 1e-3) dist = min(cam_below / rw.z, dist);
   }
-  float3 T = exp(-dist * p_uw.y * float3(0.9, 0.35, 0.2) / 1000.0);
-  // The absorption alone left ~25-45% of green/blue at 4000 units, so distant objects fading in
-  // showed sharply (user s407, 2026-11-14): the view is fully hazed by the visibility distance.
-  if (p_uw3.y > 0) T *= 1.0 - smoothstep(0.15 * p_uw3.y, p_uw3.y, dist);
-  float3 deep = float3(0.012, 0.06, 0.075) * (0.25 + 0.75 * p_uw3.x) * uw_extinction(cam_below);
-  return h * T + deep * (1.0 - T);
+  float tw = rz > 1e-3 ? zc / rz : 1e6;  // Run up to the surface.
+  // Everything counted as above (the far surface plane lies up to 4 units under H) goes through the
+  // surface shading: with t >= tw required, the plane's own pixels kept the game's yellowish water
+  // texture as a band (user 2026-11-19).
+  bool exits = above && rz > 1e-3;
+  float tm = exits ? tw : t;
+  float3 a = max(sig - kd * rz, sig * 0.2);
+  float3 Lc = L0 * exp(-kd * zc);
+  // Scattered toward the camera: a small share of the downwelling light (most scattering goes forward).
+  float3 ins = 0.25 * alb * sig * Lc * (1.0 - exp(-a * tm)) / a;
+  float3 T = exp(-sig * tm);
+  float3 beyond = h;
+  if (exits) {
+    // The surface seen from below (phase 2): where the ray meets it, the rippled normal (the same
+    // ripples SSR reflects above the water) decides between leaving into the air (the sky, the sun,
+    // or what stands above inside Snell's window) and total internal reflection (a mirror of the
+    // water below, darker). Fresnel blends the two; near the window's edge the ripples flip pixels
+    // between both: the shimmering ring of a real surface seen from below.
+    float3 S = p_cam.xyz + rw * tw;
+    float fp = tw * p_screen.y / p_proj.y / max(rz, 0.05);
+    float2 sl = ripple_slope(S.xy, p_ssr2.w, fp) * 1.2;
+    float3 n = normalize(float3(-sl, 1.0));  // Up-facing surface normal.
+    float3 mirror = 0.25 * alb * sig * L0 / (sig + kd * abs(reflect(rw, -n).z) + 1e-5);
+    float3 tdir = refract(rw, -n, 1.333);
+    if (dot(tdir, tdir) < 1e-4) {
+      beyond = mirror;
+    } else {
+      // Exact dielectric Fresnel, water -> air: reflectance climbs to 1 at the critical angle, so the
+      // window fades into the mirror. Schlick from the air side left bright isolated blobs near the
+      // edge where the ripples let a pixel refract (video 21.40).
+      float ci = saturate(dot(rw, n)), ct = saturate(dot(tdir, n));
+      float rs = (1.333 * ci - ct) / (1.333 * ci + ct), rp = (ci - 1.333 * ct) / (ci + 1.333 * ct);
+      float F = saturate(0.5 * (rs * rs + rp * rp));
+      float3 air = L0 * lerp(float3(0.55, 0.68, 0.80), float3(0.30, 0.50, 0.85), saturate(tdir.z));
+      if (p_uw2.w != 1.0) air += L0 * float3(1.0, 0.95, 0.85) * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
+      // What stands above the water inside the window (not the surface plane itself).
+      if (d > 0.0 && t > tw + 8.0) air = lerp(air, h, 0.8);
+      beyond = lerp(air, mirror, F);
+    }
+  } else if (d <= 0.0) {
+    beyond = 0;  // Open water to infinity: T is ~0 there anyway.
+  }
+  return beyond * T + ins;
 }
 
 // Tone curve in linear light: identity up to the knee k, then an exponential shoulder toward 1 (C1 at
