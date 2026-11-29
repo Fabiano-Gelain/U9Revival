@@ -758,8 +758,14 @@ float oow_from_depth(float v) {
 // the beach, and a plain copy lost the water surface (AO/GI on the lake bed, user 2026-11-19).
 // Deferred near water (p_fx3.z, WaterLook) lives in its own depth: the nearer of it and the scene is
 // what the post passes see (W buffer: larger = nearer, cleared to 0), water mark included.
+// p_sky2.w 2: live world behind the journal (journal_live.cpp): the world's depth was copied and the
+// live depth cleared for the book, which carries the NO_FX mark; everything else is the copy.
 float depth_scene(int2 p) {
   float v = depth_live(p);
+  [branch] if (p_sky2.w >= 2) {
+    float s = (1.0 - v) * 65536.0;  // NO_FX mark test (is_no_fx_v is defined further down).
+    return v > 0.0 && s - round(s) >= 0.3125 ? v : depth_world(p);
+  }
   [branch] if (p_sky2.w != 0 && oow_from_depth(v) >= 2e-3) v = depth_world(p);
   return v;
 }
@@ -832,6 +838,9 @@ float view_depth_v(float v) {
 )hlsl" R"hlsl(
 // bed: rebuild from the scene depth (the bed under deferred water) instead of the merged depth.
 float no_fx_fill(int2 p, bool bed) {
+  // Behind the open journal the whole book is NO_FX and the world under it is in the depth copy: the
+  // search below over half the screen cost 12-22 ms of AO (TracePost 2026-11-29).
+  [branch] if (p_sky2.w >= 2) return view_depth_v(depth_world(p));
   const int kStep = 2, kMax = 96;
   float iw[4] = {0, 0, 0, 0}, dist[4] = {0, 0, 0, 0};
   // Only the depth prepasses call this (once per pixel): inlined into view_depth(), which every post
@@ -2245,9 +2254,11 @@ float3 water_shade(int2 p, uint i, WaterPix w, float surf_v, float4 wc, float3 b
 #ifdef POST_MS
     float qs = p_depth.Load(q, i), qw = p_water_depth.Load(q, i);
     float3 qc = p_scene.Load(q, i).rgb;
+    if (p_sky2.w >= 2 && !is_no_fx_v(qs)) qs = p_world_depth.Load(q, i);
 #else
     float qs = p_depth.Load(int3(q, 0)), qw = p_water_depth.Load(int3(q, 0));
     float3 qc = p_scene.Load(int3(q, 0)).rgb;
+    if (p_sky2.w >= 2 && !is_no_fx_v(qs)) qs = p_world_depth.Load(int3(q, 0));
 #endif
     if (qw <= qs || is_no_fx_v(qs)) break;  // Above the water there (or the star): keep the last lookup.
     float dq = wt_depth(qs);
@@ -2320,7 +2331,11 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     // Deferred near water per sample (antialiased shore): the game's own blend, over the bed.
     if (p_fx3.z != 0) {
       float lv = p_depth.Load(p, i);
-      if (p_sky2.w != 0 && oow_from_depth(lv) >= 2e-3) lv = p_world_depth.Load(p, i);
+      if (p_sky2.w >= 2) {
+        if (!is_no_fx_v(lv)) lv = p_world_depth.Load(p, i);
+      } else if (p_sky2.w != 0 && oow_from_depth(lv) >= 2e-3) {
+        lv = p_world_depth.Load(p, i);
+      }
       float wv = p_water_depth.Load(p, i);
       if (wv > lv && !is_no_fx_v(lv)) {  // The target star under the water stays as drawn.
         float4 wc = p_water_col.Load(p, i);
@@ -2666,6 +2681,58 @@ float4 ps_taa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float hw = max(t_jit.z - 0.08 * saturate(vel / 3.0), 0.5);
   float wc = (1.0 - hw) / (1.0 + to_ycocg(cur).x), wh = hw / (1.0 + to_ycocg(h).x);
   return float4((cur * wc + h * wh) / (wc + wh), 1);
+}
+)hlsl" R"hlsl(
+// Depth of field behind the open journal (journal_live.cpp): a golden-angle disk blur of the world
+// whose radius grows with the world's view depth (jdof.z near .. jdof.w far, from the copy in
+// p_world_depth); the book (NO_FX mark in the live depth) stays sharp and is left out of the blur so
+// its colors do not bleed into the background. jdof.x: full radius in pixels, jdof.y: darkening.
+// The gumps behind the book (HUD, backpack: jdof_ui, premultiplied, at output size jdof2.xy x the
+// scene, drawn when jdof2.z) are put over the world first and blurred with it, at the full radius.
+cbuffer JournalDof : register(b10) {
+  float4 jdof;
+  float4 jdof2;
+};
+Texture2D<float4> jdof_ui : register(t41);
+float4 jdof_bg_ui(int2 q) {
+  return jdof2.z != 0 ? jdof_ui.Load(int3(int2(float2(q) * jdof2.xy), 0)) : float4(0, 0, 0, 0);
+}
+float3 jdof_color(int2 q) {
+  float4 u = jdof_bg_ui(q);
+  return p_src.Load(int3(q, 0)).rgb * (1.0 - u.a) + u.rgb;
+}
+bool jdof_book(int2 q) {
+#ifdef POST_MS
+  float v = p_depth.Load(q, 0);
+#else
+  float v = p_depth.Load(int3(q, 0));
+#endif
+  float s = (1.0 - v) * 65536.0;
+  return v > 0.0 && s - round(s) >= 0.3125;
+}
+float4 ps_journal_dof(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  int2 p = int2(pos.xy);
+  if (jdof_book(p)) return float4(p_src.Load(int3(p, 0)).rgb, 1);
+  float3 c = jdof_color(p);
+  float vd = view_depth_v(depth_world(p));
+  float rad = jdof.x * (vd > 0.0 ? smoothstep(jdof.z, jdof.w, vd) : 1.0);  // 0: sky, fully blurred.
+  if (jdof_bg_ui(p).a > 0.01) rad = jdof.x;
+  if (rad < 0.5) return float4(c * (1.0 - jdof.y), 1);
+  uint w, h;
+  p_src.GetDimensions(w, h);
+  int2 hi = int2(w, h) - 1;
+  const int kTaps = 48;
+  float3 sum = c;
+  float wsum = 1.0;
+  [loop] for (int i = 1; i < kTaps; ++i) {
+    float r = rad * sqrt(float(i) / float(kTaps));
+    float a = float(i) * 2.39996323;
+    int2 q = clamp(p + int2(round(float2(cos(a), sin(a)) * r)), 0, hi);
+    if (jdof_book(q)) continue;
+    sum += jdof_color(q);
+    wsum += 1.0;
+  }
+  return float4(sum / wsum * (1.0 - jdof.y), 1);
 }
 )hlsl";
 

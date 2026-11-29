@@ -356,6 +356,9 @@ bool Renderer::create_targets(HWND hwnd) {
   device_->CreateTexture2D(&td, nullptr, &ui_);
   device_->CreateRenderTargetView(ui_.Get(), nullptr, &ui_rtv_);
   device_->CreateShaderResourceView(ui_.Get(), nullptr, &ui_srv_);
+  device_->CreateTexture2D(&td, nullptr, &ui_bg_tex_);
+  device_->CreateRenderTargetView(ui_bg_tex_.Get(), nullptr, &ui_bg_rtv_);
+  device_->CreateShaderResourceView(ui_bg_tex_.Get(), nullptr, &ui_bg_srv_);
   device_->CreateTexture2D(&td, nullptr, &final_);
   device_->CreateRenderTargetView(final_.Get(), nullptr, &final_rtv_);
   device_->CreateShaderResourceView(final_.Get(), nullptr, &final_srv_);
@@ -488,6 +491,7 @@ void Renderer::release_targets() {
   ui_.Reset();
   ui_rtv_.Reset();
   ui_srv_.Reset();
+  ui_bg_tex_.Reset(), ui_bg_rtv_.Reset(), ui_bg_srv_.Reset();
   final_.Reset();
   final_rtv_.Reset();
   final_srv_.Reset();
@@ -622,7 +626,8 @@ void Renderer::bind_vs(bool res) {
   res_bound_ = res;
 }
 
-// target: 1 = 3D scene (internal scale, MSAA, depth), 2 = UI layer (output size, no depth).
+// target: 1 = 3D scene (internal scale, MSAA, depth), 2 = UI layer (output size, no depth), 4 = UI
+// layer behind the journal (blurred with the world, Renderer::journal_dof).
 void Renderer::bind_target(int target) {
   if (bound_target_ == target) return;
   if (target == 1) {
@@ -638,7 +643,7 @@ void Renderer::bind_target(int target) {
   } else {
     D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
-    ctx_->OMSetRenderTargets(1, ui_rtv_.GetAddressOf(), nullptr);
+    ctx_->OMSetRenderTargets(1, target == 4 ? ui_bg_rtv_.GetAddressOf() : ui_rtv_.GetAddressOf(), nullptr);
   }
   bound_target_ = target;
 }
@@ -732,6 +737,11 @@ void Renderer::snapshot() {
   s.backdrop = is_backdrop() && backdrop_valid_;
   s.ui = cfg.separate_ui && cur_ui_ && st_.depth_mask && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
          st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA;
+  // Behind the open journal the HUD sprites (camera UI layer 0, no depth write) belong to the blurred
+  // background UI layer, not to the scene (journal_live.cpp).
+  if (cfg.separate_ui && cur_ui_ && ui_bg_ && journal_live_ && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
+      st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
+    s.ui = true;
 
   s.blend = uint32_t(st_.blend_rgb_src) | (st_.blend_rgb_dst << 8) | (st_.blend_a_src << 16) | (st_.blend_a_dst << 24);
   if (st_.depth_mode == GR_DEPTHBUFFER_DISABLE) {
@@ -987,7 +997,7 @@ void Renderer::flush_verts() {
   // <= 112, frame dump 2026-11-14) wrote the UI-plane depth over the world, so the post passes saw no
   // geometry in its rectangle and left a lighter box without shadows/AO (user). Such plates keep out
   // of the scene depth; letters, panels and the opaque HUD still write it.
-  bool ui_depth = snap_.ui;
+  bool ui_depth = snap_.ui && (snap_.depth & 16);  // Only draws that write depth (all but the journal background).
   if (snap_.ui && snap_.c.ac[0] == GR_COMBINE_FUNCTION_LOCAL && snap_.c.ac[2] == GR_COMBINE_LOCAL_ITERATED) {
     float max_a = 0.0f;
     for (const Vertex& v : verts_) max_a = std::max(max_a, v.color[3]);
@@ -1011,7 +1021,9 @@ void Renderer::flush_verts() {
     if (snap_.uw_surface) {
       // Not drawn (see snapshot()).
     } else if (snap_.ui) {
-      bind_target(2);
+      const bool bg = ui_bg_ && journal_live_ && ui_bg_rtv_;
+      if (bg) ui_bg_used_ = true;
+      bind_target(bg ? 4 : 2);
       set_om(ui_blend, no_depth_.Get());
       ctx_->Draw(chunk, first);
       // The HUD also writes depth (a 1/w = 0.0102 plane), which hides the translucent world geometry
@@ -1226,6 +1238,12 @@ void Renderer::push_tri(const GrVertex& a, const GrVertex& b, const GrVertex& c)
   // (0x563860) and stretches back by sx: keep its full width. Its tiles stop at 639/479 design
   // pixels; reaching the screen edge closes the 1 px gap now that it is drawn from backdrop_.
   if (ui && is_backdrop()) {
+    // The live world is drawn under the book instead (journal_live.cpp); counting it as drawn keeps
+    // the capture valid as the fallback.
+    if (journal_live_) {
+      backdrop_drawn_ = true;
+      return;
+    }
     for (const GrVertex* v : {&a, &b, &c}) {
       GrVertex t = *v;
       if (snap_.backdrop) {
@@ -1784,6 +1802,11 @@ void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
     ctx_->ClearRenderTargetView(ui_rtv_.Get(), none);
     ui_used_ = false;
   }
+  if (ui_bg_used_) {
+    float none[4] = {};
+    ctx_->ClearRenderTargetView(ui_bg_rtv_.Get(), none);
+    ui_bg_used_ = false;
+  }
   if (st_.depth_mask) {
     bool w_mode = st_.depth_mode == GR_DEPTHBUFFER_WBUFFER || st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS;
     float d = w_mode ? (depth >= 0xfff0 ? 0.0f : 1.0f) : depth / 65535.0f;
@@ -1837,6 +1860,7 @@ void Renderer::compose() {
     ctx_->Unmap(cb_present_.Get(), 0);
   }
   ID3D11ShaderResourceView* color = post ? post_srv_.Get() : scene_srv_.Get();
+  if (journal_live_) color = journal_dof(color);
   ID3D11ShaderResourceView* scene = taa_resolve(color);
   // Sharpening only on the TAA result at output size (InternalScale 1).
   const bool sharpen = scene != color && scale_ == 1 && ps_sharpen_ && config().taa_sharpen > 0.0f;
@@ -1910,7 +1934,10 @@ void Renderer::swap() {
   pace_frame();
   const int64_t t_paced = qpc_now();
 
+  const int64_t t_compose0 = qpc_now();
+  const bool was_live = journal_live_;  // post_frame_end clears it before the timing log below.
   compose();
+  const int64_t t_compose1 = qpc_now();
   fog_view_update();
   taa_frame_end();
   post_frame_end();
@@ -1923,6 +1950,14 @@ void Renderer::swap() {
   draw_fullscreen(final_srv_.Get(), ps_present_.Get(), exact ? point_clamp_.Get() : linear_clamp_.Get());
 
   const int64_t t_present = qpc_now();
+  if (open_log_frames_ > 0) {
+    --open_log_frames_;
+    const double ms = qpc_ms();
+    U9R_LOG("journal open frame %u: game %.1f ms before swap, pace %.1f, compose %.1f (journal live %d), present %.1f ms",
+            frame_index_, last_present_qpc_ ? double(t_enter - last_present_qpc_) * ms : 0.0,
+            double(t_paced - t_enter) * ms, double(t_compose1 - t_compose0) * ms, was_live ? 1 : 0,
+            double(t_present - t_compose1) * ms);
+  }
   if (last_present_qpc_) {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
@@ -1980,6 +2015,13 @@ void Renderer::swap() {
         hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR)
       device_lost(hr);
     U9R_LOG("d3d11: Present failed (0x%08lx)", hr);
+  }
+  // Success codes too: DXGI_STATUS_OCCLUDED means another device owns the screen (the GOG movie
+  // wrapper's DirectDraw after a skipped movie is the suspect, RE_NOTES "Movie skip freeze").
+  if (hr != present_status_) {
+    U9R_LOG("d3d11: Present status 0x%08lx -> 0x%08lx at frame %u", static_cast<unsigned long>(present_status_),
+            static_cast<unsigned long>(hr), frame_index_);
+    present_status_ = hr;
   }
   if (config().trace_post) {
     const int64_t now = qpc_now();
@@ -2091,7 +2133,18 @@ void Renderer::dump_poll() {
 // output frame crosses to the CPU, and the conversion loop only sees game pixels.
 void Renderer::read_back() {
   if (dump_active_) dump_note("lfb read");
+  // The only LFB read is the journal capture (0x561f40). With the live world behind the book its
+  // pixels are never shown: skip the readback, whose GPU wait was 7-10 ms of the opening spike.
+  if (journal_live_possible()) {
+    backdrop_valid_ = true;
+    backdrop_frame_ = frame_index_;
+    open_log_frames_ = 4;
+    U9R_LOG("journal capture: skipped (live world)");
+    return;
+  }
+  const int64_t t0 = qpc_now();
   compose();
+  const int64_t t_composed = qpc_now();
   ctx_->CopyResource(backdrop_.Get(), final_.Get());
   backdrop_valid_ = true;
   backdrop_frame_ = frame_index_;
@@ -2103,6 +2156,7 @@ void Renderer::read_back() {
   ctx_->CopyResource(lfb_pick_staging_.Get(), lfb_pick_.Get());
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(lfb_pick_staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+  const int64_t t_mapped = qpc_now();
   for (int y = 0; y < game_h_; ++y) {
     const auto* p = reinterpret_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
     uint16_t* out = lfb_read_.data() + size_t(y) * game_w_;
@@ -2110,6 +2164,11 @@ void Renderer::read_back() {
       out[x] = uint16_t(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3));
   }
   ctx_->Unmap(lfb_pick_staging_.Get(), 0);
+  // Journal opening spike (user 2026-11-29): what the capture and the next frames cost.
+  const double ms = qpc_ms();
+  U9R_LOG("journal capture: compose %.1f ms, GPU wait + map %.1f ms, convert %.1f ms", double(t_composed - t0) * ms,
+          double(t_mapped - t_composed) * ms, double(qpc_now() - t_mapped) * ms);
+  open_log_frames_ = 4;
 }
 
 // The previous readback (whole output frame to the CPU, picked there), kept to check read_back.

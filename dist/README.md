@@ -18,9 +18,16 @@ No game file is modified on disk.
 3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Launcher.exe` and `u9remaster.ini` from this
    package into the game folder.
 4. Run `U9Launcher.exe`: pick the options and press Play. It also sets `Game Rasterizer=3` (Glide) in
-   the game's `Options.ini`. Afterwards the game can be started as usual (Steam, GOG or `u9.exe`).
+   the game's `Options.ini`.
+5. Always start the game through the launcher. Play starts `u9_laa.exe`, a copy of `u9.exe` that the
+   launcher creates with the large-address-aware flag set (4 GB of address space instead of 2 GB; the
+   original `u9.exe` is never modified). Started directly, `u9.exe` can run out of address space and
+   crash when a movie starts. Steam: Library > Ultima IX > Properties > Launch Options:
+   `"C:\Program Files (x86)\Steam\steamapps\common\Ultima IX\U9Launcher.exe" %command%` (adjust the
+   path to your game folder). Steam then starts the launcher, which stays running until the game
+   exits, so play time is still counted.
 
-Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Launcher.exe` and `u9remaster.ini`, and rename
+Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Launcher.exe`, `u9_laa.exe` and `u9remaster.ini`, and rename
 `glide2x_nglide.dll` back to `glide2x.dll`. Saved games are compatible both ways.
 
 ## Hotkeys

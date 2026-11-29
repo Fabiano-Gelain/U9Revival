@@ -116,19 +116,80 @@ void save() {
                                g_ini.c_str());
 }
 
+bool read_file(const std::wstring& path, std::vector<uint8_t>& out) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size{};
+  bool ok = GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart < (64 << 20);
+  if (ok) {
+    out.resize(size_t(size.QuadPart));
+    DWORD got = 0;
+    ok = ReadFile(f, out.data(), DWORD(out.size()), &got, nullptr) && got == out.size();
+  }
+  CloseHandle(f);
+  return ok;
+}
+
+// u9.exe is not large-address-aware: 2 GB of address space. The GOG ddraw.dll wrapper keeps 256 MB
+// after its first use, and on top of the renderer a movie's primary surface then fails and dshow.dll
+// crashes on the null surface (RE_NOTES "Movie crash cause"). The original stays untouched (Steam file
+// checks); the copy differs only in the LAA flag and the PE checksum, and is rebuilt when u9.exe changes.
+bool make_laa_copy(const std::wstring& src, const std::wstring& dst) {
+  std::vector<uint8_t> exe;
+  if (!read_file(src, exe) || exe.size() < 0x400) return false;
+  const DWORD pe = *reinterpret_cast<const DWORD*>(&exe[0x3c]);
+  if (pe + sizeof(IMAGE_NT_HEADERS32) > exe.size() || *reinterpret_cast<const DWORD*>(&exe[pe]) != IMAGE_NT_SIGNATURE)
+    return false;
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(&exe[pe]);
+  nt->FileHeader.Characteristics |= IMAGE_FILE_LARGE_ADDRESS_AWARE;
+  // Standard PE checksum: 16-bit one's-complement sum of the file with the checksum field as zero, plus the size.
+  nt->OptionalHeader.CheckSum = 0;
+  uint64_t sum = 0;
+  for (size_t i = 0; i + 1 < exe.size(); i += 2) {
+    sum += uint16_t(exe[i] | (exe[i + 1] << 8));
+    sum = (sum & 0xffff) + (sum >> 16);
+  }
+  if (exe.size() & 1) sum += exe.back(), sum = (sum & 0xffff) + (sum >> 16);
+  nt->OptionalHeader.CheckSum = DWORD(((sum & 0xffff) + (sum >> 16)) & 0xffff) + DWORD(exe.size());
+  std::vector<uint8_t> current;
+  if (read_file(dst, current) && current == exe) return true;
+  const std::wstring tmp = dst + L".tmp";
+  HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  DWORD put = 0;
+  const bool ok = WriteFile(f, exe.data(), DWORD(exe.size()), &put, nullptr) && put == exe.size();
+  CloseHandle(f);
+  if (!ok || !MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileW(tmp.c_str());
+    return false;
+  }
+  return true;
+}
+
 bool play(HWND w) {
   save();
   // Options.ini [Game] Game Rasterizer: 2 = Direct3D, 3 = Glide (the renderer U9Remaster replaces).
   WritePrivateProfileStringW(L"Game", L"Game Rasterizer", L"3", g_options.c_str());
-  const std::wstring exe = g_dir + L"u9.exe";
+  std::wstring exe = g_dir + L"u9_laa.exe";
+  if (!make_laa_copy(g_dir + L"u9.exe", exe)) {
+    MessageBoxW(w,
+                L"Could not create u9_laa.exe (the large-address-aware copy of u9.exe). Starting u9.exe instead: "
+                L"movies may crash after long sessions.",
+                L"U9Remaster", MB_OK | MB_ICONWARNING);
+    exe = g_dir + L"u9.exe";
+  }
   STARTUPINFOW si{sizeof(si)};
   PROCESS_INFORMATION pi{};
   std::wstring cmd = L"\"" + exe + L"\"";
   if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_dir.c_str(), &si, &pi)) {
-    MessageBoxW(w, L"Could not start u9.exe.", L"U9Remaster", MB_OK | MB_ICONERROR);
+    MessageBoxW(w, L"Could not start the game.", L"U9Remaster", MB_OK | MB_ICONERROR);
     return false;
   }
   CloseHandle(pi.hThread);
+  // Stay alive (hidden) until the game exits: Steam counts play time and keeps "playing" while the
+  // process it started runs.
+  ShowWindow(w, SW_HIDE);
+  WaitForSingleObject(pi.hProcess, INFINITE);
   CloseHandle(pi.hProcess);
   return true;
 }

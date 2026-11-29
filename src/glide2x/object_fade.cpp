@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
+#include <intrin.h>
 #include <utility>
 #include <unordered_map>
 
@@ -207,6 +208,9 @@ __declspec(naked) void light_stub() {
 
 using DrawObjectsFn = uint64_t(__fastcall*)(void*, void*);
 uint64_t __fastcall draw_objects(void* cam, void* edx) {
+  // The journal's capture render (0x561f40, DrawObjects returns to 0x561fc2) draws the world only for
+  // the screenshot behind the book; with the live world instead it is skipped (journal_live.cpp).
+  if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == 0x561fc2 && glide::renderer().journal_live_possible()) return 0;
   // Through the entry address, so hooks installed on 0x55fb40 (frame/pop trace) still run.
   const uint64_t r = reinterpret_cast<DrawObjectsFn>(uintptr_t(kDrawObjects))(cam, edx);
   glide::renderer().set_object_fade(1.0f);

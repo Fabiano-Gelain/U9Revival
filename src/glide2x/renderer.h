@@ -85,6 +85,20 @@ class Renderer {
   bool push_fast_tri(const FastVertex& a, const FastVertex& b, const FastVertex& c);
   float object_fade() const { return object_fade_; }
   bool dump_active() const { return dump_active_; }
+  // Live world behind the open journal (journal_live.cpp): begin says whether to draw it this frame;
+  // end saves the world depth for the post passes, clears it for the book and marks the book NO_FX.
+  bool journal_world_begin() const;
+  // The live world can replace the capture: read_back and the capture's world draw are skipped.
+  bool journal_live_possible() const;
+  void journal_world_end();
+  bool journal_live() const { return journal_live_; }
+  // UI draws while set go to the background UI layer, blurred with the world behind the journal.
+  void set_ui_background(bool on) {
+    if (ui_bg_ == on) return;
+    flush();
+    ui_bg_ = on;
+    dirty_ = true;
+  }
   // Draws while set carry the NO_FX depth mark: visible, but no screen effect sees them (target cursor).
   void set_no_fx(bool on) {
     if (no_fx_ != on) no_fx_ = on, dirty_ = true;
@@ -336,6 +350,7 @@ class Renderer {
   void taa_targets();
   // History-blended scene for this frame (once per frame; compose() may run more than once).
   ID3D11ShaderResourceView* taa_resolve(ID3D11ShaderResourceView* color);
+  ID3D11ShaderResourceView* journal_dof(ID3D11ShaderResourceView* color);
   void taa_frame_end();
   [[noreturn]] void device_lost(HRESULT hr);  // Logs, dumps, tells the user and exits.
 
@@ -504,6 +519,7 @@ class Renderer {
   int64_t next_frame_qpc_ = 0;
   int vertex_stride_ = 0;  // 0 = not detected yet
   uint32_t frame_index_ = 0;
+  HRESULT present_status_ = S_OK;  // Last Present result, logged when it changes.
   float object_fade_ = 1.0f;
   std::vector<GrVertex>* capture_ = nullptr;
 
@@ -730,6 +746,17 @@ class Renderer {
   bool taa_prev_valid_ = false;
   View taa_prev_view_{};
   Com<ID3D11Buffer> cb_sky_id_;
+  bool journal_live_ = false;  // This frame drew the live world behind the journal (see journal_world_end).
+  bool ui_bg_ = false, ui_bg_used_ = false;
+  int open_log_frames_ = 0;  // Frames after a journal capture whose timing is logged.
+  Com<ID3D11Texture2D> ui_bg_tex_;
+  Com<ID3D11RenderTargetView> ui_bg_rtv_;
+  Com<ID3D11ShaderResourceView> ui_bg_srv_;
+  Com<ID3D11PixelShader> ps_journal_dof_, ps_journal_dof_ms_;
+  Com<ID3D11Buffer> cb_jdof_;
+  Com<ID3D11Texture2D> jdof_tex_;
+  Com<ID3D11RenderTargetView> jdof_rtv_;
+  Com<ID3D11ShaderResourceView> jdof_srv_;
   // Translucent draws without depth (fx_mask_draw): their coverage, so the post shadow and occlusion
   // skip them (they show the surface behind in the depth buffer).
   FxTarget fx_mask_;

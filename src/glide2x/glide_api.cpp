@@ -88,11 +88,37 @@ static void __stdcall impl_grSstSelect(int) {}
 static void __stdcall impl_grSstIdle() {}
 static FxBool __stdcall impl_grSstControl(FxU32) { return 1; }
 
+// Movie skip freeze diagnostic: every window of this process (top level and children of each) shortly
+// after each grSstWinOpen, to see whether the movie wrapper left a visible window over the game.
+static int g_frames_since_open = -1;
+
+static BOOL CALLBACK log_process_window(HWND w, LPARAM depth) {
+  DWORD pid = 0;
+  GetWindowThreadProcessId(w, &pid);
+  if (pid != GetCurrentProcessId()) return TRUE;
+  char cls[64] = {};
+  GetClassNameA(w, cls, sizeof(cls));
+  RECT r{};
+  GetWindowRect(w, &r);
+  U9R_LOG("window list: %*s%p class=%s rect=(%ld,%ld)-(%ld,%ld) style=%08lx exstyle=%08lx visible=%d", int(depth) * 2,
+          "", w, cls, r.left, r.top, r.right, r.bottom, GetWindowLongA(w, GWL_STYLE), GetWindowLongA(w, GWL_EXSTYLE),
+          IsWindowVisible(w));
+  if (depth == 0) EnumChildWindows(w, log_process_window, 1);
+  return TRUE;
+}
+
+static void window_list_frame() {
+  if (g_frames_since_open < 0 || ++g_frames_since_open != 120) return;
+  U9R_LOG("window list: 120 frames after grSstWinOpen, foreground %p", GetForegroundWindow());
+  EnumWindows(log_process_window, 0);
+}
+
 static FxBool __stdcall impl_grSstWinOpen(FxU32 hwnd, int res, int refresh, int cformat, int origin, int ncolor,
                                           int naux) {
   U9R_LOG("glide: grSstWinOpen(hwnd=%08x res=%d refresh=%d cformat=%d origin=%d buffers=%d aux=%d)", hwnd, res,
           refresh, cformat, origin, ncolor, naux);
   const bool ok = r().open(reinterpret_cast<HWND>(uintptr_t(hwnd)), res, refresh, cformat, origin);
+  g_frames_since_open = 0;
   u9r::crash_log::check_filter();
   return ok ? 1 : 0;
 }
@@ -115,6 +141,7 @@ static void __stdcall impl_grBufferSwap(int) {
   u9r::memory_log::frame();
   u9r::strafe::trace_conversation();
   u9r::camera::trace_cursor();
+  window_list_frame();
   r().swap();
 }
 

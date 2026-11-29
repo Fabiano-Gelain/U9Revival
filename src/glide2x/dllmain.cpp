@@ -16,6 +16,7 @@
 #include "glide2x/night_lights.h"
 #include "glide2x/cell_cache.h"
 #include "glide2x/object_fade.h"
+#include "glide2x/journal_live.h"
 #include "glide2x/sound_pump.h"
 #include "glide2x/mesh_path.h"
 #include "glide2x/camera_shake.h"
@@ -55,6 +56,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
       u9r::sound_pump::install();
       u9r::cell_cache::install();
       u9r::object_fade::install();
+      u9r::journal_live::install();
       u9r::gpu_water::install();
       u9r::resource_spin::install();
       u9r::activation_budget::install();

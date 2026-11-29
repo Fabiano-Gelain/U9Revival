@@ -162,7 +162,12 @@ void __cdecl look_sample(int dx_int, int dy_int) {
     // A quarter screen in one event is not motion we followed (focus change, an unseen warp).
     exact = std::abs(g_pend_x) < view_w / 4 && std::abs(g_pend_y) < view_h / 4;
   }
-  if (exact) {
+  if (usable && !exact) {
+    // Tracking (re)starts here: after the journal, a book or any free-cursor spell the game's prev_x /
+    // prev_y are from before it, so x - prev_x is the path to wherever the closing click was and the
+    // camera jumped 20-33 degrees (TraceFollow 2026-11-29). Resync without turning.
+    g_look_dx = g_look_pitch = 0.0f;
+  } else if (exact) {
     const double ui_per_game_x = camera::ui_centered() ? 480.0 / g.game_h : 640.0 / g.game_w;
     g_look_dx = float(g_pend_x * (double(g.game_w) / view_w) * ui_per_game_x);
     g_look_pitch = float(-g_pend_y * 480.0 / view_h);

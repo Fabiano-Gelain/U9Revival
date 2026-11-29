@@ -16,7 +16,7 @@ import sys
 GAME = r'C:\Program Files (x86)\Steam\steamapps\common\Ultima IX'
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, 'build', 'bin', 'Release')
-HARMLESS = ('walk_stack',)  # frame_trace sampler: faults inside its __try are expected
+HARMLESS = ('walk_stack', 'contact_read')  # faults inside __try: frame_trace sampler, gpu_water reads of stale actor pointers (actor skipped)
 
 
 class Symbols:
@@ -97,12 +97,12 @@ def main():
         if not m:
             continue
         module, off = m.group(1), int(m.group(2), 16)
-        where = syms.name(off) if module.lower() == 'glide2x.dll' else '0x%x' % (0x400000 + off if module == 'u9.exe' else off)
+        where = syms.name(off) if module.lower() == 'glide2x.dll' else '0x%x' % (0x400000 + off if module.lower() in ('u9.exe', 'u9_laa.exe') else off)
         harmless = any(h in where for h in HARMLESS)
         if module.lower() == 'glide2x.dll' and where == '?':
             harmless = None  # unknown without symbols
         print('  access violation: %s+%x = %s (%s %s)%s' % (module, off, where, m.group(3), m.group(4),
-                                                          ' [harmless sampler]' if harmless else ''))
+                                                          ' [harmless, guarded]' if harmless else ''))
         if harmless is False or (harmless is None and module.lower() != 'glide2x.dll'):
             problems.append('access violation in %s' % where)
         elif harmless is None:

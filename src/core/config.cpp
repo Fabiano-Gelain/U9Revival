@@ -33,6 +33,11 @@ void load_post(Config& c, const wchar_t* path) {
   // [Graphics] key, but re-read with the post tuning so it can be adjusted in game.
   GetPrivateProfileStringW(L"Graphics", L"TaaSharpen", L"0.5", buf, MAX_PATH, path);
   c.taa_sharpen = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
+  c.journal_live = GetPrivateProfileIntW(L"Post", L"JournalLive", 1, path) != 0;
+  GetPrivateProfileStringW(L"Post", L"JournalBlur", L"5", buf, MAX_PATH, path);
+  c.journal_blur = std::clamp(float(_wtof(buf)), 0.0f, 32.0f);
+  GetPrivateProfileStringW(L"Post", L"JournalDim", L"0.15", buf, MAX_PATH, path);
+  c.journal_dim = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"Preset", L"Custom", buf, MAX_PATH, path);
   c.preset = 0;
   const wchar_t* names[] = {L"Custom", L"Low", L"Medium", L"High"};

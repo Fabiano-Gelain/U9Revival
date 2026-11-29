@@ -123,6 +123,7 @@ bool Renderer::post_init() {
               {"ps_gib_accum", nullptr, &ps_gib_accum_},     {"ps_shore", nullptr, &ps_shore_},
               {"ps_shore", ms, &ps_shore_ms_},
               {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_},
+              {"ps_journal_dof", nullptr, &ps_journal_dof_}, {"ps_journal_dof", ms, &ps_journal_dof_ms_},
               {"ps_main", fxmask, &ps_fx_mask_},
               {"ps_main", fxmask_ms, &ps_fx_mask_ms_}};
   for (auto& e : list) {
@@ -138,6 +139,9 @@ bool Renderer::post_init() {
   D3D11_BUFFER_DESC sb = bd;
   sb.ByteWidth = 16;
   device_->CreateBuffer(&sb, nullptr, &cb_sky_id_);
+  D3D11_BUFFER_DESC jb = sb;
+  jb.ByteWidth = 32;
+  device_->CreateBuffer(&jb, nullptr, &cb_jdof_);
   D3D11_BLEND_DESC md{};
   md.RenderTarget[0].BlendEnable = TRUE;
   md.RenderTarget[0].SrcBlend = md.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
@@ -801,7 +805,7 @@ bool Renderer::post_run() {
   c.sun[2] = rays ? 1.0f : 0.0f;
   c.sun[3] = (uw ? cfg.underwater_rays : cfg.god_rays) * sun_strength();
   c.sky2[2] = cfg.fx_mask && fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
-  c.sky2[3] = world_depth_saved_ ? 1.0f : 0.0f;
+  c.sky2[3] = journal_live_ ? 2.0f : world_depth_saved_ ? 1.0f : 0.0f;
   c.sky2[0] = cfg.shadow_fade_start / (2.0f * kShadowDepthRange);
   c.sky2[1] = cfg.shadow_fade_end > cfg.shadow_fade_start ? cfg.shadow_fade_end / (2.0f * kShadowDepthRange) : 0.0f;
   c.fx3[0] = cfg.gi_emissive;
@@ -1155,6 +1159,10 @@ void Renderer::post_frame_end() {
               depth_writes_after_ui_, depth_snapshot_frames_);
     depth_writes_after_ui_ = depth_snapshot_frames_ = 0;
   }
+  if (journal_live_) {
+    journal_live_ = false;
+    set_no_fx(false);
+  }
   water_seen_ = false;
   if (water_frames_ >= 600) {
     U9R_LOG("water order: %u frames with near translucent water; after its first batch: %u resident, %u depth-writing, "
@@ -1187,6 +1195,87 @@ void Renderer::post_poll_key() {
     U9R_LOG("post: %s (hotkey)", post_on_ ? "on" : "off");
   }
   post_key_down_ = down;
+}
+
+bool Renderer::journal_live_possible() const {
+  const Config& cfg = config();
+  return cfg.journal_live && cfg.voodoo_depth && post_active() && world_depth_srv_;
+}
+
+bool Renderer::journal_world_begin() const {
+  // backdrop_valid_: the journal took its capture (read_back) and draws it every frame.
+  return journal_live_possible() && backdrop_valid_;
+}
+
+// The book sits farther than the world (1/w 6.6e-5..8.1e-5, RE_NOTES "Journal/book"), so the world's
+// depth would hide it: the post passes read the world from world_depth_ instead (p_sky2.w = 2) and the
+// live depth only holds the book, whose NO_FX mark keeps every screen effect off it.
+void Renderer::journal_world_end() {
+  flush();
+  ctx_->CopyResource(world_depth_.Get(), depth_.Get());
+  world_depth_saved_ = true;
+  ctx_->ClearDepthStencilView(dsv_.Get(), D3D11_CLEAR_DEPTH, scene_clear_depth_, 0);
+  journal_live_ = true;
+  set_no_fx(true);
+}
+
+ID3D11ShaderResourceView* Renderer::journal_dof(ID3D11ShaderResourceView* color) {
+  const Config& cfg = config();
+  if ((cfg.journal_blur <= 0.0f && cfg.journal_dim <= 0.0f) || !ps_journal_dof_ || !ps_journal_dof_ms_ || !cb_jdof_)
+    return color;
+  Com<ID3D11Resource> res;
+  color->GetResource(&res);
+  Com<ID3D11Texture2D> src;
+  if (FAILED(res.As(&src))) return color;
+  D3D11_TEXTURE2D_DESC sd;
+  src->GetDesc(&sd);
+  D3D11_TEXTURE2D_DESC cur{};
+  if (jdof_tex_) jdof_tex_->GetDesc(&cur);
+  if (!jdof_tex_ || cur.Width != sd.Width || cur.Height != sd.Height || cur.Format != sd.Format) {
+    jdof_tex_.Reset(), jdof_rtv_.Reset(), jdof_srv_.Reset();
+    D3D11_TEXTURE2D_DESC td = sd;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.SampleDesc = {1, 0};
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.CPUAccessFlags = td.MiscFlags = 0;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &jdof_tex_)) ||
+        FAILED(device_->CreateRenderTargetView(jdof_tex_.Get(), nullptr, &jdof_rtv_)) ||
+        FAILED(device_->CreateShaderResourceView(jdof_tex_.Get(), nullptr, &jdof_srv_))) {
+      jdof_tex_.Reset(), jdof_rtv_.Reset(), jdof_srv_.Reset();
+      return color;
+    }
+  }
+  // Lighter on the nearest ground, full blur from 1500 (6 px uniform was too heavy, 3 px from 300..3000 too weak; user 2026-11-29).
+  // jdof2: scale from the scene to the background UI layer (output size), and whether it was drawn.
+  const float k[8] = {cfg.journal_blur * float(sd.Height) / 1080.0f, cfg.journal_dim, 150.0f, 1500.0f,
+                      float(scene_w_) / float(sd.Width), float(scene_h_) / float(sd.Height), ui_bg_used_ ? 1.0f : 0.0f, 0};
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(cb_jdof_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return color;
+  std::memcpy(m.pData, k, sizeof(k));
+  ctx_->Unmap(cb_jdof_.Get(), 0);
+  D3D11_VIEWPORT vp{0, 0, float(sd.Width), float(sd.Height), 0, 1};
+  ctx_->OMSetRenderTargets(1, jdof_rtv_.GetAddressOf(), nullptr);  // Also unbinds the depth for reading.
+  ctx_->RSSetViewports(1, &vp);
+  ctx_->IASetInputLayout(nullptr);
+  ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
+  ctx_->PSSetShader(msaa_ > 1 ? ps_journal_dof_ms_.Get() : ps_journal_dof_.Get(), nullptr, 0);
+  ctx_->PSSetConstantBuffers(10, 1, cb_jdof_.GetAddressOf());
+  ctx_->PSSetConstantBuffers(5, 1, cb_post_.GetAddressOf());  // This frame's view constants (depth decode).
+  ctx_->PSSetShaderResources(11, 1, &color);
+  ctx_->PSSetShaderResources(6, 1, depth_srv_.GetAddressOf());
+  ctx_->PSSetShaderResources(37, 1, world_depth_srv_.GetAddressOf());
+  ctx_->PSSetShaderResources(41, 1, ui_bg_srv_.GetAddressOf());
+  ctx_->Draw(3, 0);
+  ID3D11ShaderResourceView* none = nullptr;
+  ctx_->PSSetShaderResources(11, 1, &none);
+  ctx_->PSSetShaderResources(6, 1, &none);
+  ctx_->PSSetShaderResources(37, 1, &none);
+  ctx_->PSSetShaderResources(41, 1, &none);
+  pipeline_bound_ = false;
+  return jdof_srv_.Get();
 }
 
 }  // namespace u9r::glide

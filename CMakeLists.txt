@@ -83,6 +83,7 @@ add_library(glide2x SHARED
   src/glide2x/sound_pump.cpp
   src/glide2x/cell_cache.cpp
   src/glide2x/object_fade.cpp
+  src/glide2x/journal_live.cpp
   src/glide2x/activation_budget.cpp
   src/glide2x/resource_spin.cpp
   src/glide2x/pop_trace.cpp

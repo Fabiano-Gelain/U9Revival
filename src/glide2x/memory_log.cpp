@@ -244,6 +244,17 @@ void log_now(const char* when) {
 }  // namespace
 
 void install() {
+  // u9.exe is not large-address-aware (2 GB); U9Launcher starts an LAA copy (u9_laa.exe) instead.
+  wchar_t exe[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(GetModuleHandleW(nullptr));
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(dos) + dos->e_lfanew);
+  const wchar_t* name = wcsrchr(exe, L'\\');
+  U9R_LOG("memory: %ls, large-address-aware %d, user address space %.0f MB", name ? name + 1 : exe,
+          (nt->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) ? 1 : 0,
+          double(uintptr_t(si.lpMaximumApplicationAddress)) / (1024.0 * 1024.0));
   if (!config().memory_map) return;
   void* target = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtAllocateVirtualMemory"));
   hook::install_api(target, reinterpret_cast<void*>(&hk_nt_alloc), reinterpret_cast<void**>(&g_nt_alloc),
