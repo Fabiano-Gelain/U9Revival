@@ -713,6 +713,65 @@ class Renderer {
   // height, z height tolerance, w depth clear value) and binds the reflection to t20 / t21.
   bool planar_render(float out[4]);
   void planar_frame_end();
+  // interp.cpp, [Debug] InterpProbe (M17 measurement): every resident batch of the frame is recorded
+  // and, after compose, drawn again with the same state into a scratch copy of the scene targets,
+  // timed with GPU timestamps; the cost of re-rendering the scene once per extra displayed frame.
+  struct ProbeQuery {
+    Com<ID3D11Query> disjoint, t0, t1;
+    bool pending = false;
+  };
+  std::vector<PlanarBatch> probe_batches_;
+  std::vector<uint32_t> probe_list_;
+  bool probe_running_ = false;
+  bool probe_failed_ = false;
+  Com<ID3D11Texture2D> probe_col_tex_, probe_depth_tex_;
+  Com<ID3D11RenderTargetView> probe_rtv_;
+  Com<ID3D11DepthStencilView> probe_dsv_;
+  ProbeQuery probe_q_[4];
+  unsigned probe_qi_ = 0;
+  std::vector<float> probe_ms_;
+  uint64_t probe_corners_ = 0, probe_nbatches_ = 0, probe_frames_ = 0;
+  uint64_t probe_world_verts_ = 0, probe_ui_verts_ = 0;  // Screen-space (non-resident) Glide vertices.
+  DWORD probe_last_log_ = 0;
+  // interp.cpp (M17 frame interpolation): the tick's world draws in draw order, replayed through the
+  // same draw paths into a second set of scene/water targets. Kinds: 0 resident list, 1 world
+  // vertices, 2 world vertices into the deferred water targets, 3 UI depth-only vertices (they hide
+  // world draws that follow), 4 GPU water, 5 clear. [Debug] InterpVerify replays at the tick's own
+  // camera and compares the result with the engine-drawn scene.
+  struct InterpEvent {
+    uint8_t kind = 0;
+    bool water_deferred = false;
+    PlanarBatch b{};  // State, held textures, st scale, and the range in ip_list_ (kind 0) or ip_verts_.
+    WaterConstants wc{};
+    int water_count = 0;
+    float clear_color[4] = {};
+    float clear_depth = 0.0f;
+    bool clear_depth_on = false;
+  };
+  std::vector<InterpEvent> ip_events_;
+  std::vector<uint32_t> ip_list_;
+  std::vector<Vertex> ip_verts_;
+  bool ip_replaying_ = false, ip_failed_ = false;
+  Com<ID3D11Texture2D> ip_scene_, ip_depth_, ip_water_col_, ip_water_depth_;
+  Com<ID3D11RenderTargetView> ip_scene_rtv_, ip_water_rtv_;
+  Com<ID3D11DepthStencilView> ip_dsv_, ip_water_dsv_;
+  Com<ID3D11Texture2D> ip_resolved_[2], ip_staging_[2];
+  bool ip_staging_pending_ = false;
+  DWORD ip_verify_t_ = 0;
+  uint32_t ip_staged_counts_[6] = {};
+  bool ip_recording() const;
+  void ip_record_res(const Snapshot& s, const float st[2], const uint32_t* list, size_t nverts);
+  void ip_record_verts(uint8_t kind, const Snapshot& s, const Vertex* v, size_t n);
+  void ip_record_water(const WaterConstants& c, int count, bool deferred);
+  void ip_record_clear(const float color[4], bool depth_on, float depth);
+  bool ip_targets();
+  void ip_replay();
+  void ip_verify();
+  void ip_frame_end();
+  void draw_verts_raw(const Vertex* v, size_t n);  // Uploads into the vertex ring and draws with the bound state.
+  void probe_record(const Snapshot& s, const float st[2], const uint32_t* list, size_t nverts);
+  void probe_run();
+  void probe_collect();
   static constexpr UINT kShadowCascades = 3;
   static constexpr float kShadowDepthRange = 8000.0f;  // Light-view depth on each side of the camera.
   Com<ID3D11Texture2D> shadow_tex_;  // Texture2DArray, one slice per cascade.

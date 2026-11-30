@@ -58,6 +58,8 @@ add_library(glide2x SHARED
   src/glide2x/water_sim.cpp
   src/glide2x/sky_sweep.cpp
   src/glide2x/planar.cpp
+  src/glide2x/interp.cpp
+  src/glide2x/interp_replay.cpp
   src/glide2x/textures.cpp
   src/glide2x/world_probe.cpp
   src/glide2x/gpu_water.cpp

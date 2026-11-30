@@ -659,11 +659,14 @@ void Renderer::bind_target(int target) {
     // sub-pixel amount; zero when TAA is off or the previous frame had no world.
     D3D11_VIEWPORT vp{taa_jit_[0], taa_jit_[1], float(rt_w_), float(rt_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
-    ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), dsv_.Get());
+    if (probe_running_) ctx_->OMSetRenderTargets(1, probe_rtv_.GetAddressOf(), probe_dsv_.Get());
+    else if (ip_replaying_) ctx_->OMSetRenderTargets(1, ip_scene_rtv_.GetAddressOf(), ip_dsv_.Get());
+    else ctx_->OMSetRenderTargets(1, scene_rtv_.GetAddressOf(), dsv_.Get());
   } else if (target == 3) {  // Deferred near water: same jittered viewport as the scene.
     D3D11_VIEWPORT vp{taa_jit_[0], taa_jit_[1], float(rt_w_), float(rt_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
-    ctx_->OMSetRenderTargets(1, water_rtv_.GetAddressOf(), water_dsv_.Get());
+    if (ip_replaying_) ctx_->OMSetRenderTargets(1, ip_water_rtv_.GetAddressOf(), ip_water_dsv_.Get());
+    else ctx_->OMSetRenderTargets(1, water_rtv_.GetAddressOf(), water_dsv_.Get());
   } else {
     D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
     ctx_->RSSetViewports(1, &vp);
@@ -991,6 +994,7 @@ void Renderer::flush_verts() {
     verts_.clear();
     return;
   }
+  if (config().interp_probe) (snap_.ui ? probe_ui_verts_ : probe_world_verts_) += verts_.size();
   // The engine's full-screen under water veil (RE_NOTES: 12 vertices covering the whole game screen at
   // one depth ~40-80 units ahead, combine LOCAL, constant rgb 48 / alpha 60, no depth write, drawn
   // after the world). It is the game's own blue under water tint; our medium (uw_apply) replaces that
@@ -1045,6 +1049,15 @@ void Renderer::flush_verts() {
     float max_a = 0.0f;
     for (const Vertex& v : verts_) max_a = std::max(max_a, v.color[3]);
     ui_depth = max_a >= 0.5f;
+  }
+  if (ip_recording() && !snap_.uw_surface) {
+    if (snap_.ui) {
+      if (ui_depth) ip_record_verts(3, snap_, verts_.data(), verts_.size());
+    } else {
+      const bool defer = (snap_.c.flags[0] & 1024) && blended && water_rtv_ && config().water_look && post_active() &&
+                         world_drawing_ && !underwater_;
+      ip_record_verts(defer ? 2 : 1, snap_, verts_.data(), verts_.size());
+    }
   }
 
   size_t done = 0;
@@ -1106,6 +1119,26 @@ void Renderer::flush_verts() {
     done += chunk;
   }
   verts_.clear();
+}
+
+void Renderer::draw_verts_raw(const Vertex* v, size_t n) {
+  size_t done = 0;
+  while (done < n) {
+    const UINT chunk = std::min<UINT>(UINT(n - done), (kVbBytes / sizeof(Vertex)) / 3 * 3);
+    const UINT chunk_bytes = chunk * sizeof(Vertex);
+    D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (vb_offset_ + chunk_bytes > kVbBytes) {
+      vb_offset_ = 0;
+      mode = D3D11_MAP_WRITE_DISCARD;
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx_->Map(vb_.Get(), 0, mode, 0, &m))) return;
+    std::memcpy(static_cast<uint8_t*>(m.pData) + vb_offset_, v + done, chunk_bytes);
+    ctx_->Unmap(vb_.Get(), 0);
+    ctx_->Draw(chunk, vb_offset_ / sizeof(Vertex));
+    vb_offset_ += chunk_bytes;
+    done += chunk;
+  }
 }
 
 void Renderer::bind_snapshot(const Snapshot& s, ID3D11BlendState** blend, ID3D11DepthStencilState** depth) {
@@ -1513,7 +1546,9 @@ void Renderer::water_draw(WaterConstants& c, int count) {
   // The far (opaque) water goes to the deferred water targets too (WaterLook 2): the terrain under it
   // was drawn first, so the new look reaches the distance (user 2026-11-19: far away the pond was the
   // game's water again).
-  if (config().water_look >= 2 && water_rtv_ && post_active() && world_drawing_ && !underwater_) {
+  const bool water_defer = config().water_look >= 2 && water_rtv_ && post_active() && world_drawing_ && !underwater_;
+  if (ip_recording()) ip_record_water(c, count, water_defer);
+  if (water_defer) {
     bind_target(3);
     set_om(opaque_.Get(), depth);
     water_deferred_ = true;
@@ -1679,7 +1714,11 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
   bind_target(1);
   set_om(blend, depth);
   const int64_t q2 = timing ? qpc_now() : 0;
-  if (planar_recording()) planar_record(s, st, list, nverts);
+  if (!probe_running_ && !ip_replaying_) {
+    if (planar_recording()) planar_record(s, st, list, nverts);
+    if (config().interp_probe) probe_record(s, st, list, nverts);
+    if (ip_recording()) ip_record_res(s, st, list, nverts);
+  }
   while (nverts) {
     const UINT n = UINT(std::min<size_t>(nverts, kResListVerts));
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
@@ -1847,6 +1886,10 @@ void Renderer::clear(GrColor_t color, uint8_t alpha, uint16_t depth) {
   unpack_color(color, c);
   c[3] = alpha / 255.0f;
   ctx_->ClearRenderTargetView(scene_rtv_.Get(), c);
+  if (ip_recording()) {
+    const bool w_mode = st_.depth_mode == GR_DEPTHBUFFER_WBUFFER || st_.depth_mode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS;
+    ip_record_clear(c, st_.depth_mask != 0, w_mode ? (depth >= 0xfff0 ? 0.0f : 1.0f) : depth / 65535.0f);
+  }
   if (ui_used_) {
     float none[4] = {};
     ctx_->ClearRenderTargetView(ui_rtv_.Get(), none);
@@ -1978,6 +2021,11 @@ void Renderer::swap() {
   const bool trace = config().trace_present;
   const int64_t t_enter = qpc_now();
   flush();
+  if (ip_recording()) {
+    ip_replay();
+    ip_verify();
+  }
+  ip_frame_end();
   res_inst_cpu_.clear();
   res_inst_sent_ = 0;
   gpu_mark(1);
@@ -1988,6 +2036,7 @@ void Renderer::swap() {
   const bool was_live = journal_live_;  // post_frame_end clears it before the timing log below.
   compose();
   const int64_t t_compose1 = qpc_now();
+  if (config().interp_probe) probe_run();
   fog_view_update();
   taa_frame_end();
   post_frame_end();

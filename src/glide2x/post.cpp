@@ -724,7 +724,7 @@ float Renderer::shadow_sun() const {
 }
 
 void Renderer::sky_note(const Snapshot& s) {
-  if (sky_done_ || !sky_srv_ || s.ui || s.backdrop || !post_fog_active()) return;
+  if (sky_done_ || !sky_srv_ || s.ui || s.backdrop || !post_fog_active() || ip_replaying_ || probe_running_) return;
   if (!(s.depth & 16)) {
     ++sky_batches_;
     return;

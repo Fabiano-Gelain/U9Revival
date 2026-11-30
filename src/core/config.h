@@ -189,6 +189,8 @@ struct Config {
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
   int preset = 0;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
+  bool interp_verify = false;  // [Debug] InterpVerify: replay the tick's world draws, diff with the scene (M17).
+  bool interp_probe = false;  // [Debug] InterpProbe: GPU cost of re-rendering the resident scene (M17).
   bool trace_lighting = false;  // [Debug] TraceLighting: game vertex relights per second (lighting_budget.cpp).
   // Hotkeys stay off F1-F12 (the HUD item slots) and off everything bound in the game's keymaps
   // (Default.kmp, KEYMAP.NEW): keypad * / -, Scroll Lock, Insert, Home, End are free.

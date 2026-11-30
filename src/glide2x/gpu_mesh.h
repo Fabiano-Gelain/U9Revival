@@ -15,5 +15,8 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame);
 // (texture id, flags, alpha, frame), stable; cached per geometry until a group word changes.
 const uint16_t* terrain_order(const uint8_t* geo, const uint8_t* groups, uint32_t count);
 void stats_log();
+// Geometries re-uploaded since the last call because their positions changed: with the same
+// topology (a per-vertex lerp between two frames can follow them) and with a different one.
+void take_move_counts(uint32_t& same_topology, uint32_t& other);
 
 }  // namespace u9r::gpu_mesh

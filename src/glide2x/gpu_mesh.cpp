@@ -183,6 +183,15 @@ bool build_colors(const uint8_t* tris, uint32_t nt) {
 
 }  // namespace
 
+namespace {
+uint32_t g_moved_same = 0, g_moved_other = 0;
+}  // namespace
+
+void take_move_counts(uint32_t& same_topology, uint32_t& other) {
+  same_topology = g_moved_same, other = g_moved_other;
+  g_moved_same = g_moved_other = 0;
+}
+
 uint32_t prepare(const uint8_t* geo, uint32_t frame) {
   Renderer& rd = glide::renderer();
   if (!rd.res_ready()) return kNone;
@@ -202,6 +211,7 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
     const Entry& e = *found;
     if (e.nt != nt || e.nv != nv || e.verts != verts || e.tris != tris || e.pos_hash != pos_hash) {
       if (e.last == frame) rd.res_sync();  // Its pool range may still be queued in the pending batch.
+      ++(e.nt == nt && e.nv == nv && e.tris == tris ? g_moved_same : g_moved_other);
       evict(geo), found = nullptr;
     }
   }
