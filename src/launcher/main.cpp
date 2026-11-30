@@ -1,120 +1,726 @@
-// U9Launcher: edits the main u9remaster.ini options, makes sure Options.ini selects the Glide
-// rasterizer and starts u9.exe. Lives next to u9.exe. WritePrivateProfileString edits single keys in
-// place, so the comments of u9remaster.ini survive.
+// U9Revival.exe, the launcher: edits the main u9revival.ini options, makes sure Options.ini selects
+// the Glide rasterizer and starts u9_laa.exe. Lives next to u9.exe. WritePrivateProfileString edits
+// single keys in place, so the comments of u9revival.ini survive.
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include <windows.h>
 
+#include <d3d11.h>
+#include <dwmapi.h>
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
+#include <imgui_impl_win32.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
+#include "launcher/art.h"
+#include "launcher/options.h"
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+using namespace u9r::launcher;
+
 namespace {
 
-constexpr int kSaveId = 100;  // IDOK and IDCANCEL are 1 and 2
+// Layout in 96-dpi pixels; everything is multiplied by g_scale.
+constexpr float kWidth = 1000, kHeight = 632, kHeader = 150, kSidebar = 180, kFooter = 72, kControl = 340;
+
+const ImU32 kBg = IM_COL32(17, 19, 25, 255);
+const ImU32 kPanel = IM_COL32(23, 26, 34, 255);
+const ImU32 kRaised = IM_COL32(33, 37, 48, 255);
+const ImU32 kRaisedHover = IM_COL32(44, 49, 62, 255);
+const ImU32 kLine = IM_COL32(44, 48, 60, 255);
+const ImU32 kText = IM_COL32(232, 227, 216, 255);
+const ImU32 kDim = IM_COL32(150, 146, 137, 255);
+const ImU32 kGold = IM_COL32(214, 165, 80, 255);
+const ImU32 kGoldHover = IM_COL32(232, 188, 106, 255);
+const ImU32 kOnGold = IM_COL32(28, 22, 12, 255);
 
 std::wstring g_dir, g_ini, g_options;
-HFONT g_font = nullptr;
-int g_dpi = 96;
+HWND g_hwnd = nullptr;
+ID3D11Device* g_device = nullptr;
+ID3D11DeviceContext* g_ctx = nullptr;
+IDXGISwapChain* g_swap = nullptr;
+ID3D11RenderTargetView* g_rtv = nullptr;
+UINT g_resize_w = 0, g_resize_h = 0, g_pending_dpi = 0;
+float g_scale = 1.0f;
 
-struct Choice {
-  const wchar_t* label;
-  const wchar_t* value;
-};
+struct Fonts {
+  ImFont *body, *bold, *note, *heading, *title, *subtitle;
+} g_font{};
 
-struct ComboOption {
-  const wchar_t* title;
-  const wchar_t* section;
-  const wchar_t* key;
-  std::vector<Choice> choices;
-  HWND combo = nullptr;
-};
+int g_page = 0;  // tab: 0 Graphics, 1 Image, 2 Effects, 3 About & keys
+double g_saved_at = -10.0;
 
-struct CheckOption {
-  const wchar_t* title;
-  const wchar_t* section;
-  const wchar_t* key;
-  HWND box = nullptr;
-};
+// Project page (shown in the header and on the About view).
+const std::wstring kProjectUrl = L"https://github.com/Fabiano-Gelain/U9Revival";
 
-std::vector<ComboOption> g_combos = {
-    {L"Graphics preset", L"Post", L"Preset",
-     {{L"High (release look)", L"High"}, {L"Medium", L"Medium"}, {L"Low", L"Low"}, {L"Custom (INI values)", L"Custom"}}},
-    {L"Draw distance", L"World", L"DrawDistance",
-     {{L"Original game", L"0"}, {L"Long (5000)", L"5000"}, {L"Very long (8000, release)", L"8000"}, {L"Extreme (12000)", L"12000"}}},
-    {L"Anti-aliasing (MSAA)", L"Graphics", L"MSAA", {{L"Off", L"1"}, {L"2x", L"2"}, {L"4x (release)", L"4"}, {L"8x", L"8"}}},
-    {L"Supersampling", L"Graphics", L"InternalScale", {{L"Off (release)", L"1"}, {L"2x (heavy)", L"2"}}},
-    {L"Texture filter", L"Graphics", L"WorldFilter",
-     {{L"Sharp pixels (release)", L"sharp"}, {L"Game default", L"game"}, {L"Bilinear", L"bilinear"}, {L"Anisotropic", L"anisotropic"}}},
-};
-
-std::vector<CheckOption> g_checks = {
-    {L"Temporal anti-aliasing (TAA)", L"Graphics", L"Taa"},
-    {L"Diagonal movement (two movement keys)", L"Input", L"DiagonalMovement"},
-    {L"Smooth mouse look", L"Input", L"SmoothMouseLook"},
-    {L"Show frame statistics", L"Overlay", L"Visible"},
-};
-
-std::wstring read(const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
-  wchar_t buf[256];
-  GetPrivateProfileStringW(section, key, fallback, buf, 256, g_ini.c_str());
-  return buf;
+std::string utf8(const std::wstring& w) {
+  std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), int(s.size()), nullptr, nullptr);
+  s.pop_back();
+  return s;
 }
 
-int scale(int v) { return MulDiv(v, g_dpi, 96); }
+float px(float v) { return v * g_scale; }
 
-HWND add(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id = 0) {
-  HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, scale(x), scale(y), scale(w), scale(h), parent,
-                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
-  SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-  return c;
+// ---------------------------------------------------------------------------------------------
+// D3D11 and fonts
+
+void create_rtv() {
+  ID3D11Texture2D* back = nullptr;
+  g_swap->GetBuffer(0, IID_PPV_ARGS(&back));
+  g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
+  back->Release();
 }
 
-void build(HWND w) {
-  int y = 14;
-  for (ComboOption& o : g_combos) {
-    add(w, L"STATIC", o.title, 0, 16, y + 3, 150, 20);
-    o.combo = add(w, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 170, y, 230, 200);
-    const std::wstring cur = read(o.section, o.key, o.choices[0].value);
-    int sel = -1;
-    for (size_t i = 0; i < o.choices.size(); ++i) {
-      SendMessageW(o.combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(o.choices[i].label));
-      if (_wcsicmp(cur.c_str(), o.choices[i].value) == 0) sel = int(i);
+bool create_device(HWND w) {
+  DXGI_SWAP_CHAIN_DESC sd{};
+  sd.BufferCount = 2;
+  sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sd.OutputWindow = w;
+  sd.SampleDesc.Count = 1;
+  sd.Windowed = TRUE;
+  sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+  for (D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+    if (SUCCEEDED(D3D11CreateDeviceAndSwapChain(nullptr, type, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_swap,
+                                                &g_device, nullptr, &g_ctx))) {
+      create_rtv();
+      return true;
     }
-    if (sel < 0) {  // A value set by hand in the INI stays selectable.
-      std::wstring label = L"Current: " + cur;
-      SendMessageW(o.combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-      sel = int(o.choices.size());
-    }
-    SendMessageW(o.combo, CB_SETCURSEL, sel, 0);
-    y += 32;
   }
-  y += 4;
-  for (CheckOption& o : g_checks) {
-    o.box = add(w, L"BUTTON", o.title, BS_AUTOCHECKBOX | WS_TABSTOP, 16, y, 384, 22);
-    SendMessageW(o.box, BM_SETCHECK, read(o.section, o.key, L"0") != L"0" ? BST_CHECKED : BST_UNCHECKED, 0);
-    y += 26;
-  }
-  y += 12;
-  add(w, L"BUTTON", L"Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 16, y, 120, 30, IDOK);
-  add(w, L"BUTTON", L"Save", WS_TABSTOP, 148, y, 120, 30, kSaveId);
-  add(w, L"BUTTON", L"Close", WS_TABSTOP, 280, y, 120, 30, IDCANCEL);
+  return false;
 }
 
-void save() {
-  for (const ComboOption& o : g_combos) {
-    const int sel = int(SendMessageW(o.combo, CB_GETCURSEL, 0, 0));
-    if (sel < 0 || sel >= int(o.choices.size())) continue;  // "Current: ..." keeps the hand-set value
-    WritePrivateProfileStringW(o.section, o.key, o.choices[sel].value, g_ini.c_str());
-    if (wcscmp(o.key, L"DrawDistance") == 0) {
-      // Objects without the far flag clip at half the draw distance (release: 8000 / 4000).
-      const int dd = _wtoi(o.choices[sel].value);
-      WritePrivateProfileStringW(L"World", L"ObjectDistance", std::to_wstring(dd / 2).c_str(), g_ini.c_str());
-    }
-    if (wcscmp(o.key, L"WorldFilter") == 0)
-      WritePrivateProfileStringW(L"Graphics", L"UIFilter", o.choices[sel].value, g_ini.c_str());
-  }
-  for (const CheckOption& o : g_checks)
-    WritePrivateProfileStringW(o.section, o.key, SendMessageW(o.box, BM_GETCHECK, 0, 0) == BST_CHECKED ? L"1" : L"0",
-                               g_ini.c_str());
+void destroy_device() {
+  if (g_rtv) g_rtv->Release(), g_rtv = nullptr;
+  if (g_swap) g_swap->Release(), g_swap = nullptr;
+  if (g_ctx) g_ctx->Release(), g_ctx = nullptr;
+  if (g_device) g_device->Release(), g_device = nullptr;
 }
+
+ImFont* load_font(const char* file, float size) {
+  wchar_t win[MAX_PATH];
+  GetWindowsDirectoryW(win, MAX_PATH);
+  const std::wstring path = std::wstring(win) + L"\\Fonts\\" + std::wstring(file, file + strlen(file));
+  ImGuiIO& io = ImGui::GetIO();
+  ImFontConfig cfg;
+  cfg.OversampleH = 2;
+  if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+    if (ImFont* f = io.Fonts->AddFontFromFileTTF(utf8(path).c_str(), size, &cfg)) return f;
+  cfg.SizePixels = size;
+  return io.Fonts->AddFontDefault(&cfg);
+}
+
+void apply_style() {
+  ImGuiStyle& st = ImGui::GetStyle();
+  st = ImGuiStyle();
+  ImGui::StyleColorsDark(&st);
+  st.WindowPadding = ImVec2(0, 0);
+  st.WindowBorderSize = 0;
+  st.ChildBorderSize = 0;
+  st.FrameRounding = 6;
+  st.PopupRounding = 6;
+  st.GrabRounding = 6;
+  st.FramePadding = ImVec2(10, 7);
+  st.ItemSpacing = ImVec2(10, 6);
+  st.ScrollbarSize = 10;
+  st.ScrollbarRounding = 6;
+  st.GrabMinSize = 14;
+  ImVec4* c = st.Colors;
+  auto v = [](ImU32 col) { return ImGui::ColorConvertU32ToFloat4(col); };
+  c[ImGuiCol_Text] = v(kText);
+  c[ImGuiCol_TextDisabled] = v(kDim);
+  c[ImGuiCol_WindowBg] = v(kBg);
+  c[ImGuiCol_ChildBg] = v(kBg);
+  c[ImGuiCol_PopupBg] = v(kRaised);
+  c[ImGuiCol_Border] = v(kLine);
+  c[ImGuiCol_FrameBg] = v(kRaised);
+  c[ImGuiCol_FrameBgHovered] = v(kRaisedHover);
+  c[ImGuiCol_FrameBgActive] = v(kRaisedHover);
+  c[ImGuiCol_Button] = v(kRaised);
+  c[ImGuiCol_ButtonHovered] = v(kRaisedHover);
+  c[ImGuiCol_ButtonActive] = v(kLine);
+  c[ImGuiCol_Header] = v(kRaisedHover);
+  c[ImGuiCol_HeaderHovered] = v(kRaisedHover);
+  c[ImGuiCol_HeaderActive] = v(kLine);
+  c[ImGuiCol_SliderGrab] = v(kGold);
+  c[ImGuiCol_SliderGrabActive] = v(kGoldHover);
+  c[ImGuiCol_CheckMark] = v(kGold);
+  c[ImGuiCol_ScrollbarBg] = v(kBg);
+  c[ImGuiCol_ScrollbarGrab] = v(kRaised);
+  c[ImGuiCol_ScrollbarGrabHovered] = v(kRaisedHover);
+  c[ImGuiCol_NavCursor] = v(kGold);
+  st.ScaleAllSizes(g_scale);
+}
+
+void apply_dpi(UINT dpi) {
+  g_scale = float(dpi) / 96.0f;
+  ImGuiIO& io = ImGui::GetIO();
+  io.Fonts->Clear();
+  g_font.body = load_font("segoeui.ttf", px(17));
+  g_font.bold = load_font("seguisb.ttf", px(17));
+  g_font.note = load_font("segoeui.ttf", px(14.5f));
+  g_font.heading = load_font("seguisb.ttf", px(25));
+  g_font.title = load_font("georgiab.ttf", px(50));
+  g_font.subtitle = load_font("georgiai.ttf", px(18));
+  io.FontDefault = g_font.body;
+  ImGui_ImplDX11_InvalidateDeviceObjects();  // the font atlas is rebuilt on the next NewFrame
+  apply_style();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Widgets
+
+bool toggle_switch(const char* id, bool on) {
+  const ImVec2 size(px(48), px(26));
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const bool clicked = ImGui::InvisibleButton(id, size);
+  const bool hovered = ImGui::IsItemHovered();
+  if (clicked) on = !on;
+  // Knob position eases toward its side.
+  ImGuiStorage* store = ImGui::GetStateStorage();
+  const ImGuiID key = ImGui::GetItemID();
+  float t = store->GetFloat(key, on ? 1.0f : 0.0f);
+  t += std::clamp((on ? 1.0f : 0.0f) - t, -ImGui::GetIO().DeltaTime * 8.0f, ImGui::GetIO().DeltaTime * 8.0f);
+  store->SetFloat(key, t);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec4 off_col = ImGui::ColorConvertU32ToFloat4(hovered ? kRaisedHover : kRaised);
+  const ImVec4 on_col = ImGui::ColorConvertU32ToFloat4(hovered ? kGoldHover : kGold);
+  const ImVec4 mix(off_col.x + (on_col.x - off_col.x) * t, off_col.y + (on_col.y - off_col.y) * t,
+                   off_col.z + (on_col.z - off_col.z) * t, 1.0f);
+  dl->AddRectFilled(p, p + size, ImGui::ColorConvertFloat4ToU32(mix), size.y * 0.5f);
+  const float r = size.y * 0.5f - px(4);
+  const float cx = p.x + size.y * 0.5f + (size.x - size.y) * t;
+  dl->AddCircleFilled(ImVec2(cx, p.y + size.y * 0.5f), r, t > 0.5f ? kOnGold : kDim, 24);
+  return clicked;
+}
+
+// Equal-width buttons for short choice lists; returns the clicked index or -1.
+int segmented(const std::vector<Choice>& choices, int current, float width) {
+  const float h = px(32), seg = width / float(choices.size());
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  dl->AddRectFilled(p, p + ImVec2(width, h), kRaised, px(6));
+  int clicked = -1;
+  for (size_t i = 0; i < choices.size(); ++i) {
+    const ImVec2 a = p + ImVec2(seg * float(i), 0), b = a + ImVec2(seg, h);
+    ImGui::SetCursorScreenPos(a);
+    ImGui::PushID(int(i));
+    if (ImGui::InvisibleButton("seg", ImVec2(seg, h))) clicked = int(i);
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+    const bool sel = int(i) == current;
+    if (sel || hovered)
+      dl->AddRectFilled(a + ImVec2(px(2), px(2)), b - ImVec2(px(2), px(2)), sel ? (hovered ? kGoldHover : kGold) : kRaisedHover,
+                        px(5));
+    const ImVec2 ts = ImGui::CalcTextSize(choices[i].label);
+    dl->AddText((a + b - ts) * 0.5f, sel ? kOnGold : kText, choices[i].label);
+  }
+  ImGui::SetCursorScreenPos(p + ImVec2(0, h));
+  ImGui::Dummy(ImVec2(width, 0));
+  return clicked;
+}
+
+// Track with a gold fill up to the knob and the value printed to its right, in steps of 0.05.
+bool slider(const char* id, float* v, float lo, float hi, float width) {
+  const float value_w = px(52), h = px(30);
+  const float track_w = width - value_w;
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton(id, ImVec2(track_w, h));
+  const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+  bool changed = false;
+  const float knob_r = px(8), x0 = p.x + knob_r, x1 = p.x + track_w - knob_r;
+  if (active) {
+    const float f = std::clamp((ImGui::GetIO().MousePos.x - x0) / (x1 - x0), 0.0f, 1.0f);
+    const float nv = std::round((lo + f * (hi - lo)) * 20.0f) / 20.0f;
+    if (nv != *v) *v = nv, changed = true;
+  }
+  const float f = std::clamp((*v - lo) / (hi - lo), 0.0f, 1.0f);
+  const float cy = p.y + h * 0.5f, kx = x0 + f * (x1 - x0);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(ImVec2(x0, cy - px(3)), ImVec2(x1, cy + px(3)), kRaised, px(3));
+  dl->AddRectFilled(ImVec2(x0, cy - px(3)), ImVec2(kx, cy + px(3)), kGold, px(3));
+  dl->AddCircleFilled(ImVec2(kx, cy), knob_r + (hovered || active ? px(1.5f) : 0.0f), active ? kGoldHover : kText, 24);
+  char text[16];
+  snprintf(text, sizeof(text), "%.2f", *v);
+  const ImVec2 ts = ImGui::CalcTextSize(text);
+  dl->AddText(ImVec2(p.x + width - ts.x, cy - ts.y * 0.5f), kText, text);
+  return changed;
+}
+
+bool button(const char* label, ImVec2 size, bool primary) {
+  if (primary) {
+    ImGui::PushStyleColor(ImGuiCol_Button, kGold);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kGoldHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kGold);
+    ImGui::PushStyleColor(ImGuiCol_Text, kOnGold);
+  }
+  const bool r = ImGui::Button(label, size);
+  if (primary) ImGui::PopStyleColor(4);
+  return r;
+}
+
+std::wstring number(float v) {
+  wchar_t b[32];
+  swprintf_s(b, L"%.2f", v);
+  std::wstring s = b;
+  while (s.back() == L'0') s.pop_back();
+  if (s.back() == L'.') s.pop_back();
+  return s;
+}
+
+int choice_index(const Option& o) {
+  for (size_t i = 0; i < o.choices.size(); ++i)
+    if (_wcsicmp(o.value.c_str(), o.choices[i].value) == 0) return int(i);
+  return -1;
+}
+
+void control(Option& o, float width) {
+  switch (o.kind) {
+    case Kind::Toggle: {
+      const bool on = o.value != L"0";
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + width - px(48));
+      if (toggle_switch("##t", on)) {
+        o.value = on ? L"0" : o.on_value;
+        on_edited(o);
+      }
+      break;
+    }
+    case Kind::Slider: {
+      float v = float(_wtof(o.value.c_str()));
+      if (slider("##s", &v, o.min, o.max, width)) {
+        o.value = number(v);
+        on_edited(o);
+      }
+      break;
+    }
+    case Kind::Choice: {
+      const int cur = choice_index(o);
+      float widest = 0;
+      for (const Choice& c : o.choices) widest = std::max(widest, ImGui::CalcTextSize(c.label).x);
+      if (cur >= 0 && widest + px(18) <= width / float(o.choices.size())) {
+        if (const int i = segmented(o.choices, cur, width); i >= 0) {
+          o.value = o.choices[size_t(i)].value;
+          on_edited(o);
+        }
+        break;
+      }
+      // A value set by hand in the INI stays selected and selectable.
+      const std::string custom = "Custom: " + utf8(o.value);
+      ImGui::SetNextItemWidth(width);
+      if (ImGui::BeginCombo("##c", cur >= 0 ? o.choices[size_t(cur)].label : custom.c_str())) {
+        for (size_t i = 0; i < o.choices.size(); ++i)
+          if (ImGui::Selectable(o.choices[i].label, int(i) == cur)) {
+            o.value = o.choices[i].value;
+            on_edited(o);
+          }
+        if (cur < 0) ImGui::Selectable(custom.c_str(), true);
+        ImGui::EndCombo();
+      }
+      break;
+    }
+  }
+}
+
+void option_row(Option& o) {
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const ImVec2 start = ImGui::GetCursorPos();
+  const float text_w = avail - px(kControl) - px(32);
+  ImGui::BeginGroup();
+  ImGui::PushFont(g_font.bold);
+  ImGui::TextUnformatted(o.label);
+  ImGui::PopFont();
+  if (o.preset && preset_index() != 0) {
+    ImGui::SameLine();
+    ImGui::PushFont(g_font.note);
+    ImGui::PushStyleColor(ImGuiCol_Text, kGold);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(2));
+    ImGui::Text("set by preset %s", utf8(kPresetNames[preset_index()]).c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+  }
+  ImGui::PushFont(g_font.note);
+  ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+  ImGui::PushTextWrapPos(start.x + text_w);
+  ImGui::TextUnformatted(o.help);
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+  ImGui::PopFont();
+  ImGui::EndGroup();
+  const float text_end = ImGui::GetCursorPosY();
+  ImGui::SetCursorPos(ImVec2(start.x + avail - px(kControl), start.y + px(4)));
+  ImGui::PushID(o.key);
+  control(o, px(kControl));
+  ImGui::PopID();
+  const float end = std::max(text_end, ImGui::GetCursorPosY()) + px(9);
+  const ImVec2 wp = ImGui::GetWindowPos() - ImVec2(ImGui::GetScrollX(), ImGui::GetScrollY());
+  ImGui::GetWindowDrawList()->AddLine(wp + ImVec2(start.x, end), wp + ImVec2(start.x + avail, end), kLine, 1.0f);
+  ImGui::SetCursorPos(ImVec2(start.x, end + px(10)));
+}
+
+void paragraph(const char* text, ImU32 color = kDim) {
+  ImGui::PushStyleColor(ImGuiCol_Text, color);
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextUnformatted(text);
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Views
+
+void open(const std::wstring& target) {
+  ShellExecuteW(g_hwnd, L"open", target.c_str(), nullptr, g_dir.c_str(), SW_SHOWNORMAL);
+}
+
+// Clickable text that opens a URL or file.
+void link(const char* text, const std::wstring& target, ImFont* font) {
+  ImGui::PushFont(font);
+  const ImVec2 p = ImGui::GetCursorScreenPos(), ts = ImGui::CalcTextSize(text);
+  if (ImGui::InvisibleButton(text, ts)) open(target);
+  const bool hovered = ImGui::IsItemHovered();
+  if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddText(p, hovered ? kGoldHover : kGold, text);
+  if (hovered) dl->AddLine(ImVec2(p.x, p.y + ts.y), ImVec2(p.x + ts.x, p.y + ts.y), kGoldHover);
+  ImGui::PopFont();
+}
+
+void heading(const char* text) {
+  ImGui::PushFont(g_font.bold);
+  ImGui::TextUnformatted(text);
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0, px(2)));
+}
+
+void preset_cards() {
+  struct Card {
+    int preset;
+    const char* title;
+    const char* text;
+  };
+  const Card cards[] = {
+      {1, "Low", "For older GPUs: no ambient occlusion, bounce light or reflections."},
+      {2, "Medium", "Ambient occlusion at half resolution, reflections and underwater light."},
+      {3, "High", "Everything, including global illumination. The intended look."},
+  };
+  const float gap = px(14), avail = ImGui::GetContentRegionAvail().x;
+  const float cw = (avail - gap * 2) / 3, ch = px(100);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const int cur = preset_index();
+  for (int i = 0; i < 3; ++i) {
+    if (i) ImGui::SameLine(0, gap);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::PushID(i);
+    if (ImGui::InvisibleButton("card", ImVec2(cw, ch))) set_preset(cards[i].preset);
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+    const bool sel = cur == cards[i].preset;
+    dl->AddRectFilled(p, p + ImVec2(cw, ch), hovered ? kRaisedHover : kRaised, px(8));
+    if (sel) dl->AddRect(p, p + ImVec2(cw, ch), kGold, px(8), 0, px(2));
+    const float pad = px(16);
+    dl->AddText(g_font.heading, g_font.heading->FontSize, p + ImVec2(pad, px(12)), sel ? kGold : kText, cards[i].title);
+    dl->AddText(g_font.note, g_font.note->FontSize, p + ImVec2(pad, px(50)), kDim, cards[i].text, nullptr, cw - pad * 2);
+  }
+  ImGui::PushFont(g_font.note);
+  if (cur == 0)
+    paragraph("Custom: your own choice of effects below. Pick a preset to reset the effects it controls.", kGold);
+  else
+    paragraph("The preset sets ambient occlusion, global illumination, reflections and underwater light; each can "
+              "also be switched on the Effects tab.");
+  ImGui::PopFont();
+}
+
+void hover_help(ImVec2 a, ImVec2 b, const char* text) {
+  if (!ImGui::IsMouseHoveringRect(a, b) || !ImGui::IsWindowHovered()) return;
+  ImGui::BeginTooltip();
+  ImGui::PushTextWrapPos(px(320));
+  ImGui::TextUnformatted(text);
+  ImGui::PopTextWrapPos();
+  ImGui::EndTooltip();
+}
+
+void group_heading(const char* text) {
+  ImGui::Dummy(ImVec2(0, px(6)));
+  ImGui::PushFont(g_font.note);
+  ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s", text);
+  ImGui::PopFont();
+}
+
+constexpr float kCellH = 36;
+
+// SSAO (on/off, preset-controlled) and SsaoMode (method) as one Off / method control.
+void ao_row() {
+  Option& on = *find(L"SSAO");
+  Option& mode = *find(L"SsaoMode");
+  std::vector<Choice> choices = {{"Off", L"0"}};
+  choices.insert(choices.end(), mode.choices.begin(), mode.choices.end());
+  int cur = 0;
+  if (on.value != L"0") {
+    cur = 1;  // a hand-set method outside the list shows as the first one
+    for (size_t i = 0; i < mode.choices.size(); ++i)
+      if (_wcsicmp(mode.value.c_str(), mode.choices[i].value) == 0) cur = int(i) + 1;
+  }
+  const float avail = ImGui::GetContentRegionAvail().x, h = px(kCellH) + px(4);
+  const ImVec2 pos = ImGui::GetCursorPos(), sp = ImGui::GetCursorScreenPos();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float ty = sp.y + (h - ImGui::GetFontSize()) * 0.5f;
+  dl->AddCircleFilled(ImVec2(sp.x + px(4), ty + ImGui::GetFontSize() * 0.5f), px(3.5f), kGold);
+  dl->AddText(ImVec2(sp.x + px(16), ty), cur ? kText : kDim, "Ambient occlusion");
+  hover_help(sp, sp + ImVec2(avail * 0.4f, h),
+             "Soft contact shadows in creases, corners and under objects. XeGTAO (Intel) is the intended look, HBAO+ "
+             "(NVIDIA) is softer, GTAO is the built-in fallback.");
+  const float w = px(360);
+  ImGui::SetCursorPos(pos + ImVec2(avail - w, (h - px(32)) * 0.5f));
+  ImGui::PushID("ao");
+  if (const int i = segmented(choices, cur, w); i >= 0 && i != cur) {
+    on.value = i == 0 ? L"0" : on.on_value;
+    if (i > 0) mode.value = choices[size_t(i)].value;
+    on_edited(on);
+  }
+  ImGui::PopID();
+  ImGui::SetCursorPos(pos + ImVec2(0, h));
+  dl->AddLine(ImVec2(sp.x, sp.y + h - px(1)), ImVec2(sp.x + avail, sp.y + h - px(1)), kLine);
+  ImGui::Dummy(ImVec2(avail, 0));
+}
+
+// Three columns of on/off switches for one group; the explanation shows on hover.
+void effects_grid(Section section) {
+  const float gap = px(24), avail = ImGui::GetContentRegionAvail().x;
+  const float cell_w = (avail - gap * 2) / 3, cell_h = px(kCellH);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 origin = ImGui::GetCursorPos();
+  int n = 0;
+  for (Option& o : options()) {
+    if (o.section != section || o.kind != Kind::Toggle || wcscmp(o.key, L"SSAO") == 0) continue;
+    const ImVec2 pos = origin + ImVec2(float(n % 3) * (cell_w + gap), float(n / 3) * cell_h);
+    ++n;
+    ImGui::SetCursorPos(pos);
+    const ImVec2 sp = ImGui::GetCursorScreenPos();
+    ImGui::PushID(o.key);
+    const bool on = o.value != L"0";
+    ImGui::SetCursorPos(pos + ImVec2(cell_w - px(48), (cell_h - px(26)) * 0.5f));
+    if (toggle_switch("##t", on)) {
+      o.value = on ? L"0" : o.on_value;
+      on_edited(o);
+    }
+    ImGui::PopID();
+    const float ty = sp.y + (cell_h - ImGui::GetFontSize()) * 0.5f;
+    if (o.preset) dl->AddCircleFilled(ImVec2(sp.x + px(4), ty + ImGui::GetFontSize() * 0.5f), px(3.5f), kGold);
+    dl->AddText(ImVec2(sp.x + px(16), ty), on ? kText : kDim, o.label);
+    dl->AddLine(ImVec2(sp.x, sp.y + cell_h - px(1)), ImVec2(sp.x + cell_w, sp.y + cell_h - px(1)), kLine);
+    hover_help(sp, sp + ImVec2(cell_w, cell_h), o.help);
+  }
+  ImGui::SetCursorPos(origin + ImVec2(0, float((n + 2) / 3) * cell_h));
+  ImGui::Dummy(ImVec2(avail, 0));
+}
+
+void option_rows(Section section) {
+  for (Option& o : options())
+    if (o.section == section && wcscmp(o.key, L"Preset") != 0) option_row(o);
+}
+
+void view_graphics() {
+  heading("Graphics preset");
+  preset_cards();
+  ImGui::Dummy(ImVec2(0, px(14)));
+  option_rows(kGraphics);
+}
+
+void view_image() {
+  ImGui::Dummy(ImVec2(0, px(4)));
+  option_rows(kImage);
+}
+
+void view_effects() {
+  ImGui::PushFont(g_font.note);
+  paragraph("Hover an effect for what it does. Gold dot: part of the graphics preset; changing one makes the preset "
+            "Custom.");
+  ImGui::PopFont();
+  group_heading("LIGHTING & ATMOSPHERE");
+  ao_row();
+  effects_grid(kLighting);
+  group_heading("WATER");
+  effects_grid(kWater);
+  group_heading("WORLD");
+  effects_grid(kWorld);
+}
+
+void view_about() {
+  ImGui::PushFont(g_font.heading);
+  ImGui::TextUnformatted("About U9 Revival");
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0, px(4)));
+  paragraph("U9 Revival replaces the game's Glide renderer with a Direct3D 11 renderer and fixes engine bugs and "
+            "stalls in memory: widescreen, modern anti-aliasing, ambient occlusion, global illumination, real "
+            "shadows, reflections, new water and a long draw distance. No game file is modified on disk; "
+            "removing the files restores the original game.",
+            kText);
+  ImGui::Dummy(ImVec2(0, px(6)));
+  const std::string url = utf8(kProjectUrl).substr(8);  // shown without "https://"
+  link(url.c_str(), kProjectUrl, g_font.body);
+  ImGui::Dummy(ImVec2(0, px(14)));
+
+  heading("Hotkeys in game");
+  const char* keys[][2] = {
+      {"Insert", "Overlay: off, frame statistics, statistics and graphics preset"},
+      {"Home / End", "Change the graphics preset while the preset overlay is shown"},
+      {"Keypad *", "All new effects on/off, to compare with the original image"},
+      {"Scroll Lock", "Screenshot to the u9r_shots folder"},
+      {"Pause", "Full memory snapshot for bug reports (large file)"},
+  };
+  if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX)) {
+    ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, px(140));
+    ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::PushStyleColor(ImGuiCol_TableRowBg, kPanel);
+    ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, kBg);
+    for (auto& k : keys) {
+      ImGui::TableNextRow(0, px(28));
+      ImGui::TableNextColumn();
+      ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(4));
+      ImGui::PushFont(g_font.bold);
+      ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s", k[0]);
+      ImGui::PopFont();
+      ImGui::TableNextColumn();
+      ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(4));
+      ImGui::TextUnformatted(k[1]);
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::EndTable();
+  }
+  ImGui::Dummy(ImVec2(0, px(14)));
+
+  heading("Files");
+  ImGui::PushFont(g_font.note);
+  paragraph("Every other setting (effect strengths, water, controls, keys) is in u9revival.ini, with a comment on each.");
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0, px(4)));
+  if (button("Advanced settings", ImVec2(px(180), px(34)), false)) open(g_ini);
+  ImGui::SameLine();
+  if (button("Open game folder", ImVec2(px(180), px(34)), false)) open(g_dir);
+  ImGui::SameLine();
+  if (button("Open last log", ImVec2(px(180), px(34)), false)) open(g_dir + L"u9revival.log");
+  ImGui::Dummy(ImVec2(0, px(14)));
+
+  ImGui::PushFont(g_font.note);
+  paragraph("Uses NVIDIA HBAO+, Intel XeGTAO, MinHook by Tsuda Kageyu and Dear ImGui by Omar Cornut; their licenses "
+            "ship in the licenses folder. Ultima and Ultima IX: Ascension are trademarks of Electronic Arts. "
+            "U9 Revival is a fan project, not affiliated with or endorsed by Electronic Arts.");
+  ImGui::PopFont();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frame
+
+enum class Action { None, Play };
+
+Action frame() {
+  ImGuiIO& io = ImGui::GetIO();
+  const float W = io.DisplaySize.x, H = io.DisplaySize.y;
+  Action action = Action::None;
+  ImGui::SetNextWindowPos(ImVec2(0, 0));
+  ImGui::SetNextWindowSize(io.DisplaySize);
+  ImGui::Begin("root", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+
+  // Header: landscape, title, subtitle, project link.
+  const float hh = px(kHeader);
+  draw_header(dl, ImVec2(0, 0), ImVec2(W, hh), float(ImGui::GetTime()), kBg);
+  const ImVec2 tp(px(40), px(36));
+  const char* title = "U9 REVIVAL";
+  dl->AddText(g_font.title, g_font.title->FontSize, tp + ImVec2(px(2), px(3)), IM_COL32(0, 0, 0, 150), title);
+  dl->AddText(g_font.title, g_font.title->FontSize, tp, IM_COL32(246, 226, 186, 255), title);
+  const float title_w = g_font.title->CalcTextSizeA(g_font.title->FontSize, FLT_MAX, 0, title).x;
+  const float rule_y = tp.y + g_font.title->FontSize + px(6);
+  dl->AddRectFilledMultiColor(ImVec2(tp.x, rule_y), ImVec2(tp.x + title_w, rule_y + px(2)), kGold,
+                              kGold & ~IM_COL32_A_MASK, kGold & ~IM_COL32_A_MASK, kGold);
+  dl->AddText(g_font.subtitle, g_font.subtitle->FontSize, ImVec2(tp.x, rule_y + px(8)), IM_COL32(236, 214, 182, 230),
+              "Ultima IX: Ascension, renewed");
+  const std::string url = utf8(kProjectUrl).substr(8);
+  ImGui::PushFont(g_font.note);
+  const float url_w = ImGui::CalcTextSize(url.c_str()).x;
+  ImGui::PopFont();
+  ImGui::SetCursorPos(ImVec2(W - px(20) - url_w, px(12)));
+  link(url.c_str(), kProjectUrl, g_font.note);
+
+  // Tabs.
+  const float body_h = H - hh - px(kFooter);
+  const char* tabs[] = {"Graphics", "Image", "Effects", "About & keys"};
+  ImGui::SetCursorPos(ImVec2(0, hh));
+  ImGui::BeginChild("tabs", ImVec2(px(kSidebar), body_h));
+  ImGui::SetCursorPos(ImVec2(0, px(6)));
+  for (int i = 0; i < 4; ++i) {
+    const ImVec2 p = ImGui::GetCursorScreenPos(), size(px(kSidebar), px(40));
+    ImGui::PushID(i);
+    if (ImGui::InvisibleButton("tab", size)) g_page = i;
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+    ImDrawList* td = ImGui::GetWindowDrawList();
+    const bool sel = g_page == i;
+    if (sel || hovered) td->AddRectFilledMultiColor(p, p + size, sel ? kRaised : kPanel, kBg, kBg, sel ? kRaised : kPanel);
+    if (sel) td->AddRectFilled(p + ImVec2(0, px(8)), p + ImVec2(px(3), size.y - px(8)), kGold);
+    ImFont* f = sel ? g_font.bold : g_font.body;
+    td->AddText(f, f->FontSize, p + ImVec2(px(32), (size.y - f->FontSize) * 0.5f), sel ? kText : kDim, tabs[i]);
+  }
+  ImGui::EndChild();
+
+  // Page (scrolls if the window is shorter than its content).
+  ImGui::SetCursorPos(ImVec2(px(kSidebar), hh));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(30), px(8)));
+  ImGui::BeginChild("page", ImVec2(W - px(kSidebar), body_h), ImGuiChildFlags_AlwaysUseWindowPadding);
+  ImGui::PopStyleVar();
+  switch (g_page) {
+    case 0: view_graphics(); break;
+    case 1: view_image(); break;
+    case 2: view_effects(); break;
+    default: view_about(); break;
+  }
+  ImGui::Dummy(ImVec2(0, px(8)));
+  ImGui::EndChild();
+
+  // Footer.
+  const float fy = H - px(kFooter);
+  dl->AddRectFilled(ImVec2(0, fy), ImVec2(W, H), kPanel);
+  dl->AddLine(ImVec2(0, fy), ImVec2(W, fy), kLine);
+  const float bh = px(40), by = fy + (px(kFooter) - bh) * 0.5f;
+  ImGui::SetCursorPos(ImVec2(px(24), by));
+  if (button("Reset to defaults", ImVec2(px(170), bh), false)) reset_to_release();
+  ImGui::SameLine(0, px(18));
+  ImGui::SetCursorPosY(by + (bh - ImGui::GetTextLineHeight()) * 0.5f);
+  ImGui::PushFont(g_font.note);
+  if (dirty())
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "Unsaved changes");
+  else if (ImGui::GetTime() - g_saved_at < 2.5)
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kDim), "Saved");
+  ImGui::PopFont();
+  const float play_w = px(190), save_w = px(120);
+  ImGui::SetCursorPos(ImVec2(W - px(24) - play_w - px(12) - save_w, by));
+  if (button("Save", ImVec2(save_w, bh), false)) {
+    save(g_ini);
+    g_saved_at = ImGui::GetTime();
+  }
+  ImGui::SameLine(0, px(12));
+  ImGui::PushFont(g_font.heading);
+  if (button("PLAY", ImVec2(play_w, bh), true)) action = Action::Play;
+  ImGui::PopFont();
+
+  ImGui::End();
+  return action;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Starting the game
 
 bool read_file(const std::wstring& path, std::vector<uint8_t>& out) {
   HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -166,54 +772,44 @@ bool make_laa_copy(const std::wstring& src, const std::wstring& dst) {
   return true;
 }
 
-bool play(HWND w) {
-  save();
-  // Options.ini [Game] Game Rasterizer: 2 = Direct3D, 3 = Glide (the renderer U9Remaster replaces).
+HANDLE start_game() {
+  save(g_ini);
+  // Options.ini [Game] Game Rasterizer: 2 = Direct3D, 3 = Glide (the renderer U9 Revival replaces).
   WritePrivateProfileStringW(L"Game", L"Game Rasterizer", L"3", g_options.c_str());
   std::wstring exe = g_dir + L"u9_laa.exe";
   if (!make_laa_copy(g_dir + L"u9.exe", exe)) {
-    MessageBoxW(w,
+    MessageBoxW(g_hwnd,
                 L"Could not create u9_laa.exe (the large-address-aware copy of u9.exe). Starting u9.exe instead: "
                 L"movies may crash after long sessions.",
-                L"U9Remaster", MB_OK | MB_ICONWARNING);
+                L"U9 Revival", MB_OK | MB_ICONWARNING);
     exe = g_dir + L"u9.exe";
   }
   STARTUPINFOW si{sizeof(si)};
   PROCESS_INFORMATION pi{};
   std::wstring cmd = L"\"" + exe + L"\"";
   if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_dir.c_str(), &si, &pi)) {
-    MessageBoxW(w, L"Could not start the game.", L"U9Remaster", MB_OK | MB_ICONERROR);
-    return false;
+    MessageBoxW(g_hwnd, L"Could not start the game.", L"U9 Revival", MB_OK | MB_ICONERROR);
+    return nullptr;
   }
   CloseHandle(pi.hThread);
-  // Stay alive (hidden) until the game exits: Steam counts play time and keeps "playing" while the
-  // process it started runs.
-  ShowWindow(w, SW_HIDE);
-  WaitForSingleObject(pi.hProcess, INFINITE);
-  CloseHandle(pi.hProcess);
-  return true;
+  return pi.hProcess;
 }
 
 LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+  if (ImGui_ImplWin32_WndProcHandler(w, msg, wp, lp)) return 1;
   switch (msg) {
-    case WM_CREATE:
-      build(w);
+    case WM_SIZE:
+      if (wp != SIZE_MINIMIZED) g_resize_w = LOWORD(lp), g_resize_h = HIWORD(lp);
       return 0;
-    case WM_COMMAND:
-      switch (LOWORD(wp)) {
-        case IDOK:
-          if (play(w)) DestroyWindow(w);
-          return 0;
-        case kSaveId:
-          save();
-          return 0;
-        case IDCANCEL:
-          DestroyWindow(w);
-          return 0;
-      }
+    case WM_DPICHANGED: {
+      g_pending_dpi = HIWORD(wp);
+      const RECT* r = reinterpret_cast<const RECT*>(lp);
+      SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      return 0;
+    }
+    case WM_SYSCOMMAND:
+      if ((wp & 0xfff0) == SC_KEYMENU) return 0;  // Alt would open the (absent) window menu
       break;
-    case WM_CTLCOLORSTATIC:
-      return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
     case WM_DESTROY:
       PostQuitMessage(0);
       return 0;
@@ -223,48 +819,120 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
-  using SetDpiCtx = BOOL(WINAPI*)(HANDLE);
-  if (auto f = reinterpret_cast<SetDpiCtx>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext")))
-    f(reinterpret_cast<HANDLE>(-4));  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
+  // --page=N opens on tab N (used to check the layout without clicking through it).
+  if (const wchar_t* pg = wcsstr(cmdline, L"--page=")) g_page = std::clamp(_wtoi(pg + 7), 0, 3);
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(nullptr, path, MAX_PATH);
   g_dir = path;
   g_dir.resize(g_dir.find_last_of(L'\\') + 1);
-  g_ini = g_dir + L"u9remaster.ini";
+  g_ini = g_dir + L"u9revival.ini";
   g_options = g_dir + L"Options.ini";
   if (GetFileAttributesW((g_dir + L"u9.exe").c_str()) == INVALID_FILE_ATTRIBUTES) {
-    MessageBoxW(nullptr, L"Place U9Launcher.exe in the Ultima IX folder, next to u9.exe.", L"U9Remaster",
+    MessageBoxW(nullptr, L"Place U9Revival.exe in the Ultima IX folder, next to u9.exe.", L"U9 Revival",
                 MB_OK | MB_ICONERROR);
     return 1;
   }
-  HDC dc = GetDC(nullptr);
-  g_dpi = GetDeviceCaps(dc, LOGPIXELSY);
-  ReleaseDC(nullptr, dc);
-  NONCLIENTMETRICSW ncm{sizeof(ncm)};
-  SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-  g_font = CreateFontIndirectW(&ncm.lfMessageFont);
+  // One-time migration from the pre-rename name (U9Remaster); fails harmlessly once done.
+  MoveFileW((g_dir + L"u9remaster.ini").c_str(), g_ini.c_str());
+  load(g_ini);
 
-  WNDCLASSW wc{};
+  WNDCLASSEXW wc{sizeof(wc)};
   wc.lpfnWndProc = proc;
   wc.hInstance = inst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
-  wc.lpszClassName = L"U9Launcher";
-  wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-  RegisterClassW(&wc);
-  const int rows_h = int(g_combos.size()) * 32 + int(g_checks.size()) * 26 + 14 + 4 + 12 + 30 + 16;
-  RECT r{0, 0, scale(416), scale(rows_h)};
+  wc.hbrBackground = CreateSolidBrush(RGB(17, 19, 25));
+  wc.lpszClassName = L"U9Revival";
+  // launcher.rc icon 1 (tools/make_icon.py); the small one picks the 16/24 px frames.
+  wc.hIcon = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                                           GetSystemMetrics(SM_CYICON), 0));
+  wc.hIconSm = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                             GetSystemMetrics(SM_CYSMICON), 0));
+  RegisterClassExW(&wc);
+
+  // Size for the monitor the window opens on (the primary one), centered in its work area.
+  const UINT dpi = GetDpiForSystem();
+  g_scale = float(dpi) / 96.0f;
   const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-  AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(L"U9Launcher", L"Ultima IX - U9Remaster", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
-                         r.bottom - r.top, nullptr, nullptr, inst, nullptr);
-  ShowWindow(w, show);
-  MSG m;
-  while (GetMessageW(&m, nullptr, 0, 0)) {
-    if (IsDialogMessageW(w, &m)) continue;
-    TranslateMessage(&m);
-    DispatchMessageW(&m);
+  RECT r{0, 0, LONG(px(kWidth)), LONG(px(kHeight))};
+  AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  // Never taller than the work area (small screens): the page then scrolls.
+  const int ww = r.right - r.left, wh = std::min<int>(r.bottom - r.top, work.bottom - work.top);
+  g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"U9 Revival", style, work.left + (work.right - work.left - ww) / 2,
+                           work.top + std::max(0L, (work.bottom - work.top - wh) / 2), ww, wh, nullptr, nullptr, inst,
+                           nullptr);
+  const BOOL dark = TRUE;
+  DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+  const COLORREF caption = RGB(9, 12, 30);
+  DwmSetWindowAttribute(g_hwnd, 35 /* DWMWA_CAPTION_COLOR, Windows 11 */, &caption, sizeof(caption));
+
+  if (!create_device(g_hwnd)) {
+    MessageBoxW(nullptr, L"Direct3D 11 is not available.", L"U9 Revival", MB_OK | MB_ICONERROR);
+    return 1;
   }
+  ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.LogFilename = nullptr;
+  ImGui_ImplWin32_Init(g_hwnd);
+  ImGui_ImplDX11_Init(g_device, g_ctx);
+  apply_dpi(GetDpiForWindow(g_hwnd));
+  ShowWindow(g_hwnd, show);
+  UpdateWindow(g_hwnd);
+
+  HANDLE game = nullptr;
+  bool running = true;
+  while (running) {
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+      if (m.message == WM_QUIT) running = false;
+    }
+    if (!running) break;
+    if (IsIconic(g_hwnd)) {
+      WaitMessage();
+      continue;
+    }
+    if (GetForegroundWindow() != g_hwnd) MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+    if (g_resize_w && g_resize_h) {
+      g_rtv->Release();
+      g_rtv = nullptr;
+      g_swap->ResizeBuffers(0, g_resize_w, g_resize_h, DXGI_FORMAT_UNKNOWN, 0);
+      create_rtv();
+      g_resize_w = g_resize_h = 0;
+    }
+    if (g_pending_dpi) {
+      apply_dpi(g_pending_dpi);
+      g_pending_dpi = 0;
+    }
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    const Action action = frame();
+    ImGui::Render();
+    const float clear[4] = {17 / 255.0f, 19 / 255.0f, 25 / 255.0f, 1.0f};
+    g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+    g_ctx->ClearRenderTargetView(g_rtv, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    g_swap->Present(1, 0);
+    if (action == Action::Play && (game = start_game()) != nullptr) running = false;
+  }
+
+  ImGui_ImplDX11_Shutdown();
+  ImGui_ImplWin32_Shutdown();
+  ImGui::DestroyContext();
+  destroy_device();
+  if (game) {
+    // Stay alive (hidden, GPU resources released) until the game exits: Steam counts play time and
+    // keeps "playing" while the process it started runs.
+    ShowWindow(g_hwnd, SW_HIDE);
+    WaitForSingleObject(game, INFINITE);
+    CloseHandle(game);
+  }
+  DestroyWindow(g_hwnd);
   return 0;
 }

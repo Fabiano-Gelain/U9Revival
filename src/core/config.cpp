@@ -10,7 +10,15 @@ namespace {
 
 void ini_path(wchar_t (&path)[MAX_PATH]) {
   GetModuleFileNameW(nullptr, path, MAX_PATH);
-  if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9remaster.ini");
+  wchar_t* slash = wcsrchr(path, L'\\');
+  if (!slash) return;
+  const size_t room = MAX_PATH - (slash + 1 - path);
+  // One-time migration from the pre-rename name (U9Remaster); MoveFile fails harmlessly once done.
+  wchar_t old_path[MAX_PATH];
+  wcscpy_s(old_path, path);
+  wcscpy_s(old_path + (slash + 1 - path), room, L"u9remaster.ini");
+  wcscpy_s(slash + 1, room, L"u9revival.ini");
+  MoveFileW(old_path, path);
 }
 
 // Effect switches per preset; Custom keeps the individual INI values. High is the release look (M14:

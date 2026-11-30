@@ -28,10 +28,15 @@ Copy-Item "$root\third_party\hbaoplus\GFSDK_SSAO_D3D11.win32.dll" "$GameDir\GFSD
 Copy-Item "$root\third_party\hbaoplus\LICENSE.txt" "$GameDir\GFSDK_SSAO_LICENSE.txt" -Force
 "deployed GFSDK_SSAO_D3D11.win32.dll"
 # Our own file (no original to back up); it creates and starts u9_laa.exe.
-Copy-Item "$root\build\bin\$Config\U9Launcher.exe" "$GameDir\U9Launcher.exe" -Force
-"deployed U9Launcher.exe"
+Copy-Item "$root\build\bin\$Config\U9Revival.exe" "$GameDir\U9Revival.exe" -Force
+"deployed U9Revival.exe"
 # Our glide2x.dll forwards to the original nGlide under this name (see [Glide] RealDll).
 if ((Test-Path "$backup\glide2x.dll") -and -not (Test-Path "$GameDir\glide2x_nglide.dll")) {
   Copy-Item "$backup\glide2x.dll" "$GameDir\glide2x_nglide.dll"; "deployed glide2x_nglide.dll"
 }
-if (-not (Test-Path "$GameDir\u9remaster.ini")) { Copy-Item "$root\dist\u9remaster.ini" $GameDir; "deployed u9remaster.ini" }
+# Pre-rename (U9Remaster) files: keep the user's INI under the new name, drop the old launcher.
+if ((Test-Path "$GameDir\u9remaster.ini") -and -not (Test-Path "$GameDir\u9revival.ini")) {
+  Rename-Item "$GameDir\u9remaster.ini" 'u9revival.ini'; "migrated u9remaster.ini -> u9revival.ini"
+}
+if (Test-Path "$GameDir\U9Launcher.exe") { Remove-Item "$GameDir\U9Launcher.exe"; "removed old U9Launcher.exe" }
+if (-not (Test-Path "$GameDir\u9revival.ini")) { Copy-Item "$root\dist\u9revival.ini" $GameDir; "deployed u9revival.ini" }

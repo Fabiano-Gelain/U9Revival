@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(U9Remaster LANGUAGES C CXX)
+project(U9Revival LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR "u9.exe is 32-bit: configure with -A Win32 (use the x86 preset).")
@@ -99,8 +99,33 @@ add_library(glide2x SHARED
 target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm shlwapi)
 # NVIDIA HBAO+ (SsaoMode=hbao): header only at build time, GFSDK_SSAO_D3D11.win32.dll loaded at run time.
 target_include_directories(glide2x PRIVATE third_party/hbaoplus third_party/xegtao)
+# [Debug] RenderDoc captures go to <repo>/re/captures (dev builds only).
+target_compile_definitions(glide2x PRIVATE U9R_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 set_target_properties(glide2x PROPERTIES OUTPUT_NAME glide2x)
 
-# U9Launcher.exe: options dialog that writes u9remaster.ini / Options.ini and starts u9.exe.
-add_executable(U9Launcher WIN32 src/launcher/main.cpp)
-target_compile_definitions(U9Launcher PRIVATE UNICODE _UNICODE)
+# U9Revival.exe: launcher window (Dear ImGui on D3D11) that writes u9revival.ini / Options.ini and
+# starts u9_laa.exe.
+FetchContent_Declare(imgui
+  URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_GetProperties(imgui)
+if(NOT imgui_POPULATED)
+  FetchContent_Populate(imgui)
+endif()
+add_library(imgui STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+)
+target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS)
+target_compile_options(imgui PRIVATE /W0)
+
+add_executable(U9Revival WIN32 src/launcher/main.cpp src/launcher/options.cpp src/launcher/art.cpp
+  src/launcher/launcher.rc)
+target_compile_definitions(U9Revival PRIVATE UNICODE _UNICODE)
+target_include_directories(U9Revival PRIVATE src)
+target_link_libraries(U9Revival PRIVATE imgui d3d11 dxgi dwmapi)

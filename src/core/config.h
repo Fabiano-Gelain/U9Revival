@@ -329,7 +329,7 @@ struct Config {
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.
 };
 
-// Loads u9remaster.ini from the game directory; missing keys keep defaults.
+// Loads u9revival.ini from the game directory; missing keys keep defaults.
 const Config& config();
 void set_post_preset(int preset);  // Writes [Post] Preset to the INI and reloads the [Post] values.
 const char* preset_name(int preset);

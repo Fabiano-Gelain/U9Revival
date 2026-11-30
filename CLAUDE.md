@@ -1,4 +1,4 @@
-# U9Remaster
+# U9 Revival
 
 Modernization layer for Ultima IX: Ascension (Steam/GOG build). Ships as a drop-in DLL; game files are never modified on disk.
 
@@ -46,7 +46,7 @@ Before every user test run `tools\check.ps1 -Deploy` (build + shader check + sta
 
 ## Architecture
 
-- `src/core/` — shared: logging, INI config (`u9remaster.ini`), hooking helpers.
+- `src/core/` — shared: logging, INI config (`u9revival.ini`), hooking helpers.
 - `src/glide2x/` — our `glide2x.dll`: Glide 2.x → Direct3D 11 renderer + engine patches (installed via MinHook from `DllMain`/first `grGlideInit`).
 - `tools/` — deploy and analysis scripts (Ghidra headless exports go to `re/exports/`, git-ignored).
 - `docs/` — `ROADMAP.md`, `RE_NOTES.md`.

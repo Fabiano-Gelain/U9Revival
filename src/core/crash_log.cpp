@@ -119,7 +119,7 @@ void dump_path(wchar_t* out, const wchar_t* tag) {
   SYSTEMTIME t;
   GetLocalTime(&t);
   wchar_t name[80];
-  swprintf_s(name, L"u9remaster_%s%04u%02u%02u_%02u%02u%02u.dmp", tag, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+  swprintf_s(name, L"u9revival_%s%04u%02u%02u_%02u%02u%02u.dmp", tag, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
              t.wSecond);
   if (wchar_t* slash = wcsrchr(out, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - out), name);
 }

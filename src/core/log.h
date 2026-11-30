@@ -2,7 +2,7 @@
 
 namespace u9r::log {
 
-// Opens u9remaster.log next to the game exe. Safe to call more than once.
+// Opens u9revival.log next to the game exe. Safe to call more than once.
 void init();
 void shutdown();
 void write(const char* fmt, ...);

@@ -19,8 +19,8 @@ if (Get-Process u9 -ErrorAction SilentlyContinue) { throw 'u9.exe is running' }
 $save = Join-Path $Game 'savegame'
 $snapshot = Join-Path $Game $Snapshot
 $userSave = Join-Path $Game 'u9r_user_save'
-$ini = Join-Path $Game 'u9remaster.ini'
-$iniBackup = Join-Path $Game 'u9remaster.ini.bench'
+$ini = Join-Path $Game 'u9revival.ini'
+$iniBackup = Join-Path $Game 'u9revival.ini.bench'
 $opt = Join-Path $Game 'Options.ini'
 $optBackup = Join-Path $Game 'Options.ini.bench'
 if (Test-Path $optBackup) { throw "$optBackup exists: a previous run did not restore Options.ini; check it first" }
@@ -94,7 +94,7 @@ try {
     if (-not $rec.WaitForExit(30000)) { $rec.Kill(); 'ffmpeg killed: capture.mp4 may be truncated' }
     "video -> $(Join-Path $out 'capture.mp4')"
   }
-  foreach ($f in 'u9r_frames.csv', 'u9r_samples.csv', 'u9r_pops.csv', 'u9remaster.log') {
+  foreach ($f in 'u9r_frames.csv', 'u9r_samples.csv', 'u9r_pops.csv', 'u9revival.log') {
     if (Test-Path (Join-Path $Game $f)) { Copy-Item (Join-Path $Game $f) $out -Force }
   }
   if (Test-Path $shots) {

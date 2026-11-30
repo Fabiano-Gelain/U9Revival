@@ -1,6 +1,6 @@
-"""Summarizes the last game session from u9remaster.log so a test is judged before anything else.
+"""Summarizes the last game session from u9revival.log so a test is judged before anything else.
 
-python tools/logcheck.py [path to u9remaster.log]
+python tools/logcheck.py [path to u9revival.log]
 
 Reports: hooks/patches that did not install, crashes (unhandled exceptions, minidumps, device loss),
 access violations symbolized with the build's PDB (the TraceFrames sampler's handled faults are
@@ -62,7 +62,7 @@ def pe_stamp(path):
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(GAME, 'u9remaster.log')
+    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(GAME, 'u9revival.log')
     lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
     stamp = re.compile(r'^\[\s*(\d+)\]')
     times = [int(m.group(1)) for m in map(stamp.match, lines) if m]

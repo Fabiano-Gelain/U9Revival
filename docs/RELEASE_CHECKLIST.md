@@ -1,6 +1,6 @@
 # Release checklist
 
-Run before tagging a release, with the release `u9remaster.ini` (`dist/`) unless a step says
+Run before tagging a release, with the release `u9revival.ini` (`dist/`) unless a step says
 otherwise. Each line names a place or action and what must hold. Record the date and the result of
 every run at the end of this file.
 
@@ -42,7 +42,7 @@ through the menu. `logcheck` clean; memory line at close: largest free block abo
 - Save compatibility: load a save made with this build on stock nGlide (`tools\deploy.ps1 -Restore`,
   then deploy again) and play 10 minutes.
 - Device loss: `dxcap -forcetdr` (Graphics Tools) with the game in front and behind: the message box
-  appears and the game exits; a `u9remaster_device_lost_*.dmp` is written.
+  appears and the game exits; a `u9revival_device_lost_*.dmp` is written.
 
 ## Runs
 

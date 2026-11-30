@@ -244,7 +244,7 @@ void log_now(const char* when) {
 }  // namespace
 
 void install() {
-  // u9.exe is not large-address-aware (2 GB); U9Launcher starts an LAA copy (u9_laa.exe) instead.
+  // u9.exe is not large-address-aware (2 GB); the launcher (U9Revival.exe) starts an LAA copy (u9_laa.exe) instead.
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
   SYSTEM_INFO si;

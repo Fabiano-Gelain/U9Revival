@@ -1,0 +1,2 @@
+// Icon 1 is the exe's icon in Explorer and is loaded for the window by main.cpp.
+1 ICON "u9revival.ico"

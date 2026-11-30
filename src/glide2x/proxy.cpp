@@ -210,7 +210,7 @@ void resolve_passthrough() {
   HMODULE real = LoadLibraryW(full.c_str());
   if (!real) {
     U9R_LOG("glide: cannot load %ls (error %lu)", full.c_str(), GetLastError());
-    MessageBoxW(nullptr, (L"U9Remaster: cannot load " + full).c_str(), L"U9Remaster", MB_ICONERROR);
+    MessageBoxW(nullptr, (L"U9 Revival: cannot load " + full).c_str(), L"U9 Revival", MB_ICONERROR);
     ExitProcess(1);
   }
 

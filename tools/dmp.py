@@ -1,4 +1,4 @@
-"""Reads u9.exe memory from a minidump (u9remaster_*.dmp) by virtual address.
+"""Reads u9.exe memory from a minidump (u9revival_*.dmp) by virtual address.
 
 python tools/dmp.py <dump> [expr ...]      expr: 0x131f668 (dword), [0x131f668]+0xe8 (deref chain)
 python tools/dmp.py <dump> --avatar         Avatar / controller / input-mode state (soft-lock triage)

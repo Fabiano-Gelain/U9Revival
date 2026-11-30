@@ -16,7 +16,7 @@ CUT = 100
 
 
 def screen(d):
-    log = os.path.join(d, 'u9remaster.log')
+    log = os.path.join(d, 'u9revival.log')
     if os.path.exists(log):
         for line in open(log, errors='replace'):
             m = re.search(r'pop trace: camera \S+ focal \S+ center ([\d.]+)/([\d.]+)', line)
@@ -43,7 +43,7 @@ def summarize(d):
     cuts = {f for f, n in enters.items() if n > CUT}
     frames = max((int(r['frame']) for r in rows), default=0)
     print(f'== {d}: {len(rows)} rows, {frames} frames, screen {w:.0f}x{h:.0f}, cut frames {len(cuts)}')
-    for line in open(os.path.join(d, 'u9remaster.log'), errors='replace'):
+    for line in open(os.path.join(d, 'u9revival.log'), errors='replace'):
         if 'loader budget' in line:
             print('  ', line.split('] ', 1)[-1].strip())
     tally = collections.Counter()

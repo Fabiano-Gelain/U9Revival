@@ -1,9 +1,82 @@
-# U9Remaster
+# U9 Revival
 
 A drop-in renderer and engine fix layer for Ultima IX: Ascension (Steam and GOG releases). It replaces
 the game's Glide wrapper with a Direct3D 11 renderer (widescreen, MSAA + TAA, ambient occlusion,
 global illumination, reflections, long draw distance) and patches engine bugs and stalls in memory.
 No game file is modified on disk.
+
+## What it does
+
+**Renderer and image**
+- Native resolution, borderless fullscreen, Hor+ widescreen (the view widens, the vertical field of
+  view stays the original).
+- Anti-aliasing: MSAA up to 8x, temporal anti-aliasing with sharpening, and supersampling (internal
+  resolution up to 4x).
+- Texture filtering: "sharp" keeps the crisp pixels of the original art without shimmering in the
+  distance; smooth (anisotropic) and the original look are also available.
+- The HUD is drawn sharp at full resolution in its own layer, never touched by the effects.
+
+**Lighting and atmosphere**
+- Ambient occlusion (Intel XeGTAO, NVIDIA HBAO+ or the built-in GTAO).
+- Screen-space global illumination: one bounce of light, sky light and light from spells and flames.
+- Real sun shadows for characters, soft and contact-hardening, instead of the round blob.
+- Height fog that hides the edge of the world, sunlit distance haze, light shafts, bloom and
+  tonemapping.
+
+**Water**
+- New water surface: the bed seen through the water with depth absorption and refraction, Fresnel
+  reflections (mirror reflection of the nearest water plus screen-space reflections), sun glints.
+- A wave simulation around the camera: ripples and wakes where characters wade or swim, raindrops and
+  rougher waves in storms.
+- Under water: light absorbed with depth, caustics and light shafts from the rippled surface, bubbles,
+  and characters no longer turned black by the engine.
+
+**World**
+- The longest draw distance the engine supports (the game's own maximum, 8000 units) with full detail
+  (no LOD switches), and objects that fade in instead of popping up.
+- Texture-frame animations (fire, spells, water) at their intended 15 fps instead of 12.5.
+- The open journal shows the live world behind the book, blurred, instead of a frozen picture.
+- The cursor, backpack and other panels work across the whole widescreen width.
+
+**Smoothness and stability**
+- A steady 60 fps at the maximum draw distance: geometry, water and textures are kept on the GPU, and
+  slow engine routines are replaced by exact faster versions (each verified against the original).
+- Precise frame timing, smooth mouse look and diagonal movement (forward plus sidestep together).
+- Fixes for crashes from characters without a world object, for the movie crash after long sessions
+  (the launcher starts a large-address-aware copy of `u9.exe`; the original is untouched) and for the
+  random camera shake caused by far creatures.
+- Saved games are compatible with the unmodified game in both directions.
+- A log, crash minidumps and a lost-device message make problems reportable.
+
+**Launcher** (`U9Revival.exe`)
+- Graphics preset (Low / Medium / High), draw distance, anti-aliasing, internal resolution, textures,
+  sharpness, vertical sync, and every effect on or off. Everything else is in the commented
+  `u9revival.ini`.
+- Starts the game the right way (Glide selected, large-address-aware copy) and stays running so Steam
+  counts play time.
+
+## Limitations
+
+- **60 fps.** The game simulates at 60 Hz; displaying more frames needs frame interpolation, which is
+  in progress and not in this version.
+- **Draw distance stops at the game's maximum (8000).** Beyond it the engine streams and simulates a
+  world it was not built for (crashes from characters outside the loaded world were seen at 20000).
+- **Menus, HUD and movies keep their 4:3 layout** (centered; movies letterboxed). Ultrawide screens are
+  untested.
+- **Only the Steam/GOG 1.19 `u9.exe`.** Every engine patch checks the original bytes and switches
+  itself off on any other build.
+- **Requires nGlide** (shipped with the Steam and GOG releases): it is kept as `glide2x_nglide.dll`
+  for the passthrough mode and as the way back.
+- **Start through the launcher.** Started directly, `u9.exe` has 2 GB of address space and can crash
+  when a movie plays after a long session.
+- **Scene sun shadows are off.** Only characters cast real shadows; buildings and trees keep the
+  game's baked lighting (shadow casting for the whole scene exists in the code but did not look
+  right).
+- **No controller support and no key remapping in the launcher yet;** keys are changed in the game's
+  keymap file (`Default.kmp`).
+- **Windows 10 or 11 with a Direct3D 11 GPU.** The renderer is 32-bit, like the game.
+- Known issue: the blur behind the open journal varies with distance instead of being even.
+- Not yet done: a 1-2 hour soak test for memory growth over long sessions.
 
 ## Requirements
 
@@ -15,20 +88,23 @@ No game file is modified on disk.
 1. Open the game folder (Steam: `Steam\steamapps\common\Ultima IX`).
 2. Rename the game's `glide2x.dll` (nGlide) to `glide2x_nglide.dll`. Keep it: `[Glide] Renderer=passthrough`
    uses it, and it is your way back.
-3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Launcher.exe` and `u9remaster.ini` from this
+3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe` and `u9revival.ini` from this
    package into the game folder.
-4. Run `U9Launcher.exe`: pick the options and press Play. It also sets `Game Rasterizer=3` (Glide) in
+4. Run `U9Revival.exe`: pick the options and press Play. It also sets `Game Rasterizer=3` (Glide) in
    the game's `Options.ini`.
 5. Always start the game through the launcher. Play starts `u9_laa.exe`, a copy of `u9.exe` that the
    launcher creates with the large-address-aware flag set (4 GB of address space instead of 2 GB; the
    original `u9.exe` is never modified). Started directly, `u9.exe` can run out of address space and
    crash when a movie starts. Steam: Library > Ultima IX > Properties > Launch Options:
-   `"C:\Program Files (x86)\Steam\steamapps\common\Ultima IX\U9Launcher.exe" %command%` (adjust the
+   `"C:\Program Files (x86)\Steam\steamapps\common\Ultima IX\U9Revival.exe" %command%` (adjust the
    path to your game folder). Steam then starts the launcher, which stays running until the game
    exits, so play time is still counted.
 
-Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Launcher.exe`, `u9_laa.exe` and `u9remaster.ini`, and rename
+Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9_laa.exe` and `u9revival.ini`, and rename
 `glide2x_nglide.dll` back to `glide2x.dll`. Saved games are compatible both ways.
+
+Upgrading from U9Remaster (the earlier name): your `u9remaster.ini` is renamed to `u9revival.ini` on the
+first start. Delete the old `U9Launcher.exe` and point the Steam launch option at `U9Revival.exe`.
 
 ## Hotkeys
 
@@ -39,14 +115,15 @@ Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Launcher.exe`,
 | Keypad * | Post-processing on/off (compare with the plain image) |
 | Keypad / | Cycle the debug views (occlusion, bounce light, normals, shadows) |
 | Scroll Lock | Screenshot to `u9r_shots\` |
-| Pause | Full memory snapshot for bug reports (`u9remaster_snap_*.dmp`, large) |
+| Pause | Full memory snapshot for bug reports (`u9revival_snap_*.dmp`, large) |
 | Keypad - | Frame dump to the log (developer diagnostics) |
 
-All keys are virtual-key codes in `u9remaster.ini` and can be changed or set to 0.
+All keys are virtual-key codes in `u9revival.ini` and can be changed or set to 0.
 
 ## Settings
 
-`u9remaster.ini` is commented; the main keys:
+The launcher covers the usual choices. `u9revival.ini` (About & keys > Advanced settings) holds every
+setting with a comment; the main keys:
 
 - `[Post] Preset`: `Low`, `Medium`, `High` (the release look) or `Custom` (every key below as written).
 - `[Graphics]`: `MSAA`, `Taa`, `InternalScale` (supersampling), `WorldFilter` / `UIFilter`
@@ -57,9 +134,9 @@ All keys are virtual-key codes in `u9remaster.ini` and can be changed or set to 
 
 ## When something goes wrong
 
-- `u9remaster.log` (game folder) records what was installed and every problem found.
-- A crash writes `u9remaster_<date>_<time>.dmp` next to it; a lost graphics device (driver reset)
-  shows a message, writes `u9remaster_device_lost_*.dmp` and closes the game. Send the log and the
+- `u9revival.log` (game folder) records what was installed and every problem found.
+- A crash writes `u9revival_<date>_<time>.dmp` next to it; a lost graphics device (driver reset)
+  shows a message, writes `u9revival_device_lost_*.dmp` and closes the game. Send the log and the
   dump with a bug report.
 
 ## Third-party components
@@ -67,6 +144,7 @@ All keys are virtual-key codes in `u9remaster.ini` and can be changed or set to 
 - NVIDIA HBAO+ (`GFSDK_SSAO_D3D11.win32.dll`): NVIDIA GameWorks license, `licenses\HBAO+_LICENSE.txt`.
 - Intel XeGTAO (shader code compiled into `glide2x.dll`): MIT license, `licenses\XeGTAO_LICENSE.txt`.
 - MinHook (linked into `glide2x.dll`): BSD 2-clause license, `licenses\MinHook_LICENSE.txt`.
+- Dear ImGui (linked into `U9Revival.exe`): MIT license, `licenses\DearImGui_LICENSE.txt`.
 
 Ultima IX: Ascension is a trademark of Electronic Arts. nGlide is by Zeus Software and is not part of
 this package.

@@ -1,6 +1,6 @@
 // Exports functions, call edges, strings and imports of the current program as TSV files.
 // Usage (headless): -postScript ExportU9.java <outDir>
-// @category U9Remaster
+// @category U9 Revival
 
 import java.io.File;
 import java.io.PrintWriter;

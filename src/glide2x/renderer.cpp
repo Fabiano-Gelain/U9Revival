@@ -124,7 +124,7 @@ bool Renderer::init_device() {
     const auto get_api = rd ? reinterpret_cast<GetApiFn>(GetProcAddress(rd, "RENDERDOC_GetAPI")) : nullptr;
     void** api = nullptr;
     if (get_api && get_api(10102, reinterpret_cast<void**>(&api)) && api) {
-      reinterpret_cast<void(__cdecl*)(const char*)>(api[11])(R"(D:\Projetos\U9Remaster\re\captures\u9)");
+      reinterpret_cast<void(__cdecl*)(const char*)>(api[11])(U9R_SOURCE_DIR "/re/captures/u9");
       g_renderdoc_trigger = api[15];
     }
     U9R_LOG("renderdoc: %s", g_renderdoc_trigger ? "loaded (the screenshot key also captures, into re/captures)"
@@ -491,7 +491,7 @@ void Renderer::device_lost(HRESULT hr) {
   std::snprintf(text, sizeof(text),
                 "The graphics device was lost (driver reset or crash, error 0x%08lX / reason 0x%08lX).\n\n"
                 "Ultima IX will close now. Your saved games are not affected; progress since the last save is lost.\n\n"
-                "Details: u9remaster.log and the u9remaster_device_lost_*.dmp file in the game folder.",
+                "Details: u9revival.log and the u9revival_device_lost_*.dmp file in the game folder.",
                 static_cast<unsigned long>(hr), static_cast<unsigned long>(reason));
   // On its own thread, and the game window is left alone: a MessageBox on the game thread pumps the
   // game window's messages, and minimizing it sends WM_ACTIVATE synchronously; either way u9.exe
@@ -501,7 +501,7 @@ void Renderer::device_lost(HRESULT hr) {
   if (HANDLE t = CreateThread(
           nullptr, 0,
           [](void*) -> DWORD {
-            MessageBoxA(nullptr, s_text, "U9Remaster", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+            MessageBoxA(nullptr, s_text, "U9 Revival", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
             return 0;
           },
           nullptr, 0, nullptr)) {

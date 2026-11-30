@@ -18,7 +18,12 @@ void init() {
 
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(nullptr, path, MAX_PATH);
-  if (wchar_t* slash = wcsrchr(path, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9remaster.log");
+  if (wchar_t* slash = wcsrchr(path, L'\\')) {
+    // The pre-rename log (U9Remaster) is stale once ours is written.
+    wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9remaster.log");
+    DeleteFileW(path);
+    wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9revival.log");
+  }
   _wfopen_s(&g_file, path, L"w");
 }
 

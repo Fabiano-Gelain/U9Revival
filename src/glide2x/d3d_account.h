@@ -8,7 +8,7 @@ namespace u9r::d3d_account {
 // creating call site (cost table, M13).
 void install(ID3D11Device* device);
 
-// Writes the table (video vs dynamic/staging bytes per creator) to u9remaster.log.
+// Writes the table (video vs dynamic/staging bytes per creator) to u9revival.log.
 void log();
 
 }  // namespace u9r::d3d_account
