@@ -755,10 +755,25 @@ class Renderer {
   Com<ID3D11Texture2D> ip_scene_, ip_depth_, ip_water_col_, ip_water_depth_;
   Com<ID3D11RenderTargetView> ip_scene_rtv_, ip_water_rtv_;
   Com<ID3D11DepthStencilView> ip_dsv_, ip_water_dsv_;
-  Com<ID3D11Texture2D> ip_resolved_[2], ip_staging_[2];
+  Com<ID3D11Texture2D> ip_resolved_[3], ip_staging_[3];
   bool ip_staging_pending_ = false;
   DWORD ip_verify_t_ = 0;
   uint32_t ip_staged_counts_[6] = {};
+  int ip_check_state_ = 0;  // InterpVerify 2: 1 = tick N resolved, 2 = read-back pending.
+  // Interpolated camera: previous tick's view and TAA jitter, this tick's real view (kept before
+  // InterpShow replaces view_ for the post passes), and the camera(tick) -> camera(interp) delta.
+  Com<ID3D11Buffer> cb_interp_;
+  View ip_prev_view_{}, ip_cur_view_{};
+  bool ip_prev_valid_ = false, ip_cur_valid_ = false;
+  uint32_t ip_cur_frame_ = ~0u;  // frame_index_ whose real view ip_cur_view_ holds.
+  bool ip_staging_ready(DXGI_FORMAT fmt, UINT w, UINT h);
+  float ip_prev_jit_[2] = {};
+  bool ip_interp_on_ = false;
+  float ip_cb_[24] = {};
+  bool ip_camera(float alpha, float d[12], View& out);
+  void ip_constants(bool on, bool glide_reproject);
+  void ip_run();
+  void ip_diff_log(const char* what, int a, int b, const void* pa, UINT pitch_a, const void* pb, UINT pitch_b, UINT w, UINT h);
   bool ip_recording() const;
   void ip_record_res(const Snapshot& s, const float st[2], const uint32_t* list, size_t nverts);
   void ip_record_verts(uint8_t kind, const Snapshot& s, const Vertex* v, size_t n);

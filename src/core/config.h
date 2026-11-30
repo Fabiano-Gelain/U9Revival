@@ -189,7 +189,12 @@ struct Config {
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
   int preset = 0;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
-  bool interp_verify = false;  // [Debug] InterpVerify: replay the tick's world draws, diff with the scene (M17).
+  // [Debug] InterpVerify (M17): 1 = replay the tick's world draws at its own camera and diff with the
+  // engine's scene; 2 = replay at the previous tick's camera and diff with the previous engine scene.
+  int interp_verify = 0;
+  // [Debug] InterpShow: -1 off; 0..100 = show the replay at that interpolation percent between the
+  // previous and the current tick instead of the engine-drawn scene (one frame per tick).
+  int interp_show = -1;
   bool interp_probe = false;  // [Debug] InterpProbe: GPU cost of re-rendering the resident scene (M17).
   bool trace_lighting = false;  // [Debug] TraceLighting: game vertex relights per second (lighting_budget.cpp).
   // Hotkeys stay off F1-F12 (the HUD item slots) and off everything bound in the game's keymaps

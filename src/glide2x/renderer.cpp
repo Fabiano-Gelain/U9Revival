@@ -200,9 +200,20 @@ bool Renderer::init_device() {
       !make_buffer(24 * 16, D3D11_BIND_CONSTANT_BUFFER, cb_fog_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_present_) ||
       !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_backdrop_) ||
-      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_lfb_pick_)) {
+      !make_buffer(16, D3D11_BIND_CONSTANT_BUFFER, cb_lfb_pick_) ||
+      !make_buffer(sizeof(ip_cb_), D3D11_BIND_CONSTANT_BUFFER, cb_interp_)) {
     U9R_LOG("d3d11: buffer creation failed");
     return false;
+  }
+  {
+    // Dynamic buffers start undefined; interpolation must read as off on every normal draw.
+    D3D11_MAPPED_SUBRESOURCE m;
+    std::memset(ip_cb_, 0, sizeof(ip_cb_));
+    ip_interp_on_ = false;
+    if (SUCCEEDED(ctx_->Map(cb_interp_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+      std::memcpy(m.pData, ip_cb_, sizeof(ip_cb_));
+      ctx_->Unmap(cb_interp_.Get(), 0);
+    }
   }
 
   D3D11_RASTERIZER_DESC rd{};
@@ -619,6 +630,7 @@ void Renderer::bind_pipeline() {
   bound_ps_ = ps_.Get();
   ID3D11Buffer* cbs[] = {cb_draw_.Get(), cb_fog_.Get()};
   ctx_->PSSetConstantBuffers(0, 2, cbs);
+  ctx_->VSSetConstantBuffers(11, 1, cb_interp_.GetAddressOf());
   ctx_->PSSetSamplers(2, 1, point_clamp_.GetAddressOf());
   ctx_->PSSetSamplers(3, 1, linear_clamp_.GetAddressOf());
   ctx_->PSSetShaderResources(12, 1, sky_srv_.GetAddressOf());
@@ -2021,10 +2033,7 @@ void Renderer::swap() {
   const bool trace = config().trace_present;
   const int64_t t_enter = qpc_now();
   flush();
-  if (ip_recording()) {
-    ip_replay();
-    ip_verify();
-  }
+  if (ip_recording()) ip_run();
   ip_frame_end();
   res_inst_cpu_.clear();
   res_inst_sent_ = 0;

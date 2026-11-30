@@ -177,7 +177,8 @@ Config load() {
   c.trace_camera = GetPrivateProfileIntW(L"Debug", L"TraceCamera", c.trace_camera, path) != 0;
   c.trace_frames = GetPrivateProfileIntW(L"Debug", L"TraceFrames", c.trace_frames, path) != 0;
   c.trace_post = GetPrivateProfileIntW(L"Debug", L"TracePost", c.trace_post, path) != 0;
-  c.interp_verify = GetPrivateProfileIntW(L"Debug", L"InterpVerify", c.interp_verify, path) != 0;
+  c.interp_verify = GetPrivateProfileIntW(L"Debug", L"InterpVerify", c.interp_verify, path);
+  c.interp_show = std::clamp(int(GetPrivateProfileIntW(L"Debug", L"InterpShow", c.interp_show, path)), -1, 100);
   c.interp_probe = GetPrivateProfileIntW(L"Debug", L"InterpProbe", c.interp_probe, path) != 0;
   c.trace_lighting = GetPrivateProfileIntW(L"Debug", L"TraceLighting", c.trace_lighting, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);

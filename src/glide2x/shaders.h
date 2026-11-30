@@ -72,12 +72,46 @@ struct PSIn {
   nointerpolation uint slice : TEXCOORD3;
 };
 
+// Frame interpolation (M17, interp_replay.cpp): a replayed tick drawn from an interpolated camera.
+// i_d* = camera(tick) -> camera(interpolated), applied after each draw's own object -> camera matrix.
+cbuffer Interp : register(b11) {
+  float4 i_d0, i_d1, i_d2;
+  float4 i_on;      // x: interpolating, y: oow scale (oow = y / depth), z: reproject Glide vertices
+  float4 i_proj;    // the tick's projection: sx = x * px / depth + pz, sy = pw - py * z / depth
+  float4 i_screen;  // game width, height, 1 = lower-left origin
+};
+float3 interp_cam(float3 q) {
+  return float3(dot(i_d0.xyz, q) + i_d0.w, dot(i_d1.xyz, q) + i_d1.w, dot(i_d2.xyz, q) + i_d2.w);
+}
+
 PSIn vs_main(VSIn v) {
   PSIn o;
   o.pos = v.pos;
+  o.oow = v.oow;
+  // Screen-space world vertices (sky, effects): back to the tick's camera space through its
+  // projection and the depth from 1/w, moved to the interpolated camera, projected again.
+  if (i_on.x != 0 && i_on.z != 0 && v.pos.w > 0 && v.oow > 0) {
+    float w = v.pos.w;
+    float2 ndc = v.pos.xy / w;
+    float sx = (ndc.x + 1.0) * 0.5 * i_screen.x;
+    float sy = (i_screen.z != 0 ? ndc.y + 1.0 : 1.0 - ndc.y) * 0.5 * i_screen.y;
+    float d = i_on.y / v.oow;
+    float3 c = interp_cam(float3((sx - i_proj.z) * d / i_proj.x, d, (i_proj.w - sy) * d / i_proj.y));
+    if (c.y > 1.0) {
+      float oow = i_on.y / c.y;
+      float w2 = 1.0 / oow;
+      float sx2 = i_proj.x * c.x / c.y + i_proj.z;
+      float sy2 = i_proj.w - i_proj.y * c.z / c.y;
+      float y = sy2 * 2.0 / i_screen.y;
+      // W-buffer draws store depth = min(oow, 1); others keep their own depth.
+      float z = v.pos.z / w;
+      if (abs(z - min(v.oow, 1.0)) < 1e-5) z = min(oow, 1.0);
+      o.pos = float4((sx2 * 2.0 / i_screen.x - 1.0) * w2, (i_screen.z != 0 ? y - 1.0 : 1.0 - y) * w2, z * w2, w2);
+      o.oow = oow;
+    }
+  }
   o.color = v.color;
   o.st = v.st;
-  o.oow = v.oow;
   o.fade = v.fade;
   o.slice = 0;
   return o;
@@ -455,7 +489,9 @@ PSIn res_vertex(uint2 e, bool mir, out float clip) {
   // The mirrored triangle seen from the camera faces it as the original faces the mirrored eye.
   float3 eye = mir ? float3(ins.eye.xy, 2.0 * r_plane - ins.eye.z) : ins.eye;
   // 0x4a6820 returns 0 for |v| < 0.01, and the triangle is drawn when the result is > 0.
-  if (!(t.flags & 1) && !(dot(t.n, eye) + t.d >= 0.01)) return o;
+  bool facing = (t.flags & 1) || dot(t.n, eye) + t.d >= 0.01;
+  bool interp = !mir && i_on.x != 0;
+  if (!facing && !interp) return o;
   float3 q[3];
   RCorner own = (RCorner)0;
   [unroll] for (uint i = 0; i < 3; ++i) {
@@ -463,6 +499,15 @@ PSIn res_vertex(uint2 e, bool mir, out float clip) {
     float3 p = float3(c.x, c.y, mir ? 2.0 * r_plane - c.z : c.z);
     q[i] = float3(dot(ins.m0.xyz, p) + ins.m0.w, dot(ins.m1.xyz, p) + ins.m1.w, dot(ins.m2.xyz, p) + ins.m2.w);
     if (i == j) own = c;
+  }
+  if (interp) {
+    // The engine's facing decision holds unless the interpolated camera sees the triangle from its
+    // other side (its winding toward the camera flips).
+    float f0 = dot(cross(q[1] - q[0], q[2] - q[0]), -q[0]);
+    [unroll] for (uint k = 0; k < 3; ++k) q[k] = interp_cam(q[k]);
+    float f1 = dot(cross(q[1] - q[0], q[2] - q[0]), -q[0]);
+    if (!(t.flags & 1) && f0 * f1 < 0) facing = !facing;
+    if (!facing) return o;
   }
   float3 cam = j == 0 ? q[0] : j == 1 ? q[1] : q[2];
   float near_d = ins.planes.x, far_d = ins.planes.y;
@@ -617,6 +662,7 @@ PSIn vs_water(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float z = water_z(p);
     vis = vis || z >= p.zt;
     float3 q = to_camera(c, float3(p.x, p.y, z));
+    if (i_on.x != 0) q = interp_cam(q);
     d_min = min(d_min, q.y);
     d_max = max(d_max, q.y);
     if (i == j) {
