@@ -91,6 +91,15 @@ Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* src, size_t len, const char
 // so hotkeys check the owning process like screenshot_poll does.
 bool key_down_in_game(int code) { return hotkey_held(code); }
 
+// The world map is a modal gump (vtable 0x7539b0, ctors 0x5cff50 / 0x5d00f0) that, unlike the books
+// (journal class), takes no capture: the camera keeps its normal branch, so the paused world is drawn
+// as usual around and behind it. Its ctor sets [0x13259c8], and 0x5cfce0 then submits only the modal
+// gump's sprite, so while it is open every plain-alpha UI-plane draw is the map or the cursor.
+static bool map_open() {
+  const auto* modal = *reinterpret_cast<const uintptr_t* const*>(uintptr_t(0x1325a58));
+  return modal && *modal == 0x7539b0;
+}
+
 // Never destroyed: releasing D3D/DXGI objects from DLL_PROCESS_DETACH (under the loader lock)
 // can deadlock and leave u9.exe running after exit. grGlideShutdown releases the GPU resources.
 void* g_renderdoc_trigger = nullptr;  // RenderDoc TriggerCapture ([Debug] RenderDoc).
@@ -775,6 +784,11 @@ void Renderer::snapshot() {
   // Behind the open journal the HUD sprites (camera UI layer 0, no depth write) belong to the blurred
   // background UI layer, not to the scene (journal_live.cpp).
   if (cfg.separate_ui && cur_ui_ && ui_bg_ && journal_live_ && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
+      st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
+    s.ui = true;
+  // With the world map open its sprite (camera UI layer 0, no depth write) stays sharp over the
+  // blurred world, like a book's pages.
+  if (cfg.separate_ui && cur_ui_ && map_open() && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
       st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
     s.ui = true;
 
@@ -1961,7 +1975,7 @@ void Renderer::compose() {
     ctx_->Unmap(cb_present_.Get(), 0);
   }
   ID3D11ShaderResourceView* color = post ? post_srv_.Get() : scene_srv_.Get();
-  if (journal_live_) color = journal_dof(color);
+  if (journal_live_ || (config().separate_ui && map_open())) color = journal_dof(color);
   ID3D11ShaderResourceView* scene = taa_resolve(color);
   last_world_srv_ = scene;
   // Sharpening only on the TAA result at output size (InternalScale 1).

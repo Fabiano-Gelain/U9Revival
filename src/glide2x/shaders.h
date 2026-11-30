@@ -2960,12 +2960,13 @@ float4 ps_taa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   return float4((cur * wc + h * wh) / (wc + wh), 1);
 }
 )hlsl" R"hlsl(
-// Depth of field behind the open journal (journal_live.cpp): a golden-angle disk blur of the world
-// whose radius grows with the world's view depth (jdof.z near .. jdof.w far, from the copy in
-// p_world_depth); the book (NO_FX mark in the live depth) stays sharp and is left out of the blur so
-// its colors do not bleed into the background. jdof.x: full radius in pixels, jdof.y: darkening.
-// The gumps behind the book (HUD, backpack: jdof_ui, premultiplied, at output size jdof2.xy x the
-// scene, drawn when jdof2.z) are put over the world first and blurred with it, at the full radius.
+// Background blur behind an open book (journal, spellbook, readable books: all the journal class,
+// journal_live.cpp): one golden-angle disk blur of the same radius over everything but the book, so
+// the world and the gumps behind it (HUD, backpack: jdof_ui, premultiplied, at output size jdof2.xy x
+// the scene, drawn when jdof2.z, put over the world first) read as one uniformly blurred layer. A
+// depth-ramped radius left the near ground sharp next to a blurred HUD (user 2026-11-30, d3d11_971).
+// The book (NO_FX mark in the live depth) stays sharp and is left out of the samples so its colors do
+// not bleed into the background. jdof.x: radius in pixels, jdof.y: darkening.
 cbuffer JournalDof : register(b10) {
   float4 jdof;
   float4 jdof2;
@@ -2991,9 +2992,7 @@ float4 ps_journal_dof(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
   int2 p = int2(pos.xy);
   if (jdof_book(p)) return float4(p_src.Load(int3(p, 0)).rgb, 1);
   float3 c = jdof_color(p);
-  float vd = view_depth_v(depth_world(p));
-  float rad = jdof.x * (vd > 0.0 ? smoothstep(jdof.z, jdof.w, vd) : 1.0);  // 0: sky, fully blurred.
-  if (jdof_bg_ui(p).a > 0.01) rad = jdof.x;
+  float rad = jdof.x;
   if (rad < 0.5) return float4(c * (1.0 - jdof.y), 1);
   uint w, h;
   p_src.GetDimensions(w, h);

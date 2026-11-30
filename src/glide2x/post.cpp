@@ -1479,9 +1479,8 @@ ID3D11ShaderResourceView* Renderer::journal_dof(ID3D11ShaderResourceView* color)
       return color;
     }
   }
-  // Lighter on the nearest ground, full blur from 1500 (6 px uniform was too heavy, 3 px from 300..3000 too weak; user 2026-11-29).
   // jdof2: scale from the scene to the background UI layer (output size), and whether it was drawn.
-  const float k[8] = {cfg.journal_blur * float(sd.Height) / 1080.0f, cfg.journal_dim, 150.0f, 1500.0f,
+  const float k[8] = {cfg.journal_blur * float(sd.Height) / 1080.0f, cfg.journal_dim, 0, 0,
                       float(scene_w_) / float(sd.Width), float(scene_h_) / float(sd.Height), ui_bg_used_ ? 1.0f : 0.0f, 0};
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_jdof_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return color;
@@ -1495,16 +1494,13 @@ ID3D11ShaderResourceView* Renderer::journal_dof(ID3D11ShaderResourceView* color)
   ctx_->VSSetShader(vs_present_.Get(), nullptr, 0);
   ctx_->PSSetShader(msaa_ > 1 ? ps_journal_dof_ms_.Get() : ps_journal_dof_.Get(), nullptr, 0);
   ctx_->PSSetConstantBuffers(10, 1, cb_jdof_.GetAddressOf());
-  ctx_->PSSetConstantBuffers(5, 1, cb_post_.GetAddressOf());  // This frame's view constants (depth decode).
   ctx_->PSSetShaderResources(11, 1, &color);
   ctx_->PSSetShaderResources(6, 1, depth_srv_.GetAddressOf());
-  ctx_->PSSetShaderResources(37, 1, world_depth_srv_.GetAddressOf());
   ctx_->PSSetShaderResources(41, 1, ui_bg_srv_.GetAddressOf());
   ctx_->Draw(3, 0);
   ID3D11ShaderResourceView* none = nullptr;
   ctx_->PSSetShaderResources(11, 1, &none);
   ctx_->PSSetShaderResources(6, 1, &none);
-  ctx_->PSSetShaderResources(37, 1, &none);
   ctx_->PSSetShaderResources(41, 1, &none);
   pipeline_bound_ = false;
   return jdof_srv_.Get();

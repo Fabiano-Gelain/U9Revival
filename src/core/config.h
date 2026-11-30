@@ -33,7 +33,7 @@ struct Config {
   bool taa = true;
   float taa_history = 0.94f;  // [Graphics] TaaHistory: history weight on a still image (0.5..0.97; up to 0.08 less in motion).
   bool journal_live = true;   // [Post] JournalLive: the live (paused) world behind the open journal instead of its capture.
-  float journal_blur = 5.0f;  // [Post] JournalBlur: depth-of-field blur radius behind the journal, pixels at 1080p (0 = off).
+  float journal_blur = 5.0f;  // [Post] JournalBlur: blur radius behind an open book, the same everywhere, pixels at 1080p (0 = off).
   float journal_dim = 0.15f;  // [Post] JournalDim: darkening of the world behind the journal (0..1).
   float taa_sharpen = 0.5f;  // [Graphics] TaaSharpen: contrast-adaptive sharpening of the TAA result (0 = off..1).
   // Hor+ widescreen: the game's viewport width follows the display aspect at the 4:3 vertical FOV.
