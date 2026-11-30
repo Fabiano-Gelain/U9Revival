@@ -192,6 +192,10 @@ struct Config {
   // [Debug] InterpVerify (M17): 1 = replay the tick's world draws at its own camera and diff with the
   // engine's scene; 2 = replay at the previous tick's camera and diff with the previous engine scene.
   int interp_verify = 0;
+  bool trace_anim = false;  // [Debug] TraceAnim: texture-frame animation rates (anim.cpp).
+  // [Graphics] AnimationRateFix: texture-frame animations (spells, fire, water) at their nominal
+  // 15 fps instead of 12.5 (anim.cpp).
+  bool animation_rate_fix = true;
   // [Debug] InterpShow: -1 off; 0..100 = show the replay at that interpolation percent between the
   // previous and the current tick instead of the engine-drawn scene (one frame per tick).
   int interp_show = -1;

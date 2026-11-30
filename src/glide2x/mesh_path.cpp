@@ -16,6 +16,7 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/anim.h"
 #include "glide2x/frame_trace.h"
 #include "glide2x/gpu_mesh.h"
 #include "glide2x/gpu_water.h"
@@ -370,6 +371,7 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
         const uint8_t* ti_info = at<uint8_t*>(r, kRTexInfo);
         const bool textured = at<uint32_t>(r, kRFlags) & kFlagTextured;
         const int64_t q0 = g_timing ? qpc() : 0;
+        anim::note_path(geo, group, 0);
         rd.res_push(res_base + at<uint16_t>(group, 8), count, res_inst,
                     textured ? float(at<uint32_t>(ti_info, 0x24)) : 0.0f, textured ? float(at<uint32_t>(ti_info, 0x28)) : 0.0f);
         if (g_timing) g_push_q += qpc() - q0;
@@ -379,6 +381,8 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
       }
     }
     const uint8_t* tri = tris + uint32_t(at<uint16_t>(group, 8)) * 0x60;
+    bool path_noted = res_base == gpu_mesh::kNone;
+    if (path_noted && count) anim::note_path(geo, group, 1);
     for (uint32_t ti = 0; ti < count; ++ti, tri += 0x60) {
       const uint8_t* face = at<uint8_t*>(tri, 0x5c);
       const uint32_t face_flags = at<uint32_t>(face, 0x54);
@@ -412,6 +416,10 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
       // 0x588290 rejects a triangle with no vertex within the far plane.
       if (why == kTriFast && v[0].d > far_d && v[1].d > far_d && v[2].d > far_d) why = kTriFar;
       ++g_tri_reason[why];
+      if (!path_noted) {
+        anim::note_path(geo, group, 2 + int(why));
+        path_noted = true;
+      }
       if (why == kTriFar) continue;
       if (why == kTriFast) {
         const uint8_t* ti_info = at<uint8_t*>(r, kRTexInfo);
