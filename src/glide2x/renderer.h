@@ -976,6 +976,7 @@ class Renderer {
 };
 
 Renderer& renderer();
-bool key_down_in_game(int code);  // Hotkey code held (core/hotkey.h), u9.exe in the foreground.
+bool key_down_in_game(int code);
+bool map_open();  // The world map (modal gump vtable 0x7539b0) is open.  // Hotkey code held (core/hotkey.h), u9.exe in the foreground.
 
 }  // namespace u9r::glide

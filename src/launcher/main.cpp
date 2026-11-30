@@ -49,8 +49,11 @@ std::wstring g_dir, g_ini, g_options;
 HWND g_hwnd = nullptr;
 ID3D11Device* g_device = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
-IDXGISwapChain* g_swap = nullptr;
+// Offscreen target + CPU copy instead of a swap chain (see present()).
+ID3D11Texture2D* g_target = nullptr;
+ID3D11Texture2D* g_staging = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
+UINT g_target_w = 0, g_target_h = 0;
 UINT g_resize_w = 0, g_resize_h = 0, g_pending_dpi = 0;
 float g_scale = 1.0f;
 
@@ -83,36 +86,74 @@ float px(float v) { return v * g_scale; }
 // ---------------------------------------------------------------------------------------------
 // D3D11 and fonts
 
-void create_rtv() {
-  ID3D11Texture2D* back = nullptr;
-  g_swap->GetBuffer(0, IID_PPV_ARGS(&back));
-  g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
-  back->Release();
+void release_targets() {
+  if (g_rtv) g_rtv->Release(), g_rtv = nullptr;
+  if (g_target) g_target->Release(), g_target = nullptr;
+  if (g_staging) g_staging->Release(), g_staging = nullptr;
 }
 
+// BGRA so the mapped rows are a top-down 32-bit DIB as they are.
+bool create_targets(UINT w, UINT h) {
+  release_targets();
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = std::max(w, 1u);
+  td.Height = std::max(h, 1u);
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  if (FAILED(g_device->CreateTexture2D(&td, nullptr, &g_target)) ||
+      FAILED(g_device->CreateRenderTargetView(g_target, nullptr, &g_rtv)))
+    return false;
+  td.BindFlags = 0;
+  td.Usage = D3D11_USAGE_STAGING;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (FAILED(g_device->CreateTexture2D(&td, nullptr, &g_staging))) return false;
+  g_target_w = td.Width, g_target_h = td.Height;
+  return true;
+}
+
+// No DXGI swap chain: Steam starts the launcher, injects its overlay into it and hooks
+// IDXGISwapChain::Present, so a swap chain made the overlay (and its notification) appear on the
+// launcher instead of only in the game (user 2026-11-30). The frame is read back and drawn with GDI,
+// which the overlay leaves alone; the game, started as a child, still gets the overlay.
 bool create_device(HWND w) {
-  DXGI_SWAP_CHAIN_DESC sd{};
-  sd.BufferCount = 2;
-  sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-  sd.OutputWindow = w;
-  sd.SampleDesc.Count = 1;
-  sd.Windowed = TRUE;
-  sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
   for (D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
-    if (SUCCEEDED(D3D11CreateDeviceAndSwapChain(nullptr, type, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_swap,
-                                                &g_device, nullptr, &g_ctx))) {
-      create_rtv();
-      return true;
+    if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &g_device, nullptr,
+                                    &g_ctx))) {
+      RECT rc{};
+      GetClientRect(w, &rc);
+      if (create_targets(UINT(rc.right - rc.left), UINT(rc.bottom - rc.top))) return true;
+      release_targets();
+      g_ctx->Release(), g_ctx = nullptr;
+      g_device->Release(), g_device = nullptr;
     }
   }
   return false;
 }
 
+void present() {
+  g_ctx->CopyResource(g_staging, g_target);
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(g_ctx->Map(g_staging, 0, D3D11_MAP_READ, 0, &m))) {
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = LONG(m.RowPitch / 4);
+    bi.bmiHeader.biHeight = -LONG(g_target_h);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC dc = GetDC(g_hwnd);
+    SetDIBitsToDevice(dc, 0, 0, g_target_w, g_target_h, 0, 0, 0, g_target_h, m.pData, &bi, DIB_RGB_COLORS);
+    ReleaseDC(g_hwnd, dc);
+    g_ctx->Unmap(g_staging, 0);
+  }
+  DwmFlush();  // one frame per compositor refresh, as Present(1) did
+}
+
 void destroy_device() {
-  if (g_rtv) g_rtv->Release(), g_rtv = nullptr;
-  if (g_swap) g_swap->Release(), g_swap = nullptr;
+  release_targets();
   if (g_ctx) g_ctx->Release(), g_ctx = nullptr;
   if (g_device) g_device->Release(), g_device = nullptr;
 }
@@ -931,6 +972,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   }
   if (ImGui_ImplWin32_WndProcHandler(w, msg, wp, lp)) return 1;
   switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;  // every frame covers the whole client area
     case WM_SIZE:
       if (wp != SIZE_MINIMIZED) g_resize_w = LOWORD(lp), g_resize_h = HIWORD(lp);
       return 0;
@@ -1033,10 +1076,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
     }
     if (GetForegroundWindow() != g_hwnd) MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
     if (g_resize_w && g_resize_h) {
-      g_rtv->Release();
-      g_rtv = nullptr;
-      g_swap->ResizeBuffers(0, g_resize_w, g_resize_h, DXGI_FORMAT_UNKNOWN, 0);
-      create_rtv();
+      if (g_resize_w != g_target_w || g_resize_h != g_target_h) create_targets(g_resize_w, g_resize_h);
       g_resize_w = g_resize_h = 0;
     }
     if (g_pending_dpi) {
@@ -1052,7 +1092,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
     g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
     g_ctx->ClearRenderTargetView(g_rtv, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    g_swap->Present(1, 0);
+    present();
     if (action == Action::Play && (game = start_game()) != nullptr) running = false;
   }
 

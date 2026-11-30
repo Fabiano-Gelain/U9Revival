@@ -50,6 +50,50 @@ void __fastcall layer_draw(void* self, void* edx, void* cam, int layer) {
   r.set_ui_background(false);
 }
 
+// World map (normal camera branch, layer calls 0x561e9f / 0x561ead): the node holding the map's own
+// sprite stays sharp; every other layer 0 node (HUD bars, ankh, heart, still in the layer lists) goes
+// to the blurred background layer, like the HUD behind a book. Layer 1 (cursor) stays sharp. The
+// node loop of 0x508ed0 is marked at 0x508f6a (ebx = node). Nodes are 0x51c-byte list entries made
+// by 0x508d50 holding the sprite at +8; the gump's sprite is its cache (+0x50) field +0x10, i.e.
+// *(modal + 0x60) (map frame dump 2026-11-30: the map tiles came from the last node, not from a
+// node equal to that sprite).
+bool g_map_layer0 = false;
+
+void __fastcall world_layer_draw(void* self, void* edx, void* cam, int layer) {
+  auto& r = glide::renderer();
+  g_map_layer0 = layer == 0 && glide::map_open();
+  if (r.dump_active()) r.dump_note("world UI layer %d (map %d)", layer, glide::map_open() ? 1 : 0);
+  reinterpret_cast<LayerFn>(kLayerDraw)(self, edx, cam, layer);
+  g_map_layer0 = false;
+  r.set_ui_background(false);
+}
+
+void __cdecl layer_node(const uint8_t* node) {
+  if (!g_map_layer0) return;
+  const auto* modal = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x1325a58));
+  const void* map_node = modal ? *reinterpret_cast<void* const*>(modal + 0x60) : nullptr;
+  auto& r = glide::renderer();
+  if (r.dump_active()) {
+    const auto* c = modal ? reinterpret_cast<const uint32_t*>(modal + 0x50) : nullptr;
+    r.dump_note("layer 0 node %p sprite %p flags %x (modal %p +0x50: %x %x %x %x, +0x60 %p)", node,
+                *reinterpret_cast<void* const*>(node + 8), *reinterpret_cast<const uint32_t*>(node + 0x510), modal,
+                c ? c[0] : 0, c ? c[1] : 0, c ? c[2] : 0, c ? c[3] : 0, map_node);
+  }
+  r.set_ui_background(*reinterpret_cast<void* const*>(node + 8) != map_node);
+}
+
+__declspec(naked) void node_stub() {
+  __asm {
+    pushad
+    push ebx  // sprite node
+    call layer_node
+    add esp, 4
+    popad
+    mov eax, dword ptr [ebx + 0x510]
+    ret
+  }
+}
+
 // Cursor / mouse-look mode ([[0x850228]+0xc8]+8: 1 = cursor; set by 0x51c0e0 thiscall(value) ret 4):
 // every change is logged with its callers, to find what leaves cursor mode after a book closes from it
 // (RE_NOTES "Camera after closing a book").
@@ -141,6 +185,15 @@ void install() {
   static const uint8_t k_layer0[] = {0xe8, 0xcd, 0x70, 0xfa, 0xff}, k_layer1[] = {0xe8, 0x75, 0x70, 0xfa, 0xff};
   call_to(0x561dfe, reinterpret_cast<const void*>(&layer_draw), k_layer0, "journal UI layer 0 (0x561dfe, journal live)");
   call_to(0x561e56, reinterpret_cast<const void*>(&layer_draw), k_layer1, "journal UI layer 1 (0x561e56, journal live)");
+  static const uint8_t k_wlayer0[] = {0xe8, 0x2c, 0x70, 0xfa, 0xff}, k_wlayer1[] = {0xe8, 0x1e, 0x70, 0xfa, 0xff};
+  if (call_to(0x561e9f, reinterpret_cast<const void*>(&world_layer_draw), k_wlayer0, "world UI layer 0 (0x561e9f, map blur)") &&
+      call_to(0x561ead, reinterpret_cast<const void*>(&world_layer_draw), k_wlayer1, "world UI layer 1 (0x561ead, map blur)")) {
+    static const uint8_t k_node[] = {0x8b, 0x83, 0x10, 0x05, 0x00, 0x00};
+    uint8_t c[6] = {0xe8, 0, 0, 0, 0, 0x90};
+    const int32_t rel = int32_t(reinterpret_cast<uintptr_t>(&node_stub) - (0x508f6a + 5));
+    std::memcpy(c + 1, &rel, 4);
+    hook::patch(0x508f6a, k_node, c, "UI layer sprite node (0x508f6a, map blur)");
+  }
   static const uint8_t k_set_mode[] = {0x8b, 0x54, 0x24, 0x04, 0x8b, 0x41, 0x08};
   hook::install(0x51c0e0, k_set_mode, &set_mode, &orig_set_mode, "input mode setter (0x51c0e0, mode log)");
   U9R_LOG("journal live: hook on, JournalLive %d (blur %.1f px at 1080p, dim %.2f)", config().journal_live ? 1 : 0,

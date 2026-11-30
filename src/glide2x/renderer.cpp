@@ -94,8 +94,9 @@ bool key_down_in_game(int code) { return hotkey_held(code); }
 // The world map is a modal gump (vtable 0x7539b0, ctors 0x5cff50 / 0x5d00f0) that, unlike the books
 // (journal class), takes no capture: the camera keeps its normal branch, so the paused world is drawn
 // as usual around and behind it. Its ctor sets [0x13259c8], and 0x5cfce0 then submits only the modal
-// gump's sprite, so while it is open every plain-alpha UI-plane draw is the map or the cursor.
-static bool map_open() {
+// gump's sprite (the HUD bars still show: their sprites stay in the camera layer lists, user shot
+// 2026-11-30). journal_live.cpp routes them to the blurred background layer by sprite node.
+bool map_open() {
   const auto* modal = *reinterpret_cast<const uintptr_t* const*>(uintptr_t(0x1325a58));
   return modal && *modal == 0x7539b0;
 }
@@ -783,11 +784,11 @@ void Renderer::snapshot() {
          st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA;
   // Behind the open journal the HUD sprites (camera UI layer 0, no depth write) belong to the blurred
   // background UI layer, not to the scene (journal_live.cpp).
-  if (cfg.separate_ui && cur_ui_ && ui_bg_ && journal_live_ && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
+  if (cfg.separate_ui && cur_ui_ && ui_bg_ && (journal_live_ || map_open()) && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
       st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
     s.ui = true;
   // With the world map open its sprite (camera UI layer 0, no depth write) stays sharp over the
-  // blurred world, like a book's pages.
+  // blurred world, like a book's pages; the other layer 0 sprites go to the background (ui_bg_).
   if (cfg.separate_ui && cur_ui_ && map_open() && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
       st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
     s.ui = true;
@@ -1099,7 +1100,7 @@ void Renderer::flush_verts() {
     if (snap_.uw_surface) {
       // Not drawn (see snapshot()).
     } else if (snap_.ui) {
-      const bool bg = ui_bg_ && journal_live_ && ui_bg_rtv_;
+      const bool bg = ui_bg_ && (journal_live_ || map_open()) && ui_bg_rtv_;
       if (bg) ui_bg_used_ = true;
       bind_target(bg ? 4 : 2);
       set_om(ui_blend, no_depth_.Get());
@@ -2225,6 +2226,11 @@ void Renderer::dump_poll() {
     dump_.clear();
   }
   bool key = key_down_in_game(config().frame_dump_key);
+  // TraceJournal: one dump on the 10th frame of each world map opening (any key closes the map, so
+  // the dump key cannot be used while it is open).
+  static unsigned map_frames = 0;
+  map_frames = map_open() ? map_frames + 1 : 0;
+  if (config().trace_journal && map_frames == 10) key = true;
   if (key && !dump_key_down_) {
     camera::dump_state();
     dump_active_ = true;
