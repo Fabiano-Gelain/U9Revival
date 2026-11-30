@@ -10,6 +10,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/renderer.h"
 
 namespace u9r::glide {
 namespace {
@@ -139,8 +140,8 @@ void capture() {
   bool ok = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
             write_bmp(file, static_cast<const uint8_t*>(m.pData), m.RowPitch, desc.Width, desc.Height);
   ctx->Unmap(staging.Get(), 0);
-  U9R_LOG("screenshot: %s %ls (%ux%u, format %d)", ok ? "saved" : "FAILED", file.c_str(), desc.Width, desc.Height,
-          desc.Format);
+  U9R_LOG("screenshot: %s %ls (%ux%u, format %d, camera %.0f below the water)", ok ? "saved" : "FAILED", file.c_str(),
+          desc.Width, desc.Height, desc.Format, renderer().camera_water_depth());
   if (ok) MessageBeep(MB_OK);
 }
 

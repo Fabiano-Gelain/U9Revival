@@ -24,7 +24,6 @@ void apply_preset(Config& c) {
   c.gi = high ? 1.5f : 0.0f;
   c.reflections = low ? 0.0f : 1.0f;
   c.underwater_caustics = low ? 0.0f : 1.0f;
-  c.underwater_rays = low ? 0.0f : 1.0f;
 }
 
 // [Post] tuning values, re-read in game by reload_post_config.
@@ -146,8 +145,6 @@ void load_post(Config& c, const wchar_t* path) {
   c.underwater_absorption = std::clamp(float(_wtof(buf)), 0.0f, 4.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterCaustics", L"1", buf, MAX_PATH, path);
   c.underwater_caustics = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
-  GetPrivateProfileStringW(L"Post", L"UnderwaterRays", L"1", buf, MAX_PATH, path);
-  c.underwater_rays = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   c.reflection_scale = std::clamp(int(GetPrivateProfileIntW(L"Post", L"ReflectionScale", 1, path)), 1, 2);
   GetPrivateProfileStringW(L"Post", L"WaterRipples", L"1", buf, MAX_PATH, path);
   c.water_ripples = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
@@ -155,6 +152,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.underwater_bubbles = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"3500", buf, MAX_PATH, path);
   c.underwater_visibility = std::clamp(float(_wtof(buf)), 0.0f, 20000.0f);
+  c.underwater_surface = std::clamp(int(GetPrivateProfileIntW(L"Post", L"UnderwaterSurface", 2, path)), 0, 2);
   apply_preset(c);
 }
 

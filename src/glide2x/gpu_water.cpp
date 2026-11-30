@@ -563,31 +563,22 @@ void contact_log(uint8_t* hself) {
   if (near_n) U9R_LOG("water contact actors: %d of %d drawn near the surface:%s", near_n, g_nactors, line);
 }
 
-// Interaction rings (WaterRipples, shaders.h ring_wave): an actor's body crosses the surface while
+// Interaction sources (WaterRipples, water_sim.cpp): an actor's body crosses the surface while
 // -1.6 x radius < z - water < 45 (contact log 2026-11-19: Avatar r 102 wading -14..-34, swimming at
-// the surface ~-26, diving below -300, ashore +80). Moving, it drops a ring every 40 units travelled,
-// stronger with speed (swimming ~90 units/s); still in the water, a faint one every 1.2 s.
+// the surface ~-26, diving below -300, ashore +80; the position is not at the soles). Each one sends its
+// displacement now and as last sent, so the sim injects only the change: moving pushes water ahead and
+// returns it behind, entering or leaving makes a splash, and a slow bob makes faint rings while still.
 struct Track {
   const uint8_t* obj;
   float pos[3];
-  float travelled;
-  double last_emit;
+  float sent[4];  // x, y, radius, weight as last sent to the sim.
+  float phase;
   uint32_t seen;
 };
 Track g_tracks[32];
-float g_rings[Renderer::kWaterRings][4];
-int g_ring_next = 0, g_ring_n = 0;
-uint32_t g_ring_frame = 0, g_rings_emitted = 0, g_ring_contacts = 0;
+uint32_t g_ring_frame = 0, g_ring_contacts = 0, g_ring_sent = 0;
 DWORD g_ring_log = 0;
 double g_ring_prev_t = -1.0;
-
-void emit_ring(const float p[3], float amp, double now_t) {
-  ++g_rings_emitted;
-  float* r = g_rings[g_ring_next];
-  r[0] = p[0], r[1] = p[1], r[2] = float(now_t), r[3] = amp;
-  g_ring_next = (g_ring_next + 1) % Renderer::kWaterRings;
-  g_ring_n = std::min(g_ring_n + 1, Renderer::kWaterRings);
-}
 
 // Air bubbles (UnderwaterBubbles, shaders.h uw_apply): from the Avatar (type 0) while fully under
 // water (z - water < -1.6 x radius; contact log 2026-11-19: diving goes below -300, swimming at the
@@ -694,54 +685,55 @@ void update_rings(uint8_t* hself) {
   ++g_ring_frame;
   if (GetTickCount() - g_ring_log >= 2000) {
     g_ring_log = GetTickCount();
-    if (g_ring_contacts || g_rings_emitted)
-      U9R_LOG("water rings: %u actor-frames in contact, %u rings emitted in 2 s, %d in the buffer", g_ring_contacts,
-              g_rings_emitted, g_ring_n);
-    g_ring_contacts = g_rings_emitted = 0;
+    if (g_ring_contacts)
+      U9R_LOG("water sources: %u actor-frames in contact, %u sent in 2 s", g_ring_contacts, g_ring_sent);
+    g_ring_contacts = g_ring_sent = 0;
   }
+  float out[Renderer::kWaterSources][8];
+  int n = 0;
   for (int i = 0; i < g_nactors; ++i) {
     const auto* obj = static_cast<const uint8_t*>(g_actors[i]);
     float p[3], r;
     uint16_t type;
     if (!contact_read(obj, p, r, type)) continue;
+    const float rel = p[2] - kWaterHeight(hself, nullptr, p[0], p[1]);
+    // Cross-section at the surface: the game radius bounds the whole figure (Avatar 102), the torso is
+    // ~0.28 of it; only the legs while wading. Weight in units of height, fading in from 45 above (feet
+    // in the water) and out once the body is fully under (no surface crossing left).
+    float R = std::clamp(0.28f * r, 10.0f, 40.0f);
+    if (rel > 0.0f) R *= 0.6f;
+    const float in = std::clamp((45.0f - rel) / 55.0f, 0.0f, 1.0f);
+    const float out_w = std::clamp((rel + 1.6f * r) / (0.4f * r), 0.0f, 1.0f);
     Track* tr = nullptr;
     for (Track& t : g_tracks)
       if (t.obj == obj) tr = &t;
+    const bool fresh = !tr;
     if (!tr) {
       // Reuse the slot seen longest ago.
       tr = &g_tracks[0];
       for (Track& t : g_tracks)
         if (t.seen < tr->seen) tr = &t;
-      *tr = Track{obj, {p[0], p[1], p[2]}, 0.0f, now_t, g_ring_frame};
-      continue;
+      *tr = Track{obj, {p[0], p[1], p[2]}, {}, rnd() * 6.2831853f, g_ring_frame};
     }
     const float dx = p[0] - tr->pos[0], dy = p[1] - tr->pos[1];
-    const float step = std::sqrt(dx * dx + dy * dy);
+    const bool jump = fresh || g_ring_frame - tr->seen > 2 || dx * dx + dy * dy > 200.0f * 200.0f;
     std::memcpy(tr->pos, p, 12);
-    const bool gap = g_ring_frame - tr->seen > 2;
     tr->seen = g_ring_frame;
-    const float rel = p[2] - kWaterHeight(hself, nullptr, p[0], p[1]);
-    // The position is not at the soles: with only the feet in the water it reads 12..42 above the
-    // surface, ashore 64 and more (contact log 2026-11-19). Contact up to 45 above, weaker when shallow.
-    if (gap || step > 200.0f || !(rel < 45.0f && rel > -1.6f * r)) {
-      tr->travelled = 0.0f;
-      continue;
-    }
+    const float bob = 1.0f + 0.06f * std::sin(float(now_t) * 3.8f + tr->phase);
+    const float cur[4] = {p[0], p[1], R, 0.35f * R * in * out_w * bob};
+    // Appearing, teleporting or after a gap: no injection (the change is not a real motion).
+    if (jump) std::memcpy(tr->sent, cur, 16);
+    if (cur[3] <= 0.0f && tr->sent[3] <= 0.0f) continue;
     ++g_ring_contacts;
-    tr->travelled += step;
-    double since = now_t - tr->last_emit;
-    if (since < 0.0) since += 3600.0;
-    const float speed = dt > 0.0 ? float(step / dt) : 0.0f;
-    const float wet = rel > 0.0f ? 1.0f - 0.6f * rel / 45.0f : 1.0f;
-    if (tr->travelled >= 40.0f) {
-      emit_ring(p, std::clamp(0.3f + speed / 120.0f, 0.3f, 1.0f) * std::clamp(r / 100.0f, 0.4f, 1.2f) * wet, now_t);
-      tr->travelled = 0.0f, tr->last_emit = now_t;
-    } else if (since >= 1.2) {
-      emit_ring(p, 0.25f * std::clamp(r / 100.0f, 0.4f, 1.2f) * wet, now_t);
-      tr->last_emit = now_t;
+    if (n < Renderer::kWaterSources) {
+      std::memcpy(out[n], cur, 16);
+      std::memcpy(out[n] + 4, tr->sent, 16);
+      ++n;
+      ++g_ring_sent;
+      std::memcpy(tr->sent, cur, 16);
     }
   }
-  glide::renderer().set_water_rings(g_rings, g_ring_n);
+  glide::renderer().set_water_sources(out, n);
 }
 
 uint64_t __fastcall draw_objects(void* cam, void* edx) {
@@ -762,9 +754,13 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
     const float* cp = reinterpret_cast<const float*>(static_cast<uint8_t*>(cam) + 0xc4);
     const float h = kWaterHeight(at<uint8_t*>(ctl, 0xcc), nullptr, cp[0], cp[1]);
     const bool under = cp[2] < h;
-    if (under != glide::renderer().underwater() && config().trace_post)
-      U9R_LOG("post: camera %s water (z %.1f, water height %.1f)", under ? "under" : "above", cp[2], h);
-    glide::renderer().set_underwater(under, h);
+    // The engine animates its surface mesh by amplitude (0x4e1210) x wave table 0x91afe0 (as its own
+    // under water test 0x434390 does); uw_apply needs it to tell the surface from things under it.
+    const float amp = std::fabs(kWaterAmplitude(at<uint8_t*>(ctl, 0xcc), nullptr, cp[0], cp[1]));
+    if (under != glide::renderer().underwater())
+      U9R_LOG("post: camera %s water (z %.1f, water height %.1f, wave amplitude %.1f)", under ? "under" : "above",
+              cp[2], h, amp);
+    glide::renderer().set_underwater(under, h, cp[2], amp);
   }
   glide::renderer().world_begin();
   const uint64_t r = g_prev_draw_objects(cam, edx);

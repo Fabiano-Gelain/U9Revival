@@ -682,9 +682,9 @@ cbuffer Post : register(b5) {
   float4 p_ssr;     // x: reflection strength (0 = off), y: max ray length (world), z: sky mip, w: sun glint
   float4 p_ssr2;    // x: target px per reflection px, yz: reflection size, w: time (s)
   float4 p_cam;     // xyz: camera world position
-  float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: light shafts
+  float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
-  float4 p_uw3;     // x: sun strength (0 at night), y: visibility (view distance fully hazed, 0 = off), z: unused
+  float4 p_uw3;     // x: sun strength (0 at night), y: visibility deep (view distance fully hazed, 0 = off), z: visibility at the surface, w: UnderwaterSurface
   float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in world units, depth 0..1)
   float4 p_sh;      // x: darkening (0 = off), y: shadow-map texel (uv), z: fade start (camera depth), w: filter radius (texels)
   float4 p_sh_dir;  // xyz: direction to the sun (camera space), w: fade end (camera depth, where objects start fading)
@@ -696,9 +696,9 @@ cbuffer Post : register(b5) {
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale, z: deferred water drawn (t38/t39), w: water shading (WaterLook 2)
   float4 p_wat;     // x: WaterClarity (absorption scale), y: refraction strength, z: refraction path cap, w: path where the water fully appears
   float4 p_wat2;    // x: GiBlend (1 multiply, 0 screen), z: ShoreSoft; yw unused
-  float4 p_uw4;     // xyz: the engine's ambient 0..1 under water (uw_apply relighting)
-  float4 p_ring[16];  // Interaction rings (gpu_water.cpp): xy world center, z birth (p_ssr2.w clock), w amplitude
-  float4 p_ring_info; // x: ring count (0 = WaterRipples off), y: WaterRipples strength
+  float4 p_uw4;     // xyz: the engine's ambient 0..1 under water (uw_apply relighting), w: surface wave amplitude
+  float4 p_ws;        // Interaction sim (water_sim.cpp): xy domain origin (world), z 1 / texel, w 1 / texels across
+  float4 p_ring_info; // x: 1 = sim fields bound (t42, t43; 0 = WaterRipples off), y: WaterRipples strength
   float4 p_bubble[32];  // Air bubbles (gpu_water.cpp): xyz world, w radius
   float4 p_bubble_info; // x: count (0 = none / off), y: UnderwaterBubbles strength
 };
@@ -1148,42 +1148,25 @@ float ao_at(int2 p) {
 }
 
 )hlsl" R"hlsl(
-// Interaction rings (WaterRipples): a short wave packet travelling out from where a character
-// crosses the surface, fading with age and spreading. ring_wave returns (slope xy, divergence, crest):
-// crest is the positive half of the wave, for the bright ring lines (slopes alone barely show at the
-// steep follow-camera view, where Fresnel is ~3%: "os ripples nem aparecem", 2026-11-19).
-static const float RING_SPEED = 70.0, RING_K = 6.2831853 / 50.0, RING_SIGMA = 45.0;
-float4 ring_wave(float2 w, float t, float fp) {
-  float2 g = 0;
-  float dv = 0, crest = 0;
-  float fade = saturate((50.0 - 4.0 * fp) / (4.0 * fp));
-  if (p_ring_info.x <= 0.0 || fade <= 0.0) return 0;
-  [loop] for (int i = 0; i < (int)p_ring_info.x; ++i) {
-    float4 r = p_ring[i];
-    float age = t - r.z;
-    if (age < 0.0) age += 3600.0;
-    if (age > 3.5) continue;
-    float2 dvec = w - r.xy;
-    float dist = length(dvec);
-    float R = 20.0 + RING_SPEED * age;
-    float u = dist - R;
-    if (abs(u) > 3.0 * RING_SIGMA || dist < 1e-3) continue;
-    float env = exp(-u * u / (RING_SIGMA * RING_SIGMA));
-    float A = 0.22 * r.w * p_ring_info.y * fade * exp(-age / 1.0) * sqrt(40.0 / (R + 40.0));
-    float f = A * sin(RING_K * u) * env;
-    float fd = A * env * (RING_K * cos(RING_K * u) - 2.0 * u / (RING_SIGMA * RING_SIGMA) * sin(RING_K * u));
-    g += dvec / dist * f;
-    dv += fd + f / max(dist, 10.0);
-    crest += max(f, 0.0);
-  }
-  return float4(g, dv, crest * 4.0);
+// Interaction waves (WaterRipples): the spectral sim around the camera (water_sim.cpp), sampled at
+// world xy: slope xy, laplacian (the slope's divergence), height. Faded out toward the domain edge and
+// once a pixel spans several texels (fp: world size of one pixel along the surface).
+Texture2D<float2> p_ws_slope : register(t42);
+Texture2D<float2> p_ws_aux : register(t43);
+float4 sim_wave(float2 w, float fp) {
+  if (p_ring_info.x <= 0.0) return 0;
+  float2 uv = ((w - p_ws.xy) * p_ws.z + 0.5) * p_ws.w;
+  float2 e = abs(uv - 0.5);
+  float fade = saturate((0.5 - max(e.x, e.y)) * 10.0) * saturate((16.0 - fp) / 8.0);
+  if (fade <= 0.0) return 0;
+  return float4(p_ws_slope.SampleLevel(p_lin_smp, uv, 0), p_ws_aux.SampleLevel(p_lin_smp, uv, 0)) * fade;
 }
 
 // Ripples: slope of world-anchored travelling sine waves (wavelengths ~40-330 units). Each wave
 // fades out once it is under ~4 reflection pixels long on screen (fp: world size of one pixel along
 // the surface), like a texture mip: at a grazing angle far away the waves only produced a regular
 // moire (user 2026-11-14).
-// The interaction rings add to it.
+// The interaction waves add to it.
 float2 ripple_slope(float2 w, float t, float fp) {
   const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
                          float2(0.28, -0.96), float2(-0.94, 0.33)};
@@ -1195,11 +1178,42 @@ float2 ripple_slope(float2 w, float t, float fp) {
     float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
     g += dir[i] * (0.055 * fade * cos(dot(dir[i], w) * k + t * spd[i]));
   }
-  return g + ring_wave(w, t, fp).xy;
+  return g + sim_wave(w, fp).xy;
 }
-float ring_crest(float2 w, float t, float fp) {
-  return saturate(ring_wave(w, t, fp).w);
+// Slope variance the pixel no longer resolves (waves faded out by ripple_slope / sim_wave at this
+// footprint): it widens the sun's specular lobe instead of aliasing into sparkle (as LEAN mapping).
+float ripple_var(float fp) {
+  const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
+  float v = 0.0;
+  [unroll] for (int i = 0; i < 6; ++i) {
+    float lost = 0.055 * (1.0 - saturate((len[i] - 4.0 * fp) / (4.0 * fp)));
+    v += 0.5 * lost * lost;
+  }
+  float sim_lost = 0.05 * (1.0 - saturate((16.0 - fp) / 8.0)) * p_ring_info.x;
+  return v + 0.5 * sim_lost * sim_lost;
 }
+
+// The same surface seen from below (uw_apply): the long waves' slope cut to 20-60%, as on a real lake
+// where slope comes mostly from short waves. At the edge of Snell's window the full long waves flipped
+// large smooth areas between the window and total reflection: big dark ellipses (s832, s833; Python
+// sim 2026-11-29). var: slope variance the pixel does not resolve, plus a living-surface floor.
+float2 ripple_slope_uw(float2 w, float t, float fp, out float var) {
+  const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
+                         float2(0.28, -0.96), float2(-0.94, 0.33)};
+  const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
+  const float spd[6] = {0.6, 0.9, 1.3, 1.6, 1.9, 2.7};
+  const float amp[6] = {0.011, 0.014, 0.025, 0.033, 0.047, 0.055};
+  float2 g = 0;
+  var = 0.05 * 0.05;
+  [unroll] for (int i = 0; i < 6; ++i) {
+    float k = 6.2831853 / len[i];
+    float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
+    g += dir[i] * (amp[i] * fade * cos(dot(dir[i], w) * k + t * spd[i]));
+    var += 0.5 * amp[i] * amp[i] * (1.0 - fade) * (1.0 - fade);
+  }
+  return g + sim_wave(w, fp).xy;
+}
+
 // Divergence of ripple_slope (the same waves): where the surface focuses the sun into caustics.
 float ripple_div(float2 w, float t, float fp) {
   const float2 dir[6] = {float2(0.8, 0.6), float2(-0.5, 0.87), float2(0.97, -0.26), float2(-0.71, -0.71),
@@ -1212,58 +1226,13 @@ float ripple_div(float2 w, float t, float fp) {
     float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
     dv -= 0.055 * fade * k * sin(dot(dir[i], w) * k + t * spd[i]);
   }
-  return dv + ring_wave(w, t, fp).z;
-}
-
-// Light shafts under water ([Post] UnderwaterRays), at 1/p_fx.x. A shaft is light that keeps its
-// position across the sun direction: every point S along the view ray maps to (u, v), its coordinates
-// in the plane perpendicular to the sun, and a sparse beam pattern there (peaks of three crossed slow
-// sines raised to a power: beams ~30 units wide, ~200 apart) says whether S lies inside a beam. Seen
-// in perspective the beams converge toward the sun like real shafts. They start at the surface and
-// fade with depth below it; extinction toward the camera as in uw_apply. The earlier version took the
-// caustic focusing (ripple_div) as the pattern: smooth and dense, it integrated into blotches and
-// diagonal smears (s776, s777, user: "bugados"). Per-frame jitter so TAA integrates the march.
-float shaft_beam(float2 uv, float t) {
-  float n = sin(dot(uv, float2(0.80, 0.60)) * 0.031 + t * 0.21) + sin(dot(uv, float2(-0.62, 0.78)) * 0.027 - t * 0.17) +
-            sin(dot(uv, float2(0.10, -0.99)) * 0.037 + t * 0.13);
-  return pow(saturate(n / 3.0 + 0.1) / 1.1, 6.0);
-}
-float uw_shafts(float2 pos) {
-  if (p_uw2.w == 1.0 || p_uw2.w < 0.05) return 0.0;  // No sun, or the sun at the horizon.
-  int2 ip = int2(pos);
-  float d = abs(p_lin.Load(int3((float2(ip) + 0.5) * (p_fx.x / p_ao2.x), 0)));
-  float L = d > 0.0 ? min(d, 900.0) : 900.0;
-  float3 dc = ray_at(game_xy(pos * p_fx.x));  // Camera space per unit of depth.
-  float lenc = length(dc);
-  float3 dw = float3(dot(p_inv0.xyz, dc), dot(p_inv1.xyz, dc), dot(p_inv2.xyz, dc)) / lenc;
-  L *= lenc;
-  float vis = p_uw3.y > 0 ? p_uw3.y : 2500.0;
-  float sig = (3.0 / vis) * 1.15 * max(p_uw.y, 0.05);  // Green extinction (uw_apply).
-  // Shafts reach only so deep: past ~250 units below the surface they fade out by 500 (deep down and
-  // over the far bed they read as stray bands, user 2026-11-19 s781).
-  float3 sd = p_uw2.yzw;
-  float3 ax = normalize(cross(sd, abs(sd.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
-  float3 ay = cross(sd, ax);
-  float jitter = frac(52.9829189 * frac(dot(float2(ip), float2(0.06711056, 0.00583715))) + p_ssr2.w * 37.7);
-  const int N = 40;
-  float sum = 0.0;
-  float step = L / N;
-  [loop] for (int i = 0; i < N; ++i) {
-    float t = step * (i + jitter);
-    float3 S = p_cam.xyz + dw * t;
-    float below = p_uw2.x - S.z;
-    if (below <= 0.0) continue;
-    float b = shaft_beam(float2(dot(S, ax), dot(S, ay)), p_ssr2.w);
-    sum += b * exp(-below / 300.0) * (1.0 - smoothstep(250.0, 500.0, below)) * exp(-sig * t) * step;
-  }
-  return saturate(sum / 120.0);
+  return dv + sim_wave(w, fp).z;
 }
 
 // God rays at 1/p_fx.x of the target: radial march from the pixel toward the sun's screen position
 // over what is sky in the final depth (occluders cut the shafts), weighted by the captured sky's
-// brightness and by closeness to the sun. Under water: uw_shafts.
+// brightness and by closeness to the sun. Not run under water.
 float ps_godrays(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  if (p_uw.x != 0) return uw_shafts(pos.xy);
   float2 p = pos.xy;
   float2 sun = p_sun.xy / p_fx.x;
   const int N = 48;
@@ -1729,9 +1698,20 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   }
   float3 refl = pow(saturate(lerp(sky, hit, found)), 2.2);
   float w = lerp(sky_w, 1.0, found);
-  // Sun glint where the reflected ray reaches the open sky (linear light, above 1 with tonemapping).
-  if (p_ssr.w > 0 && fog_sun.w > 0)
-    refl += p_sun_col.rgb * (pow(saturate(dot(R, fog_sun.xyz)), 400.0) * 6.0 * p_ssr.w * fog_sun.w * (1.0 - found));
+  // Sun specular where the reflected ray reaches the open sky: GGX on the rippled normal, roughness
+  // from the slope variance below the pixel (linear light, above 1 with tonemapping). The composite
+  // weighs refl by Fresnel, so this is the lobe's D G / (4 N.V) times the sun's irradiance. The fixed
+  // pow(R.L, 400) lobe sparkled into isolated white pixels where waves were sub-pixel.
+  if (p_ssr.w > 0 && fog_sun.w > 0) {
+    float3 Ls = fog_sun.xyz, Hs = normalize(Ls - V);
+    float nl = saturate(dot(N, Ls)), nv = max(dot(N, -V), 1e-3), nh = saturate(dot(N, Hs));
+    float a2 = 0.0009 + 2.0 * ripple_var(fp);
+    float dd = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * dd * dd);
+    float kg = sqrt(a2) * 0.5;
+    float G = nl / (nl * (1.0 - kg) + kg) * nv / (nv * (1.0 - kg) + kg);
+    refl += p_sun_col.rgb * (D * G / (4.0 * nv) * nl * p_ssr.w * fog_sun.w * (1.0 - found));
+  }
   float a = fresnel * p_ssr.x * w;
   return float4(refl * a, a);
 }
@@ -1745,21 +1725,27 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 // one participating medium for everything. The game's own fog is off under water (renderer.cpp
 // snapshot), so h is the lit color; each pixel keeps h x T(t) plus the light the water scatters toward
 // the camera along the run t. That light comes down from the surface and fades with depth (kd), so
-// the water is brighter near the surface and looking up, darker deep and looking down. Empty
+// the water is brighter near the surface and looking up, darker deep and looking down. Shallow water
+// is bright turquoise and clear nearby, deep water dark blue (rework 2026-11-29: kd was 0.8 x the view
+// extinction, ~8% green lost per 100 units, so 20 and 300 deep looked alike, sim s810-s821; the view
+// extinction also eases toward the surface). Empty
 // directions take the same scattered light to infinity, so anything fully lost in the water has
 // exactly the color around it: no dark silhouettes, nothing popping in at the draw distance (the old
 // distance haze gave fully hazed objects a dark color the open water around them did not have).
 // Rays that reach the surface first: inside Snell's window (within ~49 degrees of the vertical) the
 // world above shows through; outside it the surface mirrors the water (total internal reflection).
 float3 uw_apply(float3 h, int2 p) {
-  float vis = p_uw3.y > 0 ? p_uw3.y : 2500.0;
-  // Extinction per world unit: ~5% of blue left at the visibility distance, red gone far sooner.
-  float3 sig = (3.0 / vis) * float3(2.4, 1.15, 1.0) * max(p_uw.y, 0.05);
-  float3 kd = sig * 0.8;                        // Downwelling light lost per unit of depth.
-  const float3 alb = float3(0.10, 0.45, 0.62);  // Single-scattering albedo: the water body's color.
   float L0 = 0.05 + 0.9 * p_uw3.x;              // Light entering at the surface (moonlight at night).
   float H = p_uw2.x;
   float zc = max(H - p_cam.z, 0.0);
+  float vis_deep = p_uw3.y > 0 ? p_uw3.y : 2500.0;
+  float vis = lerp(max(p_uw3.z, vis_deep), vis_deep, smoothstep(0.0, 500.0, zc));
+  // Extinction per world unit: ~5% of blue left at the visibility distance, red gone far sooner.
+  float3 sig = (3.0 / vis) * float3(2.4, 1.15, 1.0) * max(p_uw.y, 0.05);
+  // Downwelling light lost per unit of depth, red first: green ~90% left at 30 units, ~34% at 300, ~11%
+  // at 600 (Python palette 2026-11-29: 30 deep reads (85, 176, 190), 600 deep (10, 69, 97)).
+  float3 kd = float3(0.008, 0.0036, 0.0026) * max(p_uw.y, 0.05);
+  const float3 alb = float3(0.12, 0.52, 0.60);  // Scattering share toward the eye: the water body's color.
   float3 rc = ray_at(game_xy(float2(p) + 0.5));
   float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
   float rz = rw.z;
@@ -1772,7 +1758,10 @@ float3 uw_apply(float3 h, int2 p) {
     float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
     // The far water surface seen from below is geometry at the water height (s768): it counts as the
     // surface, not as something under the water.
-    above = Pw.z > H - 4.0;
+    // Margin: the engine's surface mesh moves by up to the local wave amplitude; its troughs counted as
+    // submerged objects, relit dark: flat dark lenses drifting over the surface (s834-s837, they stayed
+    // with UnderwaterSurface=0).
+    above = Pw.z > H - 4.0 - p_uw4.w;
     if (!above) {
       // Relit by the light reaching its depth. Under water the engine keeps its ambient at 255 but
       // lights vertices at ~0.6 (dump 2026-11-19: terrain batches rgb 146-165), so albedo ~ lit / 0.6.
@@ -1811,19 +1800,22 @@ float3 uw_apply(float3 h, int2 p) {
         }
         light = lerp(1.0, I, saturate(p_uw.z) * up * exp(-zo / 900.0) * (1.0 - saturate((zo - 120.0) / 200.0)) * p_uw3.x);
       }
-      h = albedo * (L0 * 0.7) * exp(-kd * zo) * light;
+      h = albedo * (L0 * 0.85) * exp(-kd * zo) * light;
     }
   }
   float tw = rz > 1e-3 ? zc / rz : 1e6;  // Run up to the surface.
   // Everything counted as above (the far surface plane lies up to 4 units under H) goes through the
   // surface shading: with t >= tw required, the plane's own pixels kept the game's yellowish water
   // texture as a band (user 2026-11-19).
-  bool exits = above && rz > 1e-3;
+  // [Post] UnderwaterSurface (isolation of the dark shapes on the surface from below, s834-s836):
+  // 0 = no surface (open water), 1 = Snell's window and Fresnel only, 2 = also what stands above.
+  if (above && p_uw3.w == 0) t = 1e6, h = 0;
+  bool exits = above && rz > 1e-3 && p_uw3.w > 0;
   float tm = exits ? tw : t;
   float3 a = max(sig - kd * rz, sig * 0.2);
   float3 Lc = L0 * exp(-kd * zc);
   // Scattered toward the camera: a small share of the downwelling light (most scattering goes forward).
-  float3 ins = 0.25 * alb * sig * Lc * (1.0 - exp(-a * tm)) / a;
+  float3 ins = alb * sig * Lc * (1.0 - exp(-a * tm)) / a;
   float3 T = exp(-sig * tm);
   float3 beyond = h;
   if (exits) {
@@ -1834,30 +1826,33 @@ float3 uw_apply(float3 h, int2 p) {
     // between both: the shimmering ring of a real surface seen from below.
     float3 S = p_cam.xyz + rw * tw;
     float fp = tw * p_screen.y / p_proj.y / max(rz, 0.05);
-    float2 sl = ripple_slope(S.xy, p_ssr2.w, fp) * 1.2;
+    float var;
+    float2 sl = ripple_slope_uw(S.xy, p_ssr2.w, fp, var);
     float3 n = normalize(float3(-sl, 1.0));  // Up-facing surface normal.
-    float3 mirror = 0.25 * alb * sig * L0 / (sig + kd * abs(reflect(rw, -n).z) + 1e-5);
+    // Total reflection shows the water below the surface: half its down-looking radiance there.
+    float3 mirror = 0.5 * alb * sig * L0 / (sig + kd * abs(reflect(rw, -n).z) + 1e-5);
+    // Reflectance as the expected value over the slopes the pixel does not resolve: the chance of total
+    // reflection is a Gaussian CDF of the incidence past the critical angle (erf ~ tanh(1.2025 x)),
+    // the rest takes the exact dielectric Fresnel (water -> air) below it. Per-pixel all-or-nothing
+    // flips drew hard-edged blobs; 5 discrete taps drew contour bands (sim).
+    const float thc = 0.84806;  // asin(1 / 1.333)
+    float th = acos(saturate(dot(rw, n)));
+    float P = 0.5 + 0.5 * tanh(1.2025 * (th - thc) / (sqrt(var) * 1.41421));
+    float ci = cos(min(th, thc - 1e-3));
+    float ct = sqrt(saturate(1.0 - 1.777 * (1.0 - ci * ci)));
+    float rs = (1.333 * ci - ct) / (1.333 * ci + ct), rp = (ci - 1.333 * ct) / (ci + 1.333 * ct);
+    float F = P + (1.0 - P) * saturate(0.5 * (rs * rs + rp * rp));
+    // Leaving direction for the sky color; past the critical angle the grazing horizon.
     float3 tdir = refract(rw, -n, 1.333);
-    if (dot(tdir, tdir) < 1e-4) {
-      beyond = mirror;
-    } else {
-      // Exact dielectric Fresnel, water -> air: reflectance climbs to 1 at the critical angle, so the
-      // window fades into the mirror. Schlick from the air side left bright isolated blobs near the
-      // edge where the ripples let a pixel refract (video 21.40).
-      float ci = saturate(dot(rw, n)), ct = saturate(dot(tdir, n));
-      float rs = (1.333 * ci - ct) / (1.333 * ci + ct), rp = (ci - 1.333 * ct) / (ci + 1.333 * ct);
-      float F = saturate(0.5 * (rs * rs + rp * rp));
-      float3 air = L0 * lerp(float3(0.55, 0.68, 0.80), float3(0.30, 0.50, 0.85), saturate(tdir.z));
-      if (p_uw2.w != 1.0) air += L0 * float3(1.0, 0.95, 0.85) * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
-      // What stands above the water inside the window (not the surface plane itself).
-      if (d > 0.0 && t > tw + 8.0) air = lerp(air, h, 0.8);
-      beyond = lerp(air, mirror, F);
-    }
-    // Ripples seen from below, as from above (water_shade): shading by the slope along the view and
-    // pale interaction ring crests, so the waves and the Avatar's rings show on the underside too.
-    float2 vh = rw.xy / max(length(rw.xy), 1e-3);
-    beyond *= saturate(1.0 - 2.0 * dot(sl, vh) * p_ring_info.y);
-    beyond += L0 * 0.35 * ring_crest(S.xy, p_ssr2.w, fp) * p_ring_info.y;
+    if (dot(tdir, tdir) < 1e-4) tdir = normalize(float3(rw.xy, 1e-3));
+    float3 air = L0 * lerp(float3(0.55, 0.68, 0.80), float3(0.30, 0.50, 0.85), saturate(tdir.z));
+    if (p_uw2.w != 1.0) air += L0 * float3(1.0, 0.95, 0.85) * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
+    // What stands above the water inside the window (not the surface plane itself).
+    if (p_uw3.w >= 2 && d > 0.0 && t > tw + 8.0) air = lerp(air, h, 0.8);
+    beyond = lerp(air, mirror, F);
+    // No extra slope shading here: it took the dark total-reflection color to black on steep ripple
+    // faces (the dark streaks, WaterRipples A/B s816 vs s822, 2026-11-29); the rippled normal already
+    // moves each pixel between the window and the mirror.
   } else if (d <= 0.0) {
     beyond = 0;  // Open water to infinity: T is ~0 there anyway.
   }
@@ -2194,16 +2189,11 @@ float ps_shore(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 struct WaterPix {
   float2 off;    // Refraction offset in target pixels per unit of path (scaled by the thickness).
   float d;       // Camera depth of the surface at the pixel.
-  float tilt;    // Ripple slope along the horizontal view direction (+: faces turned toward the camera).
-  float crest;   // Interaction ring crest 0..1 (ring_crest).
-  float lit;     // Sun on the rippled normal minus on the flat surface (lit and shaded sides of a wave).
-  float spark;   // Sun highlight on the rippled normal.
 };
 WaterPix water_pix(int2 p, float surf_v) {
   WaterPix w;
   w.d = wt_depth(surf_v);
   w.off = 0;
-  w.tilt = 0, w.crest = 0, w.lit = 0, w.spark = 0;
   if (w.d <= 0.0) return w;
   float3 P = view_pos(p, w.d), V = normalize(P);
   float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
@@ -2213,19 +2203,6 @@ WaterPix water_pix(int2 p, float surf_v) {
   float3 sc = sl.x * p_inv0.xyz + sl.y * p_inv1.xyz;
   float focal = p_proj.y / p_screen.y;
   w.off = float2(sc.x, -sc.z) * (focal / w.d) * p_wat.y;
-  // Shading slope: the interaction rings in full, the base waves in full near the camera and at 30%
-  // from 1500 units: at full strength everywhere the six sines read as regular parallel stripes over
-  // the whole sea seen from a height (user s788).
-  float4 rw4 = ring_wave(Pw.xy, p_ssr2.w, fp);
-  float2 ssl = (sl - rw4.xy) * lerp(1.0, 0.3, saturate((w.d - 300.0) / 1200.0)) + rw4.xy;
-  float2 vh = float2(dot(p_inv0.xyz, V), dot(p_inv1.xyz, V));
-  w.tilt = dot(ssl, vh / max(length(vh), 1e-3));
-  w.crest = saturate(rw4.w);
-  if (fog_sun.w > 0) {
-    float3 N = normalize(-ssl.x * p_inv0.xyz - ssl.y * p_inv1.xyz + p_inv2.xyz);
-    w.lit = (dot(N, fog_sun.xyz) - dot(p_inv2.xyz, fog_sun.xyz)) * fog_sun.w;
-    w.spark = pow(saturate(dot(reflect(V, N), fog_sun.xyz)), 80.0) * fog_sun.w;
-  }
   return w;
 }
 
@@ -2279,15 +2256,10 @@ float3 water_shade(int2 p, uint i, WaterPix w, float surf_v, float4 wc, float3 b
   // GPU water is deferred too.
   // Toward the water's screen edge (ShoreSoft) the plain bed shows through, continuing the bank.
   float3 plain = wt_lin(bed_here * bed_ao) * (1.0 - bed_k);
-  // Ripples made visible at the steep follow-camera view (Fresnel there is ~3%, so the reflection
-  // alone hardly moves): faces tilted away from the camera mirror more of the bright sky, faces tilted
-  // toward it look into the darker water; the sun lights one side of each wave and shades the other,
-  // with a highlight on the faces that mirror it (flat pale crest lines alone had no volume, user
-  // 2026-11-19 s779/s780). In the water's own lit color, so it follows day and night.
-  float lum = dot(wt_lin(wc.rgb), float3(0.299, 0.587, 0.114));
-  col *= saturate(1.0 - 2.5 * w.tilt * p_ring_info.y + 4.0 * w.lit * p_ring_info.y);
-  col += (lum * 0.35 + 0.012) * w.crest * p_ring_info.y;
-  col += p_sun_col.rgb * w.spark * 0.6 * p_ring_info.y;
+  // The waves show only through what physically carries them: the bed seen through the rippled
+  // surface (refraction above), the Fresnel reflection and the sun's specular (ps_ssr). The former
+  // slope shading (darker toward the camera, sun-lit sides, a highlight, pale ring crests) was not
+  // energy conserving and drew white blobs and stripes around swimmers (user 2026-11-29, s817).
   col = lerp(plain, col, edge);
   presence = smoothstep(0.0, p_wat.w, path0) * edge;
   return pow(col, 1.0 / 2.2);
@@ -2370,6 +2342,10 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     float3 lit = saturate(c.rgb);
     float3 gi = gi_at(p);
     if (p_info.w == 2) return float4(saturate(gi * p_gi.x * vis), 1);
+    // Not on the deferred water: a water surface has almost no diffuse reflection, and the half
+    // resolution bounce with its history drew large soft white blobs on it around a swimmer (s827,
+    // s828; they stayed with WaterRipples=0, and the dumps hold no game sprite there).
+    if (wpx) gi = 0;
     if (p_wat2.x != 0) {
       // GiBlend=multiply: daylight is the game's flat ambient (RE_NOTES "Lighting"), so outdoors the
       // drawn color is close to the texture's albedo, and bounce light adds albedo x incoming light:
@@ -2423,6 +2399,18 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
     if (wpx) refl *= wpres;
   }
+  if (p_info.w == 8) {
+    // Debug: the interaction sim on the deferred water: grey = flat, lighter / darker = slope along
+    // world x, blue = raised water; dark red = sim off; the rest dimmed.
+    float wv = depth_water(p);
+    float wd = wt_depth(wv);
+    if (p_fx3.z == 0 || wd <= 0.0 || wv <= depth_scene(p)) return float4(c.rgb * 0.3, 1);
+    if (p_ring_info.x <= 0.0) return float4(0.4, 0, 0, 1);
+    float3 P = view_pos(p, wd);
+    float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+    float4 sw = sim_wave(Pw.xy, 0.0);
+    return float4(saturate(0.5 + 2.0 * sw.x).xxx + float3(0, 0, saturate(sw.w * 0.1)), 1);
+  }
   if (p_info.w == 7) {
     // Debug: on water the reflected color before Fresnel (red = no reflection term); elsewhere the
     // planar mirror target at half brightness (purple = no planar pass this frame).
@@ -2430,16 +2418,13 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     if (is_water(p)) return refl.a > 0.002 ? float4(pow(saturate(refl.rgb / refl.a), 1.0 / 2.2), 1) : float4(0.5, 0, 0, 1);
     return p_planar.x > 0 ? float4(p_planar_col.SampleLevel(p_lin_smp, suv, 0).rgb * 0.5, 1) : float4(0.2, 0, 0.2, 1);
   }
-  float3 add = 0, uw_add = 0;
+  float3 add = 0;
   if (p_sun.z != 0) {
     // Over the sky itself the march only adds a halo around the sun (a white blob looking at it);
     // the shafts that read as rays are the ones over geometry between occluders.
     float over = (p_uw.x != 0 || view_depth(p) > 0.0) ? 1.0 : 0.35;
     float3 r = p_rays.SampleLevel(p_lin_smp, tuv, 0) * p_sun_col.rgb * p_sun.w * over;
-    // Under water the shafts are light in the medium in front of the surface (already attenuated by the
-    // march): added after uw_apply, which would relight them as part of the surface's albedo.
-    if (p_uw.x != 0) uw_add = r;
-    else add += r;
+    add += r;
   }
   if (p_fx.y > 0)
     add += (p_bloom1.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.6 + p_bloom2.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.8) * p_fx.y;
@@ -2448,13 +2433,13 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     // midtones, so bloom and rays keep the calibrated look and only highlights change.
     float3 h = tone_inv(pow(saturate(c.rgb), 2.2), p_tone.z);
     h = (h * (1.0 - refl.a) + refl.rgb) * p_tone.y + add * 0.5;
-    if (p_uw.x != 0) h = uw_apply(h, p) + uw_add * 0.5;
+    if (p_uw.x != 0) h = uw_apply(h, p);
     c.rgb = pow(max(tone(h, p_tone.z), 0.0), 1.0 / 2.2);
   } else {
     c.rgb = lerp(c.rgb, pow(saturate(refl.rgb / max(refl.a, 1e-4)), 1.0 / 2.2), refl.a);
     // Screen blend: the 8-bit scene has no headroom, plain addition clipped sunlit sand and sky to white.
     c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(add));
-    if (p_uw.x != 0) c.rgb = pow(saturate(uw_apply(pow(saturate(c.rgb), 2.2), p) + uw_add * 0.5), 1.0 / 2.2);
+    if (p_uw.x != 0) c.rgb = pow(saturate(uw_apply(pow(saturate(c.rgb), 2.2), p)), 1.0 / 2.2);
   }
   return c;
 }

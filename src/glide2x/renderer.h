@@ -167,19 +167,24 @@ class Renderer {
   // Camera below the water height at its position (gpu_water, once per DrawObjects). Under water the
   // game draws the surface as quads next to the camera at the start of the frame (F10 dump 2026-11-14);
   // marking them forced a depth write that hid every later 3D draw, so nothing is marked there.
-  void set_underwater(bool u, float water_height) {
+  void set_underwater(bool u, float water_height, float cam_z, float wave_amp) {
     if (u != underwater_) dirty_ = true;
     underwater_ = u;
     water_height_ = water_height;
+    water_amp_ = wave_amp;
+    cam_water_depth_ = water_height - cam_z;
   }
   bool underwater() const { return underwater_; }
-  // Interaction rings on the water (gpu_water.cpp): world x, y, birth time (post clock, s), amplitude.
-  static constexpr int kWaterRings = 16;
-  void set_water_rings(const float (*rings)[4], int n) {
-    n = n < kWaterRings ? n : kWaterRings;
+  // Camera depth below the local water height (negative above it), logged with each screenshot.
+  float camera_water_depth() const { return cam_water_depth_; }
+  // Bodies crossing the water surface (gpu_water.cpp) for the interaction sim (water_sim.cpp): per
+  // source, now and one step before: world x, y, radius, displacement weight (units of height).
+  static constexpr int kWaterSources = 16;
+  void set_water_sources(const float (*s)[8], int n) {
+    n = n < kWaterSources ? n : kWaterSources;
     for (int i = 0; i < n; ++i)
-      for (int k = 0; k < 4; ++k) water_rings_[i][k] = rings[i][k];
-    water_ring_count_ = n;
+      for (int k = 0; k < 8; ++k) ws_sources_[i][k] = s[i][k];
+    ws_source_count_ = n;
   }
   // Air bubbles under water (gpu_water.cpp): world x, y, z, radius.
   static constexpr int kBubbles = 32;
@@ -486,12 +491,14 @@ class Renderer {
   bool dirty_ = true;
   bool water_pass_ = false;
   bool underwater_ = false;
-  float water_rings_[kWaterRings][4] = {};
-  int water_ring_count_ = 0;
+  float ws_sources_[kWaterSources][8] = {};
+  int ws_source_count_ = 0;
   float bubbles_[kBubbles][4] = {};
   int bubble_count_ = 0;
   bool world_drawing_ = false;
   float water_height_ = 0.0f;
+  float cam_water_depth_ = -1.0f;
+  float water_amp_ = 0.0f;
   int water_ctx_ = 0;
   std::unordered_set<uint32_t> water_tex_;  // TMU0 addresses holding a water texture.
   bool constants_valid_ = false;
@@ -691,6 +698,21 @@ class Renderer {
   Com<ID3D11PixelShader> ps_hbao_depth_, ps_hbao_depth_ms_;
   // Intel XeGTAO (xegtao.cpp, SsaoMode=xegtao): compute passes at full resolution into ao_[0].ao.
   bool xegtao_run();
+  bool water_sim_init();
+  void water_sim_run();
+  struct WsTex {
+    Com<ID3D11Texture2D> tex;
+    Com<ID3D11ShaderResourceView> srv;
+    Com<ID3D11UnorderedAccessView> uav;
+  };
+  Com<ID3D11ComputeShader> cs_ws_source_, cs_ws_fft_[4], cs_ws_evolve_;
+  Com<ID3D11Buffer> cb_ws_;
+  WsTex ws_state_[2], ws_a_, ws_b_, ws_c_, ws_tmp_, ws_slope_, ws_aux_;
+  int ws_cur_ = 0;
+  int ws_origin_[2] = {};
+  bool ws_started_ = false, ws_valid_ = false, ws_failed_ = false;
+  float ws_prev_t_ = -1.0f;
+  DWORD ws_log_ = 0;
   bool xegtao_accumulate();
   bool xg_failed_ = false;
   UINT xg_w_ = 0, xg_h_ = 0;

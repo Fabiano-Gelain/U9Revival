@@ -51,6 +51,7 @@ def main():
         print(f"{'OK  ' if ok else 'FAIL'} {entry} {profile} {define}".rstrip() + (f"\n{msg}" if msg and not ok else ''))
     if not sys.argv[1:]:
         failed += check_xegtao(d3d, Macro)
+        failed += check_water_sim(d3d, Macro)
         failed += check_piece_sizes()
     sys.exit(1 if failed else 0)
 
@@ -77,6 +78,24 @@ def check_xegtao(d3d, Macro):
             msg = blob_text(err).strip() if err.value else ''
             failed += hr != 0
             print(f"{'OK  ' if hr == 0 else 'FAIL'} {entry} cs_5_0 XG_SLICES={slices}" + (f"\n{msg}" if msg and hr else ''))
+    return failed
+
+
+def check_water_sim(d3d, Macro):
+    # The interaction sim's compute shaders (water_sim_source.h, compiled by water_sim.cpp).
+    src = open(os.path.join(os.path.dirname(SRC), 'water_sim_source.h'), encoding='utf-8').read()
+    code = ''.join(re.findall(r'R"hlsl\((.*?)\)hlsl"', src, re.S)).encode()
+    failed = 0
+    for entry, defs in (('cs_ws_source', []), ('cs_ws_evolve', []), ('cs_ws_fft', [b'FFT_ROWS']), ('cs_ws_fft', []),
+                        ('cs_ws_fft', [b'FFT_ROWS', b'FFT_INVERSE']), ('cs_ws_fft', [b'FFT_INVERSE'])):
+        macros = (Macro * 3)(*[Macro(d, b'1') for d in defs], *[Macro(None, None)] * (3 - len(defs)))
+        blob, err = ctypes.c_void_p(), ctypes.c_void_p()
+        hr = d3d.D3DCompile(code, len(code), b'water_sim', macros, None, entry.encode(), b'cs_5_0', 1 << 15, 0,
+                            ctypes.byref(blob), ctypes.byref(err))
+        msg = blob_text(err).strip() if err.value else ''
+        failed += hr != 0
+        names = ' '.join(d.decode() for d in defs)
+        print(f"{'OK  ' if hr == 0 else 'FAIL'} {entry} cs_5_0 {names}".rstrip() + (f"\n{msg}" if msg and hr else ''))
     return failed
 
 

@@ -154,12 +154,10 @@ struct Config {
   bool planar_reflections = true;
   float underwater_ssao = 0.0f;  // [Post] UnderwaterSsao: SSAO strength while the camera is under water (0..1).
   // [Post] UnderwaterLook: while the camera is under water, light absorbed with distance
-  // (UnderwaterAbsorption, red first), sun caustics on the ground (UnderwaterCaustics) and light shafts
-  // from the surface (UnderwaterRays); 0 turns each off.
+  // (UnderwaterAbsorption, red first) and sun caustics on the ground (UnderwaterCaustics); 0 turns each off.
   bool underwater_look = true;
   float underwater_absorption = 1.0f;
   float underwater_caustics = 1.0f;
-  float underwater_rays = 1.0f;
   // [Post] WaterRipples: rings spreading on the water where characters wade or swim (strength, 0 = off).
   float water_ripples = 1.0f;
   // [Post] ReflectionScale: SSR and planar reflection targets at 1/n of the render target (1 or 2);
@@ -169,6 +167,9 @@ struct Config {
   float underwater_bubbles = 1.0f;
   // [Post] UnderwaterVisibility: view distance fully hazed under water (0 = absorption only); kept
   // inside the object fade-in distance so objects never appear in plain view.
+  // [Post] UnderwaterSurface: the water surface seen from below: 0 = none (open water), 1 = Snell's
+  // window and Fresnel, 2 = also what stands above the water inside the window.
+  int underwater_surface = 2;
   float underwater_visibility = 3500.0f;  // 2500 read as too murky (user 2026-11-19).
   // [Post] Preset: 0 Custom (the individual values above), 1 Low, 2 Medium, 3 High; overrides the
   // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).

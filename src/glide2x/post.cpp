@@ -53,7 +53,7 @@ struct PostConstants {
   float wat[4];
   float wat2[4];
   float uw4[4];
-  float ring[Renderer::kWaterRings][4];
+  float ws[4];
   float ring_info[4];
   float bubble[Renderer::kBubbles][4];
   float bubble_info[4];
@@ -753,10 +753,11 @@ bool Renderer::post_run() {
   // Under water (camera below the water height, gpu_water): absorption, caustics and light shafts in
   // place of the sky-based god rays, which need the sun on screen.
   const bool uw = underwater_ && proj_valid_ && view_valid_ && cfg.underwater_look;
-  if (uw) rays = cfg.underwater_rays > 0.0f && targets && ps_godrays_ && fx_rays_.rtv;
+  if (uw) rays = false;  // Sky god rays need the open sky; under water shafts were removed (user 2026-11-29).
   // Reflections need the water mark (VoodooDepth) and the camera's world up (view matrix).
   const bool ssr = cfg.reflections > 0.0f && cfg.voodoo_depth && proj_valid_ && view_valid_ && targets &&
                    fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
+  water_sim_run();
   PostConstants c{};
   c.ao3[0] = cfg.ssao_thickness;
   c.ao3[1] = cfg.contact_shadow_length;
@@ -803,7 +804,7 @@ bool Renderer::post_run() {
   c.sun[0] = sun_px[0];
   c.sun[1] = sun_px[1];
   c.sun[2] = rays ? 1.0f : 0.0f;
-  c.sun[3] = (uw ? cfg.underwater_rays : cfg.god_rays) * sun_strength();
+  c.sun[3] = cfg.god_rays * sun_strength();
   c.sky2[2] = cfg.fx_mask && fx_mask_drawn_ && fx_mask_.srv ? 1.0f : 0.0f;
   c.sky2[3] = journal_live_ ? 2.0f : world_depth_saved_ ? 1.0f : 0.0f;
   c.sky2[0] = cfg.shadow_fade_start / (2.0f * kShadowDepthRange);
@@ -845,9 +846,10 @@ bool Renderer::post_run() {
   c.ssr2[0] = float(rt_w_) / float(std::max<UINT>(ssr_w_, 1));
   c.ssr2[1] = float(ssr_w_), c.ssr2[2] = float(ssr_h_);
   c.ssr2[3] = water_clock();
-  c.ring_info[0] = cfg.water_ripples > 0.0f ? float(water_ring_count_) : 0.0f;
+  c.ring_info[0] = ws_valid_ ? 1.0f : 0.0f;
   c.ring_info[1] = cfg.water_ripples;
-  std::memcpy(c.ring, water_rings_, sizeof(c.ring));
+  c.ws[0] = float(ws_origin_[0]) * 3.0f, c.ws[1] = float(ws_origin_[1]) * 3.0f;
+  c.ws[2] = 1.0f / 3.0f, c.ws[3] = 1.0f / 512.0f;
   c.bubble_info[0] = uw && cfg.underwater_bubbles > 0.0f ? float(bubble_count_) : 0.0f;
   c.bubble_info[1] = cfg.underwater_bubbles;
   std::memcpy(c.bubble, bubbles_, sizeof(c.bubble));
@@ -856,8 +858,8 @@ bool Renderer::post_run() {
     c.uw[0] = 1.0f;
     c.uw[1] = cfg.underwater_absorption;
     c.uw[2] = cfg.underwater_caustics;
-    c.uw[3] = cfg.underwater_rays;
     c.uw2[0] = water_height_;
+    c.uw4[3] = water_amp_;
     const float len = std::sqrt(sun_world_[0] * sun_world_[0] + sun_world_[1] * sun_world_[1] +
                                 sun_world_[2] * sun_world_[2]);
     if (sun_valid_ && len > 0.0f)
@@ -867,7 +869,13 @@ bool Renderer::post_run() {
     c.uw3[0] = sun_valid_ ? sun_strength() : 0.0f;
     // Hazed before the object fade-in, so objects appearing at the object distance stay hidden.
     c.uw3[1] = cfg.underwater_visibility;
-    if (c.uw3[1] > 0.0f && object_fade_start_ > 0.0f) c.uw3[1] = std::min(c.uw3[1], object_fade_start_ * 0.9f);
+    // Clearer near the surface (user 2026-11-29: "quanto mais raso, mais claro e transparente perto").
+    c.uw3[2] = 2.0f * c.uw3[1];
+    c.uw3[3] = float(cfg.underwater_surface);
+    if (c.uw3[1] > 0.0f && object_fade_start_ > 0.0f) {
+      c.uw3[1] = std::min(c.uw3[1], object_fade_start_ * 0.9f);
+      c.uw3[2] = std::min(c.uw3[2], object_fade_start_ * 0.9f);
+    }
     // The engine's flat ambient (lighting object 0x8515f0 +0x6c..0x74, 0..255; 0x4d8140): the lit
     // color is about albedo x ambient, so uw_apply can relight things by the light at their depth.
     const uint8_t* lighting = reinterpret_cast<const uint8_t*>(0x8515f0);
@@ -915,6 +923,8 @@ bool Renderer::post_run() {
                                               water_deferred_ ? water_depth_srv_.Get() : nullptr,
                                               water_deferred_ ? water_col_srv_.Get() : nullptr};
   ctx_->PSSetShaderResources(37, 3, extra_depth);
+  ID3D11ShaderResourceView* ws_srv[2] = {ws_valid_ ? ws_slope_.srv.Get() : nullptr, ws_valid_ ? ws_aux_.srv.Get() : nullptr};
+  ctx_->PSSetShaderResources(42, 2, ws_srv);
   ctx_->PSSetShaderResources(5, 2, srv);
   ctx_->PSSetShaderResources(10, 1, sky_srv_.GetAddressOf());
   ctx_->PSSetSamplers(0, 1, linear_clamp_.GetAddressOf());
@@ -1178,9 +1188,10 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 8;
-      static const char* const kViews[] = {"off", "occlusion", "bounce light", "depth normals", "sun shadows",
-                                           "contact shadows", "point lights", "reflections"};
+      ssao_debug_ = (ssao_debug_ + 1) % 9;
+      static const char* const kViews[] = {"off",         "occlusion",       "bounce light",
+                                           "depth normals", "sun shadows",   "contact shadows",
+                                           "point lights",  "reflections",   "water sim"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;
