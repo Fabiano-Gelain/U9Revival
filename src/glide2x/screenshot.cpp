@@ -14,6 +14,7 @@
 #include "glide2x/renderer.h"
 
 namespace u9r::glide {
+void renderdoc_capture();  // renderer.cpp
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -148,6 +149,7 @@ void capture() {
           int(l[0]) / 3600, int(l[0]) % 3600 / 60, l[1], l[2], l[3], l[4], l[5], l[6], l[7],
           int(renderer().shot_water_deferred_), gpu_water::last_mode_counts()[0], gpu_water::last_mode_counts()[1],
           gpu_water::last_mode_counts()[2]);
+  renderer().uw_probe_log();
   if (ok) MessageBeep(MB_OK);
 }
 
@@ -158,7 +160,10 @@ void screenshot_poll() {
   if (key && !g_key_down) {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    if (pid == GetCurrentProcessId()) capture();
+    if (pid == GetCurrentProcessId()) {
+      renderdoc_capture();  // [Debug] RenderDoc: the next frame goes to re/captures.
+      capture();
+    }
   }
   g_key_down = key;
 }

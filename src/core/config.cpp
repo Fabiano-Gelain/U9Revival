@@ -152,6 +152,10 @@ void load_post(Config& c, const wchar_t* path) {
   c.reflection_scale = std::clamp(int(GetPrivateProfileIntW(L"Post", L"ReflectionScale", 1, path)), 1, 2);
   GetPrivateProfileStringW(L"Post", L"WaterRipples", L"1", buf, MAX_PATH, path);
   c.water_ripples = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"RainRipples", L"1", buf, MAX_PATH, path);
+  c.rain_ripples = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
+  GetPrivateProfileStringW(L"Post", L"ForceStorm", L"-1", buf, MAX_PATH, path);
+  c.force_storm = std::clamp(float(_wtof(buf)), -1.0f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterBubbles", L"1", buf, MAX_PATH, path);
   c.underwater_bubbles = std::clamp(float(_wtof(buf)), 0.0f, 3.0f);
   GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"3500", buf, MAX_PATH, path);
@@ -271,6 +275,7 @@ Config load() {
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.mesh_path_key = key;
   GetPrivateProfileStringW(L"Debug", L"GpuWaterKey", L"0", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.gpu_water_key = key;
+  c.renderdoc = GetPrivateProfileIntW(L"Debug", L"RenderDoc", 0, path) != 0;
   GetPrivateProfileStringW(L"Debug", L"SkySweepKey", L"0", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.sky_sweep_key = key;
   GetPrivateProfileStringW(L"Debug", L"TextureArrayKey", L"0", buf, MAX_PATH, path);

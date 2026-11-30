@@ -180,6 +180,11 @@ class Renderer {
   // Light state of the last post frame, for the screenshot log line (time of day, storm, sky light
   // p_uw5, engine ambient p_uw4, deferred water drawn).
   float shot_light_[8] = {};
+  // Under water probe (post.cpp): uw_apply's inputs and steps at three screen points (shaders.h PR).
+  void uw_probe_log();
+  int uw_probe_seq_ = 0;  // Frames left to log the probe every frame after a screenshot.
+  float uw_probe_[3 * 16][4] = {};
+  bool uw_probe_valid_ = false;
   bool shot_water_deferred_ = false;
   // Bodies crossing the water surface (gpu_water.cpp) for the interaction sim (water_sim.cpp): per
   // source, now and one step before: world x, y, radius, displacement weight (units of height).
@@ -516,6 +521,10 @@ class Renderer {
   bool cur_ui_ = false;   // Category of the geometry being pushed.
   bool ui_used_ = false;  // UI layer has content since its last clear.
   std::vector<Vertex> verts_;
+  // Screen bounds and 1/w range of the pending batch's game vertices (x, y min/max, oow min/max), for
+  // spotting the engine's under water veil in flush_verts.
+  float batch_bounds_[6] = {1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f};
+  uint64_t veils_skipped_ = 0;
   UINT vb_offset_ = 0;
 
   HWND hwnd_ = nullptr;
@@ -637,6 +646,20 @@ class Renderer {
   uint32_t sweep_clock_ = 0;
   uint8_t sweep_storm_[0x88 - 0x4c] = {};  // Weather +0x4c..+0x87: storm motion, position, strength.
   Com<ID3D11Texture2D> band_probe_;
+  // Frame dump pixel history: the scene's mid-low pixel (the under water probe's point) after every
+  // draw of the dumped frame, logged where it changed.
+  void dump_pixel(const char* tag);
+  void dump_pixel_log();
+  Com<ID3D11Texture2D> dpx_resolve_, dpx_staging_;
+  std::vector<std::string> dpx_tags_;
+  Com<ID3D11Buffer> uwp_buf_;
+  struct UwpStaging {
+    Com<ID3D11Buffer> buf;
+    bool pending = false;
+    uint32_t frame = 0;
+  } uwp_staging_[4];
+  uint32_t uwp_next_ = 0, uwp_read_ = 0;
+  Com<ID3D11UnorderedAccessView> uwp_uav_;
   UINT band_w_ = 0, band_h_ = 0;
   bool band_request_ = false, band_pending_ = false, band_done_ = false, band_need_view_ = false;
   View band_view_{};

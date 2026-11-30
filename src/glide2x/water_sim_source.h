@@ -13,6 +13,7 @@ cbuffer WsConstants : register(b0) {
   float4 ws1;  // xy: domain shift since the last step (texels), z: g, w: surface tension / density
   float4 ws2;  // x: viscous damping nu (u^2/s), y: damping floor (1/s), z: long-wave extra damping (1/s), w: its length
   float4 ws3;  // xy: domain origin (world), z: source amplitude scale
+  float4 ws4;  // Rain: x drop chance per texel this step, y drop depth (units), z random seed, w drop sigma (texels)
   float4 ws_src[32];  // Per source: [2i] now (x, y, radius, weight), [2i + 1] the step before.
 };
 
@@ -32,7 +33,23 @@ void cs_ws_source(uint3 id : SV_DispatchThreadID) {
     float2 da = w - a.xy, db = w - b.xy;
     s -= a.w * exp(-dot(da, da) / (a.z * a.z)) - b.w * exp(-dot(db, db) / (b.z * b.z));
   }
-  ws_src_out[id.xy] = float2(s * ws3.z, 0.0);
+  // Raindrops (weather storm intensity, water_sim.cpp): each texel of the world grid may hold one drop
+  // this step at a random spot inside it; a drop pushes a small Gaussian crater that the dispersion
+  // turns into a ring. Drops of the 8 neighbor texels reach this one too.
+  float rain = 0.0;
+  if (ws4.x > 0.0) {
+    int2 gt = int2(floor(ws3.xy / ws0.x + 0.5)) + int2(id.xy);
+    [unroll] for (int dy = -1; dy <= 1; ++dy)
+      [unroll] for (int dx = -1; dx <= 1; ++dx) {
+        uint2 cell = uint2(gt + int2(dx, dy));
+        uint h = cell.x * 0x8da6b343u ^ cell.y * 0xd8163841u ^ asuint(ws4.z) * 0xcb1ab31fu;
+        h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+        if (float(h & 0xffffu) / 65536.0 >= ws4.x) continue;
+        float2 at = float2(dx, dy) + float2((h >> 16) & 0xffu, h >> 24) / 256.0 - 0.5;
+        rain -= ws4.y * exp(-dot(at, at) / (ws4.w * ws4.w));
+      }
+  }
+  ws_src_out[id.xy] = float2(s * ws3.z + rain, 0.0);
 }
 
 // One 512-point complex FFT per row (FFT_ROWS) or column, radix-2 in group shared memory. The inverse

@@ -59,6 +59,7 @@ struct PostConstants {
   float bubble[Renderer::kBubbles][4];
   float bubble_info[4];
   float uw5[4];
+  float probe[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -788,8 +789,11 @@ bool Renderer::post_run() {
     const float mx = 0.5f * float(rt_w_), my = 0.5f * float(rt_h_);
     rays = std::fabs(sun_px[0] - mx) < 2.0f * mx && std::fabs(sun_px[1] - my) < 2.0f * my;
   }
-  // Bloom only over a frame with world geometry (not menus, movies or the journal capture).
-  const bool bloom = cfg.bloom > 0.0f && proj_valid_ && fx_b1_[0].rtv && fx_b1_[1].rtv && fx_b2_[0].rtv &&
+  // Bloom only over a frame with world geometry (not menus, movies or the journal capture). Not under
+  // water: its bright pass reads the scene before the medium, where the shore and sky above the
+  // surface are still bright (they become the dark surface seen from below), so it glowed around
+  // things no longer on screen; the water's own scattering takes that role.
+  const bool bloom = cfg.bloom > 0.0f && !underwater_ && proj_valid_ && fx_b1_[0].rtv && fx_b1_[1].rtv && fx_b2_[0].rtv &&
                      fx_b2_[1].rtv && ps_bloom_bright_ && ps_bloom_bright_ms_ && ps_bloom_down_ && ps_bloom_h_ &&
                      ps_bloom_v_;
   // Off under water: per-face normals of the big terrain triangles showed as facets there.
@@ -940,6 +944,14 @@ bool Renderer::post_run() {
   c.ssr2[3] = water_clock();
   c.ring_info[0] = ws_valid_ ? 1.0f : 0.0f;
   c.ring_info[1] = cfg.water_ripples;
+  // Weather on the water: rain amount (as the drops in water_sim.cpp) and the wind waves of storms,
+  // up to +80% slope with the sky's storm weight (smoothstep(0.05, 0.33, intensity)).
+  {
+    const float si = storm_intensity();
+    c.ring_info[2] = std::clamp((si - 0.45f) / 0.35f, 0.0f, 1.0f) * cfg.rain_ripples;
+    const float x = std::clamp((si - 0.05f) / 0.28f, 0.0f, 1.0f);
+    c.wat2[3] = cfg.rain_ripples > 0.0f ? 0.8f * x * x * (3.0f - 2.0f * x) : 0.0f;
+  }
   c.ws[0] = float(ws_origin_[0]) * 3.0f, c.ws[1] = float(ws_origin_[1]) * 3.0f;
   c.ws[2] = 1.0f / 3.0f, c.ws[3] = 1.0f / 512.0f;
   c.bubble_info[0] = uw && cfg.underwater_bubbles > 0.0f ? float(bubble_count_) : 0.0f;
@@ -978,6 +990,7 @@ bool Renderer::post_run() {
   for (int i = 0; i < 3; ++i) shot_light_[2 + i] = c.uw5[i], shot_light_[5 + i] = c.uw4[i];
   shot_water_deferred_ = water_deferred_;
   if (uw) {
+    c.probe[0] = 1.0f, c.probe[1] = float(rt_w_), c.probe[2] = float(rt_h_);
     c.uw[0] = 1.0f;
     c.uw[1] = cfg.underwater_absorption;
     c.uw[2] = caus_srv ? cfg.underwater_caustics * direct : 0.0f;
@@ -1216,8 +1229,65 @@ bool Renderer::post_run() {
   ctx_->PSSetShaderResources(35, 1, &gib_nd_srv);
   ctx_->PSSetShaderResources(40, 1, &shore_srv);
   ctx_->PSSetShaderResources(17, 1, &ssr_srv);
-  post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(),
-            ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr);
+  if (uw && !uwp_buf_) {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(uw_probe_);
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 16;
+    if (SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &uwp_buf_))) {
+      device_->CreateUnorderedAccessView(uwp_buf_.Get(), nullptr, &uwp_uav_);
+      bd.BindFlags = 0;
+      bd.MiscFlags = 0;
+      bd.StructureByteStride = 0;
+      bd.Usage = D3D11_USAGE_STAGING;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      for (auto& st : uwp_staging_) device_->CreateBuffer(&bd, nullptr, &st.buf);
+    }
+  }
+  if (uw && uwp_uav_ && uwp_staging_[3].buf) {
+    // The composite with the probe buffer bound (u1, after the one render target).
+    ID3D11ShaderResourceView* ao_srv = ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr;
+    ctx_->OMSetRenderTargetsAndUnorderedAccessViews(1, post_rtv_.GetAddressOf(), nullptr, 1, 1, uwp_uav_.GetAddressOf(),
+                                                    nullptr);
+    ctx_->PSSetShader(ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(), nullptr, 0);
+    ctx_->PSSetShaderResources(7, 1, &ao_srv);
+    ctx_->Draw(3, 0);
+    ID3D11ShaderResourceView* none_srv = nullptr;
+    ctx_->PSSetShaderResources(7, 1, &none_srv);
+    ctx_->OMSetRenderTargets(1, post_rtv_.GetAddressOf(), nullptr);
+    // A ring of readbacks, so every frame is copied (one copy in flight at a time skipped every other
+    // frame, which would hide a state alternating per frame).
+    UwpStaging& st = uwp_staging_[uwp_next_ % 4];
+    if (!st.pending) {
+      ctx_->CopyResource(st.buf.Get(), uwp_buf_.Get());
+      st.pending = true;
+      st.frame = frame_index();
+      ++uwp_next_;
+    }
+  } else {
+    post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(),
+              ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr);
+  }
+  // Read the copies in order, without stalling.
+  while (uwp_read_ < uwp_next_) {
+    UwpStaging& st = uwp_staging_[uwp_read_ % 4];
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!st.pending || FAILED(ctx_->Map(st.buf.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) break;
+    std::memcpy(uw_probe_, m.pData, sizeof(uw_probe_));
+    ctx_->Unmap(st.buf.Get(), 0);
+    st.pending = false;
+    ++uwp_read_;
+    uw_probe_valid_ = true;
+    if (uw_probe_seq_ > 0) {
+      --uw_probe_seq_;
+      const float* a = uw_probe_[16 + 15];  // mid-low: game color in
+      const float* b = uw_probe_[16 + 0];   // mid-low: h in, depth
+      const float* k = uw_probe_[16 + 3];   // mid-low: classes, mark
+      U9R_LOG("uw probe seq frame %u: mid-low scene %.4f %.4f %.4f depth %.1f mark %.4f | center scene %.4f %.4f %.4f",
+              st.frame, a[0], a[1], a[2], b[3], k[3], uw_probe_[15][0], uw_probe_[15][1], uw_probe_[15][2]);
+    }
+  }
   {
     ID3D11ShaderResourceView* none_point[2] = {};
     ctx_->PSSetShaderResources(28, 2, none_point);
@@ -1333,10 +1403,11 @@ void Renderer::post_poll_key() {
   if (const int dk = config().ssao_debug_key; dk && (config().ssao || config().gi > 0.0f)) {
     const bool down = key_down_in_game(dk);
     if (down && !ssao_debug_key_down_) {
-      ssao_debug_ = (ssao_debug_ + 1) % 9;
+      ssao_debug_ = (ssao_debug_ + 1) % 10;
       static const char* const kViews[] = {"off",         "occlusion",       "bounce light",
                                            "depth normals", "sun shadows",   "contact shadows",
-                                           "point lights",  "reflections",   "water sim"};
+                                           "point lights",  "reflections",   "water sim",
+                                           "under water classes"};
       U9R_LOG("post: debug view %s (hotkey)", kViews[ssao_debug_]);
     }
     ssao_debug_key_down_ = down;
@@ -1432,6 +1503,23 @@ ID3D11ShaderResourceView* Renderer::journal_dof(ID3D11ShaderResourceView* color)
   ctx_->PSSetShaderResources(41, 1, &none);
   pipeline_bound_ = false;
   return jdof_srv_.Get();
+}
+
+// Logs the under water probe (shaders.h PR slots) for the last read frame: per point, the game's
+// color, uw_apply's class, relight and medium terms. Called with each screenshot.
+void Renderer::uw_probe_log() {
+  if (!underwater_ || !uw_probe_valid_) return;
+  uw_probe_seq_ = 60;
+  static const char* const kPoint[] = {"center", "mid-low", "right-low"};
+  static const char* const kRow[] = {"h in, depth", "L0, storm w", "Pw, zo", "above, actor, object, mark",
+                                     "albedo, lit_k", "relit h, light", "T, run", "in-scatter, exits",
+                                     "beyond, t", "result, tw", "uw3", "uw4", "uw2", "sig, vis", "kd, zc",
+                                     "scene rgb, ao"};
+  for (int s = 0; s < 3; ++s)
+    for (int i = 0; i < 16; ++i) {
+      const float* v = uw_probe_[s * 16 + i];
+      U9R_LOG("uw probe %s [%2d] %-26s %.4f %.4f %.4f %.4f", kPoint[s], i, kRow[i], v[0], v[1], v[2], v[3]);
+    }
 }
 
 }  // namespace u9r::glide

@@ -695,13 +695,14 @@ cbuffer Post : register(b5) {
   float4 p_fx2;     // x: bitmask GI scale (2; 0 = classic GI), y: noise frame, z: GiThickness, w: actor self-shadow bias (light depth)
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale, z: deferred water drawn (t38/t39), w: water shading (WaterLook 2)
   float4 p_wat;     // x: WaterClarity (absorption scale), y: refraction strength, z: refraction path cap, w: path where the water fully appears
-  float4 p_wat2;    // x: GiBlend (1 multiply, 0 screen), y: under water direct sun share (weather), z: ShoreSoft; w unused
+  float4 p_wat2;    // x: GiBlend (1 multiply, 0 screen), y: under water direct sun share (weather), z: ShoreSoft, w: storm wind wave gain (0 calm)
   float4 p_uw4;     // xyz: the engine's ambient 0..1 under water (uw_apply relighting), w: surface wave amplitude
   float4 p_ws;        // Interaction sim (water_sim.cpp): xy domain origin (world), z 1 / texel, w 1 / texels across
-  float4 p_ring_info; // x: 1 = sim fields bound (t42, t43; 0 = WaterRipples off), y: WaterRipples strength
+  float4 p_ring_info; // x: 1 = sim fields bound (t42, t43; 0 = WaterRipples off), y: WaterRipples strength, z: rain 0..1
   float4 p_bubble[32];  // Air bubbles (gpu_water.cpp): xyz world, w radius
   float4 p_bubble_info; // x: count (0 = none / off), y: UnderwaterBubbles strength
   float4 p_uw5;       // xyz: light in the water from the sky's color (sky_table.h), w: the sky's storm weight
+  float4 p_probe;     // Under water probe (post.cpp uw_probe): x 1 = on, yz composite target size
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -1179,7 +1180,7 @@ float2 ripple_slope(float2 w, float t, float fp) {
   [unroll] for (int i = 0; i < 6; ++i) {
     float k = 6.2831853 / len[i];
     float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
-    g += dir[i] * (0.055 * fade * cos(dot(dir[i], w) * k + t * spd[i]));
+    g += dir[i] * (0.055 * (1.0 + p_wat2.w) * fade * cos(dot(dir[i], w) * k + t * spd[i]));
   }
   return g + sim_wave(w, fp).xy;
 }
@@ -1189,10 +1190,11 @@ float ripple_var(float fp) {
   const float len[6] = {330.0, 230.0, 140.0, 105.0, 75.0, 43.0};
   float v = 0.0;
   [unroll] for (int i = 0; i < 6; ++i) {
-    float lost = 0.055 * (1.0 - saturate((len[i] - 4.0 * fp) / (4.0 * fp)));
+    float lost = 0.055 * (1.0 + p_wat2.w) * (1.0 - saturate((len[i] - 4.0 * fp) / (4.0 * fp)));
     v += 0.5 * lost * lost;
   }
-  float sim_lost = 0.05 * (1.0 - saturate((16.0 - fp) / 8.0)) * p_ring_info.x;
+  // Rain rings beyond the sim's resolved range roughen the surface: the sun's glint spreads (z: rain).
+  float sim_lost = (0.05 + 0.08 * p_ring_info.z) * (1.0 - saturate((16.0 - fp) / 8.0)) * p_ring_info.x;
   return v + 0.5 * sim_lost * sim_lost;
 }
 
@@ -1211,7 +1213,7 @@ float2 ripple_slope_uw(float2 w, float t, float fp, out float var) {
   [unroll] for (int i = 0; i < 6; ++i) {
     float k = 6.2831853 / len[i];
     float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
-    g += dir[i] * (amp[i] * fade * cos(dot(dir[i], w) * k + t * spd[i]));
+    g += dir[i] * (amp[i] * (1.0 + p_wat2.w) * fade * cos(dot(dir[i], w) * k + t * spd[i]));
     var += 0.5 * amp[i] * amp[i] * (1.0 - fade) * (1.0 - fade);
   }
   return g + sim_wave(w, fp).xy;
@@ -1227,7 +1229,7 @@ float ripple_div(float2 w, float t, float fp) {
   [unroll] for (int i = 0; i < 6; ++i) {
     float k = 6.2831853 / len[i];
     float fade = saturate((len[i] - 4.0 * fp) / (4.0 * fp));
-    dv -= 0.055 * fade * k * sin(dot(dir[i], w) * k + t * spd[i]);
+    dv -= 0.055 * (1.0 + p_wat2.w) * fade * k * sin(dot(dir[i], w) * k + t * spd[i]);
   }
   return dv + sim_wave(w, fp).z;
 }
@@ -1824,6 +1826,21 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 // distance haze gave fully hazed objects a dark color the open water around them did not have).
 // Rays that reach the surface first: inside Snell's window (within ~49 degrees of the vertical) the
 // world above shows through; outside it the surface mirrors the water (total internal reflection).
+// Under water probe: uw_apply's inputs and steps at three fixed screen points, written by the
+// composite into p_probe_buf (u1) and logged with each screenshot (post.cpp uw_probe_*).
+static float4 g_pr[16];
+static bool g_pr_on = false;
+#define PR(i, v) if (g_pr_on) g_pr[i] = (v)
+RWStructuredBuffer<float4> p_probe_buf : register(u1);
+int uw_probe_slot(int2 p) {
+  if (p_probe.x == 0) return -1;
+  int2 s = int2(p_probe.yz);
+  if (all(p == int2(s.x / 2, s.y / 2))) return 0;
+  if (all(p == int2(s.x / 2, s.y * 13 / 20))) return 1;
+  if (all(p == int2(s.x * 4 / 5, s.y * 13 / 20))) return 2;
+  return -1;
+}
+
 float3 uw_apply(float3 h, int2 p) {
   float3 L0 = p_uw5.xyz;  // Light in the water: the sky's color for the time and weather (clear noon 0.95).
   float H = p_uw2.x;
@@ -1847,6 +1864,13 @@ float3 uw_apply(float3 h, int2 p) {
   float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
   float rz = rw.z;
   float d = view_depth(p);
+  PR(0, float4(h, d));
+  PR(1, float4(L0, p_uw5.w));
+  PR(10, p_uw3);
+  PR(11, p_uw4);
+  PR(12, p_uw2);
+  PR(13, float4(sig, vis));
+  PR(14, float4(kd, zc));
   float t = 1e6;
   bool above = true;  // What the ray meets lies above the water (or nothing is there).
   if (d > 0.0) {
@@ -1859,6 +1883,8 @@ float3 uw_apply(float3 h, int2 p) {
     // submerged objects, relit dark: flat dark lenses drifting over the surface (s834-s837, they stayed
     // with UnderwaterSurface=0).
     above = Pw.z > H - 4.0 - p_uw4.w;
+    PR(2, float4(Pw, H - Pw.z));
+    PR(3, float4(above ? 1 : 0, is_actor(p) ? 1 : 0, is_object(p) ? 1 : 0, depth_mark(p)));
     if (!above) {
       // Relit by the light reaching its depth. Under water the engine keeps its ambient at 255 but
       // lights vertices at ~0.6 (dump 2026-11-19: terrain batches rgb 146-165), so albedo ~ lit / 0.6.
@@ -1898,6 +1924,8 @@ float3 uw_apply(float3 h, int2 p) {
       // Objects take the light the game gives the world outside (its flat ambient, p_uw4: white by day,
       // blue at night, grey in storms; clear noon = the approved 0.95), absorbed over their depth.
       h = albedo * (0.95 * 0.85 * p_uw4.xyz) * exp(-kd * zo) * light;
+      PR(4, float4(albedo, lit_k));
+      PR(5, float4(h, light));
     }
   }
   float tw = rz > 1e-3 ? zc / rz : 1e6;  // Run up to the surface.
@@ -1967,6 +1995,10 @@ float3 uw_apply(float3 h, int2 p) {
     beyond = 0;  // Open water to infinity: T is ~0 there anyway.
   }
   float3 res = beyond * T + ins;
+  PR(6, float4(T, tm));
+  PR(7, float4(ins, exits ? 1 : 0));
+  PR(8, float4(beyond, t));
+  PR(9, float4(res, tw));
   // Air bubbles (UnderwaterBubbles): spheres hit by the view ray in front of the scene. Air in water
   // reflects most light at grazing angles (total internal reflection on the far side), so a bubble
   // reads as a bright silvery rim with a highlight from the surface light above, little in its middle.
@@ -2537,6 +2569,21 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
     if (wpx) refl *= wpres;
   }
+)hlsl" R"hlsl(
+  if (p_info.w == 9) {
+    // Debug: uw_apply's classes under water: red = counted as the surface / above the water (shaded as
+    // the surface seen from below), green = submerged terrain, blue = submerged object or actor, black
+    // = open water; brightness = depth below the water line (full at 0, dark at 300 and below).
+    if (p_uw.x == 0) return float4(c.rgb * 0.3, 1);
+    float d = view_depth(p);
+    if (d <= 0.0) return float4(0, 0, 0, 1);
+    float3 P = view_pos(p, d);
+    float3 Pw = p_cam.xyz + float3(dot(p_inv0.xyz, P), dot(p_inv1.xyz, P), dot(p_inv2.xyz, P));
+    float zo = p_uw2.x - Pw.z;
+    float k = 1.0 - 0.8 * saturate(zo / 300.0);
+    if (Pw.z > p_uw2.x - 4.0 - p_uw4.w) return float4(k, 0, 0, 1);
+    return float4(0, is_actor(p) || is_object(p) ? 0 : k, is_actor(p) || is_object(p) ? k : 0, 1);
+  }
   if (p_info.w == 8) {
     // Debug: the interaction sim on the deferred water: grey = flat, lighter / darker = slope along
     // world x, blue = raised water; dark red = sim off; the rest dimmed.
@@ -2574,14 +2621,27 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     // 2.2 gamma: the game's colors as displayed. The 0.5 matches the screen blend's strength in the
     // midtones, so bloom and rays keep the calibrated look and only highlights change.
     float3 h = tone_inv(pow(saturate(c.rgb), 2.2), p_tone.z);
-    h = (h * (1.0 - refl.a) + refl.rgb) * p_tone.y + add * 0.5;
-    if (p_uw.x != 0) h = uw_apply(h, p);
+    h = (h * (1.0 - refl.a) + refl.rgb) * p_tone.y;
+    // Under water the medium first: uw_apply treats h as a lit surface (divides by the game's light
+    // and relights), so added light (bloom, rays) taken in with it was amplified ~3x and tinted by
+    // whatever was bright on screen: the beach slope near the surface flipped colors as the camera
+    // turned (user 2026-11-30).
+    if (p_uw.x != 0) {
+      int slot = uw_probe_slot(p);
+      g_pr_on = slot >= 0;
+      PR(15, float4(c.rgb, ao));
+      h = uw_apply(h, p);
+      if (slot >= 0) {
+        [unroll] for (int i = 0; i < 16; ++i) p_probe_buf[slot * 16 + i] = g_pr[i];
+      }
+    }
+    h += add * 0.5;
     c.rgb = pow(max(tone(h, p_tone.z), 0.0), 1.0 / 2.2);
   } else {
     c.rgb = lerp(c.rgb, pow(saturate(refl.rgb / max(refl.a, 1e-4)), 1.0 / 2.2), refl.a);
     // Screen blend: the 8-bit scene has no headroom, plain addition clipped sunlit sand and sky to white.
+    if (p_uw.x != 0) c.rgb = pow(saturate(uw_apply(pow(saturate(c.rgb), 2.2), p)), 1.0 / 2.2);  // Medium first (above).
     c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(add));
-    if (p_uw.x != 0) c.rgb = pow(saturate(uw_apply(pow(saturate(c.rgb), 2.2), p)), 1.0 / 2.2);
   }
   return c;
 }

@@ -176,7 +176,7 @@ struct LightStat {
   double sum[3], mn = 1e9, mx = 0;
   uint64_t corners, meshes;
 };
-LightStat g_light[2][4];
+LightStat g_light[2][5];  // Per ObjectClass (kObjectClasses, static_assert in classify's block).
 DWORD g_light_log = 0;
 
 void stats_log() {
@@ -201,9 +201,9 @@ void stats_log() {
   }
   if (t - g_light_log >= 10000) {
     g_light_log = t;
-    static const char* const kNames[] = {"other", "actor", "blob", "static"};
+    static const char* const kNames[] = {"other", "actor", "blob", "static", "terrain"};
     for (int u = 0; u < 2; ++u)
-      for (int k = 0; k < 4; ++k) {
+      for (int k = 0; k < 5; ++k) {
         LightStat& s = g_light[u][k];
         if (!s.corners) continue;
         const double n = double(s.corners);
@@ -474,13 +474,15 @@ void draw_mesh(uint8_t* cam, uint8_t* mesh, bool verify) {
 // Actors are the objects whose entry type (obj +0x14 -> +10) is an NPC number (< 0x200, Avatar 0);
 // their blob shadow is its own object of type 4981 with flag 0x20 at +0x170 (RE_NOTES "Actors and
 // blob shadows"). Only actors within ShadowDistance of the camera cast.
-enum ObjectClass { kOther, kActor, kBlob, kStatic };
+enum ObjectClass { kOther, kActor, kBlob, kStatic, kTerrain, kObjectClasses };
+// g_light is indexed by the class (an index past it overwrote memory under water: crash 2026-11-30).
+static_assert(kObjectClasses == sizeof(g_light[0]) / sizeof(g_light[0][0]), "g_light per class");
 ObjectClass classify(const uint8_t* cam, const uint8_t* mesh) {
   const auto* obj = static_cast<const uint8_t*>(object_fade::current_object());
   const uint8_t* geo = at<uint8_t*>(mesh, 0xa8);
   if (!obj || !geo || (at<uint32_t>(mesh, 0xc4) & 4)) return kOther;
   const uint8_t* entry = at<uint8_t*>(obj, 0x14);
-  if (!entry) return kStatic;  // Terrain cells have no entry.
+  if (!entry) return kTerrain;  // Terrain cells have no entry.
   const uint16_t type = at<uint16_t>(entry, 10);
   if (type == 4981 && (at<uint32_t>(obj, 0x170) & 0x20)) return kBlob;
   if (type >= 0x200) return kStatic;
@@ -614,8 +616,11 @@ void __fastcall hk_mesh(uint8_t* cam, void* edx, uint8_t* mesh) {
   // Terrain cells: objects without an entry (classify).
   const auto* cur = static_cast<const uint8_t*>(object_fade::current_object());
   // Objects in an interior portal space (object +0x1c != -1, RE_NOTES "Portals").
-  const bool in_space = oc == kStatic && cur && at<int32_t>(cur, 0x1c) != -1 && cfg.use_d3d11;
+  const bool in_space = (oc == kStatic || oc == kTerrain) && cur && at<int32_t>(cur, 0x1c) != -1 && cfg.use_d3d11;
   if (in_space) glide::renderer().set_interior_obj(true);
+  // Statics only: the engine darkens submerged objects by depth (0x4da7b0) but not terrain cells, so
+  // the mark (uw_apply undoes that darkening) on terrain blew its color out to a grey-blue (debug view
+  // 9: the beach slope marked as object, user 2026-11-29).
   const bool object_mark = oc == kStatic && !in_space && cfg.use_d3d11 && glide::renderer().underwater();
   if (object_mark) glide::renderer().set_object_mark(true);
   if (oc == kBlob && glide::renderer().shadows_on()) {

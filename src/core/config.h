@@ -164,6 +164,12 @@ struct Config {
   float underwater_shafts = 1.0f;
   // [Post] WaterRipples: rings spreading on the water where characters wade or swim (strength, 0 = off).
   float water_ripples = 1.0f;
+  // [Post] RainRipples: raindrop rings on the water while it rains (strength, 0 = off); storms also
+  // raise the wind waves.
+  float rain_ripples = 1.0f;
+  // [Post] ForceStorm: test aid, keeps the storm on the Avatar at this intensity (0..1; -1 = the game's
+  // own weather). Writes the weather object like SkySweepKey (sky_sweep.cpp); reload a save afterwards.
+  float force_storm = -1.0f;
   // [Post] ReflectionScale: SSR and planar reflection targets at 1/n of the render target (1 or 2);
   // at 2 (the old fixed half) the reflections looked low resolution (user 2026-11-19).
   int reflection_scale = 1;
@@ -272,6 +278,7 @@ struct Config {
   bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
   int mesh_path_key = 0;      // Toggle MeshFastPath in game (A/B comparisons); 0 = none.
   int gpu_water_key = 0;      // Toggle GpuWater in game; 0 = none.
+  bool renderdoc = false;     // [Debug] RenderDoc: load RenderDoc's x86 hook before the D3D11 device.
   int sky_sweep_key = 0;      // [Debug] SkySweepKey: map the sky by time and weather (sky_sweep.cpp); 0 = none.
   int texture_array_key = 0;  // Toggle TextureArrays in game (A/B: the image must not change); 0 = none.
 

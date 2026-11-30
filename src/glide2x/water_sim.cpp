@@ -22,15 +22,17 @@ namespace {
 
 constexpr int kN = 512;
 constexpr float kTexel = 3.0f;
-// Game scale: one unit ~ 1.2 cm, so g = 9.81 m/s^2 ~ 817 u/s^2 and sigma / rho = 7.4e-5 m^3/s^2 ~
-// 42800 u^3/s^2 (capillary waves under ~2 cm, finer than a texel; kept for the shortest ripples).
-constexpr float kG = 817.0f, kTension = 42800.0f;
+// Game scale: one unit ~ 1.2 cm (83.3 u/m), so g = 9.81 m/s^2 ~ 817 u/s^2 and sigma / rho = 7.4e-5
+// m^3/s^2 x 83.3^3 ~ 42.8 u^3/s^2 (capillary waves under ~2 cm, finer than a texel). It was 42800 (m vs
+// mm): the shortest 3-unit ripples ran ~7x too fast (omega 224 instead of 30 rad/s, RE_NOTES).
+constexpr float kG = 817.0f, kTension = 42.8f;
 
 struct WsConstants {
   float ws0[4];
   float ws1[4];
   float ws2[4];
   float ws3[4];
+  float ws4[4];
   float src[Renderer::kWaterSources * 2][4];
 };
 
@@ -143,7 +145,17 @@ void Renderer::water_sim_run() {
   }
   ws_source_count_ = 0;  // Each change is injected once, even if the next frame brings no new game frame.
   c.ws0[2] = float(n);
-  c.ws0[3] = n > 0 ? 1.0f : 0.0f;
+  // Rain on the water (user 2026-11-29): drops from the raining state on (storm intensity 0.5), full
+  // by 0.8; up to 0.02 drops per 3-unit texel per second (~15 per square meter per second).
+  const float rain = std::clamp((storm_intensity() - 0.45f) / 0.35f, 0.0f, 1.0f) * cfg.rain_ripples;
+  if (rain > 0.0f) {
+    c.ws4[0] = std::min(0.02f * rain * dt, 0.5f);
+    c.ws4[1] = 1.2f;
+    static uint32_t seed = 0;
+    c.ws4[2] = float(++seed % 65536u);  // Its bits feed the drop hash.
+    c.ws4[3] = 0.8f;
+  }
+  c.ws0[3] = n > 0 || rain > 0.0f ? 1.0f : 0.0f;
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(cb_ws_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
   std::memcpy(m.pData, &c, sizeof(c));
@@ -165,7 +177,7 @@ void Renderer::water_sim_run() {
     ctx_->CSSetUnorderedAccessViews(0, 1, no_uav, nullptr);
     ctx_->CSSetShaderResources(0, 1, no_srv);
   };
-  if (n > 0) {
+  if (c.ws0[3] != 0.0f) {
     ctx_->CSSetShader(cs_ws_source_.Get(), nullptr, 0);
     ctx_->CSSetUnorderedAccessViews(0, 1, ws_b_.uav.GetAddressOf(), nullptr);
     ctx_->Dispatch(kN / 8, kN / 8, 1);

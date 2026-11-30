@@ -97,6 +97,11 @@ bool key_down_in_game(int vk) {
 
 // Never destroyed: releasing D3D/DXGI objects from DLL_PROCESS_DETACH (under the loader lock)
 // can deadlock and leave u9.exe running after exit. grGlideShutdown releases the GPU resources.
+void* g_renderdoc_trigger = nullptr;  // RenderDoc TriggerCapture ([Debug] RenderDoc).
+void renderdoc_capture() {
+  if (g_renderdoc_trigger) reinterpret_cast<void(__cdecl*)()>(g_renderdoc_trigger)();
+}
+
 Renderer& renderer() {
   static Renderer* r = new Renderer;
   return *r;
@@ -108,6 +113,23 @@ bool Renderer::init_device() {
 #ifdef _DEBUG
   flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
+  // [Debug] RenderDoc: its 32-bit hook must be loaded before the device exists; captures with its
+  // default key (Print Screen) go to %TEMP%\RenderDoc.
+  if (config().renderdoc && !GetModuleHandleW(L"renderdoc.dll")) {
+    const HMODULE rd = LoadLibraryW(LR"(C:\Program Files\RenderDoc\x86\renderdoc.dll)");
+    // In-application API (renderdoc_app.h, RENDERDOC_API_1_1_2 = 10102): entry 11 is
+    // SetCaptureFilePathTemplate, entry 15 TriggerCapture (both __cdecl). Print Screen did not reach
+    // RenderDoc's own key polling in game, so the screenshot key triggers a capture too.
+    using GetApiFn = int(__cdecl*)(int, void**);
+    const auto get_api = rd ? reinterpret_cast<GetApiFn>(GetProcAddress(rd, "RENDERDOC_GetAPI")) : nullptr;
+    void** api = nullptr;
+    if (get_api && get_api(10102, reinterpret_cast<void**>(&api)) && api) {
+      reinterpret_cast<void(__cdecl*)(const char*)>(api[11])(R"(D:\Projetos\U9Remaster\re\captures\u9)");
+      g_renderdoc_trigger = api[15];
+    }
+    U9R_LOG("renderdoc: %s", g_renderdoc_trigger ? "loaded (the screenshot key also captures, into re/captures)"
+                                                 : "x86 renderdoc.dll or its API not found");
+  }
   D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &level, 1, D3D11_SDK_VERSION,
                                  &device_, nullptr, &ctx_);
@@ -961,7 +983,26 @@ void Renderer::flush() {
 }
 
 void Renderer::flush_verts() {
+  const float bb[6] = {batch_bounds_[0], batch_bounds_[1], batch_bounds_[2], batch_bounds_[3], batch_bounds_[4],
+                       batch_bounds_[5]};
+  batch_bounds_[0] = batch_bounds_[2] = batch_bounds_[4] = 1e30f;
+  batch_bounds_[1] = batch_bounds_[3] = batch_bounds_[5] = -1e30f;
   if (verts_.empty() || !scene_rtv_) {
+    verts_.clear();
+    return;
+  }
+  // The engine's full-screen under water veil (RE_NOTES: 12 vertices covering the whole game screen at
+  // one depth ~40-80 units ahead, combine LOCAL, constant rgb 48 / alpha 60, no depth write, drawn
+  // after the world). It is the game's own blue under water tint; our medium (uw_apply) replaces that
+  // look, and the veil blended over objects behind its depth only: the Avatar read the clear color
+  // with its own depth and mark, so it turned bluish or dark with the camera distance and angle
+  // (frame dump pixel history 2026-11-30: Avatar 5,3,2, then this batch -> 4,14,24).
+  if (underwater_ && config().underwater_look && post_active() && !snap_.ui && !(snap_.depth & 16) &&
+      verts_.size() <= 24 && snap_.c.cc[0] == GR_COMBINE_FUNCTION_LOCAL && bb[0] <= 1.0f &&
+      bb[1] >= float(game_w_) - 1.0f && bb[2] <= 1.0f && bb[3] >= float(game_h_) - 1.0f && bb[4] > 0.0f &&
+      bb[5] - bb[4] <= 1e-3f * bb[5]) {
+    if (veils_skipped_++ == 0) U9R_LOG("under water: the engine's full-screen veil is skipped (oow %.5f)", bb[4]);
+    if (dump_active_) dump_note("veil skipped (oow %.5f, %zu verts)", bb[4], verts_.size());
     verts_.clear();
     return;
   }
@@ -1028,6 +1069,7 @@ void Renderer::flush_verts() {
       bind_target(bg ? 4 : 2);
       set_om(ui_blend, no_depth_.Get());
       ctx_->Draw(chunk, first);
+      if (dump_active_) dump_pixel("ui");
       // The HUD also writes depth (a 1/w = 0.0102 plane), which hides the translucent world geometry
       // and the Avatar's shadow that u9.exe draws after it; keep that by writing it into the scene.
       if (ui_depth) {
@@ -1057,6 +1099,7 @@ void Renderer::flush_verts() {
         set_om(blend, depth);
       }
       ctx_->Draw(chunk, first);
+      if (dump_active_) dump_pixel(defer ? "world deferred" : "world");
       if (fx_tile) fx_mask_draw(chunk, first);
     }
     vb_offset_ += chunk_bytes;
@@ -1169,6 +1212,9 @@ ID3D11SamplerState* Renderer::sampler_state(uint32_t key, float lod_bias) {
 
 void Renderer::push(const GrVertex& v) {
   if (!res_list_.empty()) flush_res();  // Resident triangles queued earlier draw first.
+  float* bb = batch_bounds_;
+  bb[0] = std::min(bb[0], v.x), bb[1] = std::max(bb[1], v.x), bb[2] = std::min(bb[2], v.y), bb[3] = std::max(bb[3], v.y);
+  bb[4] = std::min(bb[4], v.oow), bb[5] = std::max(bb[5], v.oow);
   if (dump_active_) {
     dump_x_[0] = std::min(dump_x_[0], v.x), dump_x_[1] = std::max(dump_x_[1], v.x);
     dump_y_[0] = std::min(dump_y_[0], v.y), dump_y_[1] = std::max(dump_y_[1], v.y);
@@ -1476,6 +1522,7 @@ void Renderer::water_draw(WaterConstants& c, int count) {
     set_om(blend, depth);
   }
   ctx_->DrawInstanced(6, UINT(count) * c.info[1], 0, 0);
+  if (dump_active_) dump_pixel("gpu water");
   pipeline_bound_ = false;  // Input layout and vertex shader changed: rebind on the next draw.
 }
 
@@ -1644,6 +1691,7 @@ void Renderer::draw_res_list(const Snapshot& s, const float st[2], const uint32_
     std::memcpy(static_cast<uint32_t*>(m.pData) + size_t(res_list_offset_) * 2, list, size_t(n) * 8);
     ctx_->Unmap(res_list_buf_.Get(), 0);
     ctx_->Draw(n, res_list_offset_);
+    if (dump_active_) dump_pixel("res");
     ++res_stats_.flushes;
     res_stats_.tris += n / 3;
     res_list_offset_ += n;
@@ -2101,6 +2149,7 @@ void Renderer::dump_poll() {
       CloseHandle(probe_file_);
       probe_file_ = INVALID_HANDLE_VALUE;
     }
+    dump_pixel_log();
     U9R_LOG("frame dump %u (dm: depth mode, dk: depth key en|func<<1|mask<<4, bl: blend src|dst<<8|asrc<<16|adst<<24, "
             "smp: min|mag<<1|clampS<<2|clampT<<3|mip<<4|mipblend<<5)\n%s",
             dump_count_++, dump_.c_str());
@@ -2311,6 +2360,55 @@ bool Renderer::lfb_read_region(int buffer, uint32_t x, uint32_t y, uint32_t w, u
                 w * 2);
   }
   return true;
+}
+
+void Renderer::dump_pixel(const char* tag) {
+  if (!scene_ || dpx_tags_.size() >= 4096) return;
+  D3D11_TEXTURE2D_DESC sd;
+  scene_->GetDesc(&sd);
+  if (!dpx_staging_) {
+    D3D11_TEXTURE2D_DESC d = sd;
+    d.SampleDesc.Count = 1, d.SampleDesc.Quality = 0;
+    d.MipLevels = d.ArraySize = 1;
+    d.BindFlags = 0;
+    d.MiscFlags = 0;
+    if (sd.SampleDesc.Count > 1 && FAILED(device_->CreateTexture2D(&d, nullptr, &dpx_resolve_))) return;
+    d.Width = 4096, d.Height = 1;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device_->CreateTexture2D(&d, nullptr, &dpx_staging_))) return;
+  }
+  ID3D11Texture2D* src = scene_.Get();
+  if (sd.SampleDesc.Count > 1) {
+    ctx_->ResolveSubresource(dpx_resolve_.Get(), 0, scene_.Get(), 0, sd.Format);
+    src = dpx_resolve_.Get();
+  }
+  const UINT x = sd.Width / 2, y = sd.Height * 13 / 20;
+  const D3D11_BOX box{x, y, 0, x + 1, y + 1, 1};
+  ctx_->CopySubresourceRegion(dpx_staging_.Get(), 0, UINT(dpx_tags_.size()), 0, 0, src, 0, &box);
+  char t[96];
+  std::snprintf(t, sizeof t, "%s (after dump batch %u, depth key %02x, blend %08x)", tag, dump_batch_, snap_.depth,
+                snap_.blend);
+  dpx_tags_.emplace_back(t);
+}
+
+void Renderer::dump_pixel_log() {
+  if (dpx_tags_.empty() || !dpx_staging_) return;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(ctx_->Map(dpx_staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+    const uint8_t* p = static_cast<const uint8_t*>(m.pData);
+    uint32_t prev = 0xffffffffu;
+    for (size_t i = 0; i < dpx_tags_.size(); ++i) {
+      uint32_t v;
+      std::memcpy(&v, p + i * 4, 4);
+      if (v != prev)
+        U9R_LOG("dump pixel %zu: rgba %u %u %u %u after %s", i, v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, v >> 24,
+                dpx_tags_[i].c_str());
+      prev = v;
+    }
+    ctx_->Unmap(dpx_staging_.Get(), 0);
+  }
+  dpx_tags_.clear();
 }
 
 }  // namespace u9r::glide

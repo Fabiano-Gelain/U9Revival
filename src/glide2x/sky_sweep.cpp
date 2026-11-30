@@ -33,6 +33,16 @@ uint32_t* game_clock() {
 // Called once per frame from post_run (after the world was drawn and the sky captured).
 void Renderer::sky_sweep_frame() {
   const Config& cfg = config();
+  if (cfg.force_storm >= 0.0f && !sweep_active_) {
+    auto* game = *reinterpret_cast<uint8_t**>(0x850228);
+    const uint8_t* origin = game ? *reinterpret_cast<uint8_t**>(game + 0xbc) : nullptr;
+    if (origin) {
+      auto* w = reinterpret_cast<uint8_t*>(kWeather);
+      *reinterpret_cast<int*>(w + 0x4c) = 0;
+      std::memcpy(w + 0x54, origin + 0xc4, 8);
+      std::memcpy(w + 0x74, &cfg.force_storm, 4);
+    }
+  }
   if (!cfg.sky_sweep_key) return;
   const bool down = (GetAsyncKeyState(cfg.sky_sweep_key) & 0x8000) != 0;
   const bool pressed = down && !sweep_key_down_;
