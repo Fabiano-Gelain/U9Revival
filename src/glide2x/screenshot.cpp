@@ -10,6 +10,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/gpu_water.h"
 #include "glide2x/renderer.h"
 
 namespace u9r::glide {
@@ -140,8 +141,13 @@ void capture() {
   bool ok = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
             write_bmp(file, static_cast<const uint8_t*>(m.pData), m.RowPitch, desc.Width, desc.Height);
   ctx->Unmap(staging.Get(), 0);
-  U9R_LOG("screenshot: %s %ls (%ux%u, format %d, camera %.0f below the water)", ok ? "saved" : "FAILED", file.c_str(),
-          desc.Width, desc.Height, desc.Format, renderer().camera_water_depth());
+  const float* l = renderer().shot_light_;
+  U9R_LOG("screenshot: %s %ls (%ux%u, format %d, camera %.0f below the water), time %02d:%02d, storm %.2f, sky light %.3f "
+          "%.3f %.3f, engine ambient %.2f %.2f %.2f, deferred water %d, water cells lit %d bright %d textured %d",
+          ok ? "saved" : "FAILED", file.c_str(), desc.Width, desc.Height, desc.Format, renderer().camera_water_depth(),
+          int(l[0]) / 3600, int(l[0]) % 3600 / 60, l[1], l[2], l[3], l[4], l[5], l[6], l[7],
+          int(renderer().shot_water_deferred_), gpu_water::last_mode_counts()[0], gpu_water::last_mode_counts()[1],
+          gpu_water::last_mode_counts()[2]);
   if (ok) MessageBeep(MB_OK);
 }
 

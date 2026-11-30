@@ -177,6 +177,10 @@ class Renderer {
   bool underwater() const { return underwater_; }
   // Camera depth below the local water height (negative above it), logged with each screenshot.
   float camera_water_depth() const { return cam_water_depth_; }
+  // Light state of the last post frame, for the screenshot log line (time of day, storm, sky light
+  // p_uw5, engine ambient p_uw4, deferred water drawn).
+  float shot_light_[8] = {};
+  bool shot_water_deferred_ = false;
   // Bodies crossing the water surface (gpu_water.cpp) for the interaction sim (water_sim.cpp): per
   // source, now and one step before: world x, y, radius, displacement weight (units of height).
   static constexpr int kWaterSources = 16;

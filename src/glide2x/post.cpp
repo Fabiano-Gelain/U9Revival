@@ -939,30 +939,42 @@ bool Renderer::post_run() {
   c.bubble_info[1] = cfg.underwater_bubbles;
   std::memcpy(c.bubble, bubbles_, sizeof(c.bubble));
   for (int i = 0; i < 3; ++i) c.cam[i] = view_.pos[i];
+  // The engine's flat ambient (lighting object 0x8515f0 +0x6c..0x74, 0..255; 0x4d8140): the lit
+  // color is about albedo x ambient, so uw_apply relights things by the light at their depth and the
+  // water seen from above swaps it for the sky's light (water_shade). Above and under water.
+  const uint8_t* lighting = reinterpret_cast<const uint8_t*>(0x8515f0);
+  float amb[3];
+  std::memcpy(amb, lighting + 0x6c, sizeof(amb));
+  const bool unlit = *reinterpret_cast<const int32_t*>(lighting + 0x58) != 0;
+  for (int i = 0; i < 3; ++i) c.uw4[i] = unlit ? 1.0f : std::clamp(amb[i] / 255.0f, 0.0f, 1.0f);
+  // Light in the water follows the sky's color (user 2026-11-29: 'a cor sempre acompanhar a cor do
+  // céu'). Under water the engine fogs the whole dome, so the sky comes from the table measured above
+  // water (sky_table.h): clear and storm curves by time of day (weather +0, seconds), blended by
+  // smoothstep(0.05, 0.33, intensity). Normalized by the clear noon sky, so clear noon keeps the
+  // approved light 0.95 (phase 3); dawn turns amber, dusk lilac, storms grey, night dark as the sky.
+  {
+    const int tod = std::clamp(*reinterpret_cast<const int*>(0x13206d8), 0, 86399);
+    const float f = float(tod) / 900.0f;
+    const int i0 = int(f) % 96, i1 = (i0 + 1) % 96;
+    const float a = f - std::floor(f);
+    float x = std::clamp((storm - 0.05f) / 0.28f, 0.0f, 1.0f);
+    const float ws = x * x * (3.0f - 2.0f * x);
+    for (int k = 0; k < 3; ++k) {
+      const float clear = kSkyClear[i0][k] + (kSkyClear[i1][k] - kSkyClear[i0][k]) * a;
+      const float st = kSkyStorm[i0][k] + (kSkyStorm[i1][k] - kSkyStorm[i0][k]) * a;
+      c.uw5[k] = 0.95f * (clear + (st - clear) * ws) / kSkyClear[48][k];
+    }
+    c.uw5[3] = ws;
+  }
+  shot_light_[0] = float(*reinterpret_cast<const int*>(0x13206d8));
+  shot_light_[1] = storm;
+  for (int i = 0; i < 3; ++i) shot_light_[2 + i] = c.uw5[i], shot_light_[5 + i] = c.uw4[i];
+  shot_water_deferred_ = water_deferred_;
   if (uw) {
     c.uw[0] = 1.0f;
     c.uw[1] = cfg.underwater_absorption;
     c.uw[2] = caus_srv ? cfg.underwater_caustics * direct : 0.0f;
     c.wat2[1] = direct;
-    // Light in the water follows the sky's color (user 2026-11-29: 'a cor sempre acompanhar a cor do
-    // céu'). Under water the engine fogs the whole dome, so the sky comes from the table measured above
-    // water (sky_table.h): clear and storm curves by time of day (weather +0, seconds), blended by
-    // smoothstep(0.05, 0.33, intensity). Normalized by the clear noon sky, so clear noon keeps the
-    // approved light 0.95 (phase 3); dawn turns amber, dusk lilac, storms grey, night dark as the sky.
-    {
-      const int tod = std::clamp(*reinterpret_cast<const int*>(0x13206d8), 0, 86399);
-      const float f = float(tod) / 900.0f;
-      const int i0 = int(f) % 96, i1 = (i0 + 1) % 96;
-      const float a = f - std::floor(f);
-      float x = std::clamp((storm - 0.05f) / 0.28f, 0.0f, 1.0f);
-      const float ws = x * x * (3.0f - 2.0f * x);
-      for (int k = 0; k < 3; ++k) {
-        const float clear = kSkyClear[i0][k] + (kSkyClear[i1][k] - kSkyClear[i0][k]) * a;
-        const float st = kSkyStorm[i0][k] + (kSkyStorm[i1][k] - kSkyStorm[i0][k]) * a;
-        c.uw5[k] = 0.95f * (clear + (st - clear) * ws) / kSkyClear[48][k];
-      }
-      c.uw5[3] = ws;
-    }
     c.uw[3] = uw_shafts ? cfg.underwater_shafts * direct : 0.0f;
     c.uw2[0] = water_height_;
     c.uw4[3] = water_amp_;
@@ -982,13 +994,6 @@ bool Renderer::post_run() {
       c.uw3[1] = std::min(c.uw3[1], object_fade_start_ * 0.9f);
       c.uw3[2] = std::min(c.uw3[2], object_fade_start_ * 0.9f);
     }
-    // The engine's flat ambient (lighting object 0x8515f0 +0x6c..0x74, 0..255; 0x4d8140): the lit
-    // color is about albedo x ambient, so uw_apply can relight things by the light at their depth.
-    const uint8_t* lighting = reinterpret_cast<const uint8_t*>(0x8515f0);
-    float amb[3];
-    std::memcpy(amb, lighting + 0x6c, sizeof(amb));
-    const bool unlit = *reinterpret_cast<const int32_t*>(lighting + 0x58) != 0;
-    for (int i = 0; i < 3; ++i) c.uw4[i] = unlit ? 1.0f : std::clamp(amb[i] / 255.0f, 0.0f, 1.0f);
     static DWORD uw_log = 0;
     if (GetTickCount() - uw_log >= 10000) {
       uw_log = GetTickCount();

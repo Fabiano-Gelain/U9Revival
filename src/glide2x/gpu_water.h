@@ -8,5 +8,6 @@ namespace u9r::gpu_water {
 void install();  // From DllMain, after object_fade (chains the DrawObjects vtable slot).
 // Actor objects drawn this frame (mesh_path), for the water-contact log (ripples, bubbles).
 void note_actor(const void* obj);
+const int* last_mode_counts();  // Water cells drawn last frame: lit 0x31, bright 0x2b, textured 0x16.
 
 }  // namespace u9r::gpu_water

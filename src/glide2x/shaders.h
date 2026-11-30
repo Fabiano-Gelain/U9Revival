@@ -2326,7 +2326,12 @@ float3 water_shade(int2 p, uint i, WaterPix w, float surf_v, float4 wc, float3 b
   // Absorption per world unit (one unit ~ 1.2 cm): coastal water, scaled by WaterClarity.
   float3 sigma = float3(0.0072, 0.0016, 0.0013) * p_wat.x;
   float3 T = exp(-sigma * path);
-  float3 deep = wt_lin(wc.rgb) * 0.85;
+  // The water body: the game's water texture lit by its own flat ambient (water pass 0x560680: mode
+  // 0x31 corner color (L / dist + ambient) x 0.5, mode 0x16 the ambient), which is bluish at dawn
+  // (47,72,145) while the sky is amber: the water stayed blue-green under a pink sky (user s874-s876).
+  // That light is swapped for the sky's (p_uw5 = 0.95 x sky / clear noon sky, sky_table.h); at clear
+  // noon both are 1 and the approved look stays.
+  float3 deep = wt_lin(wc.rgb) * 0.85 * (p_uw5.xyz / 0.95) / max(p_uw4.xyz, 0.05);
   float3 col = wt_lin(bed * bed_ao) * (1.0 - bed_k) * T + deep * (1.0 - T);
   // No fade into the game's blend: its alpha grows with distance (opaque at ~1270 units), and blending
   // toward it brought back the old near-opaque sheets with their polygon edges (s751, s752); the far

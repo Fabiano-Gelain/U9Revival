@@ -84,6 +84,7 @@ bool g_on = false;
 std::vector<Slot> g_slots;
 std::unordered_map<const uint8_t*, int> g_slot_of;
 std::vector<Renderer::WaterCell> g_lit, g_bright, g_tex;  // Modes 0x31, 0x2b and 0x16.
+int g_last_counts[3] = {};  // Cells per mode drawn in the last frame (screenshot log).
 // Mode 0x16 per-triangle group of each g_tex cell: texture id << 8 | frame (0x560d4b..0x560d67).
 std::vector<std::vector<uint32_t>> g_tex_keys;
 size_t g_tex_used = 0;
@@ -474,6 +475,7 @@ void draw_queued(uint8_t* cam) {
       b = e;
     }
   }
+  g_last_counts[0] = int(g_lit.size()), g_last_counts[1] = int(g_bright.size()), g_last_counts[2] = int(g_tex.size());
   g_lit.clear();
   g_bright.clear();
   g_tex.clear();
@@ -808,5 +810,7 @@ void note_actor(const void* obj) {
     if (g_actors[i] == obj) return;
   g_actors[g_nactors++] = obj;
 }
+
+const int* last_mode_counts() { return g_last_counts; }
 
 }  // namespace u9r::gpu_water
