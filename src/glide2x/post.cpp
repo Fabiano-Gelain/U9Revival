@@ -117,6 +117,7 @@ bool Renderer::post_init() {
               {"ps_gtao", nullptr, &ps_gtao_},                 {"ps_contact", nullptr, &ps_contact_},
               {"ps_godrays", nullptr, &ps_godrays_}, {"ps_uw_shafts", nullptr, &ps_uw_shafts_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
+              {"ps_bloom_down13", nullptr, &ps_bloom_down13_}, {"ps_bloom_up", nullptr, &ps_bloom_up_},
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
               {"ps_gi_color", nullptr, &ps_gi_color_},         {"ps_gi_color", ms, &ps_gi_color_ms_},
               {"ps_gi", nullptr, &ps_gi_},                     {"ps_gi_blur", nullptr, &ps_gi_blur_},
@@ -406,6 +407,11 @@ void Renderer::post_targets() {
     fx_target(fx_gi_[i], fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   }
   fx_target(fx_gi_col_, fx_w_, fx_h_, DXGI_FORMAT_R11G11B10_FLOAT);
+  for (int k = 0; k < kBloomLevels; ++k) {
+    bl_w_[k] = std::max<UINT>(fx_w_ >> k, 1), bl_h_[k] = std::max<UINT>(fx_h_ >> k, 1);
+    fx_target(bl_down_[k], bl_w_[k], bl_h_[k], DXGI_FORMAT_R11G11B10_FLOAT);
+    if (k < kBloomLevels - 1) fx_target(bl_up_[k], bl_w_[k], bl_h_[k], DXGI_FORMAT_R11G11B10_FLOAT);
+  }
   gib_w_ = std::max<UINT>(rt_w_ / 2, 1), gib_h_ = std::max<UINT>(rt_h_ / 2, 1);
   fx_target(gib_col_, gib_w_, gib_h_, DXGI_FORMAT_R11G11B10_FLOAT);
   fx_target(gib_nd_, gib_w_, gib_h_, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -909,6 +915,7 @@ bool Renderer::post_run() {
   c.fx[0] = float(kFxScale);
   c.fx[1] = bloom ? cfg.bloom : 0.0f;
   c.fx[2] = cfg.bloom_threshold;
+  c.fx[3] = cfg.bloom_mode != 0 && bl_up_[0].rtv && ps_bloom_down13_ && ps_bloom_up_ ? 1.0f : 0.0f;
   c.fx_size[0] = float(fx_w_), c.fx_size[1] = float(fx_h_), c.fx_size[2] = float(fx2_w_), c.fx_size[3] = float(fx2_h_);
   c.gi[0] = gi ? cfg.gi : 0.0f;
   c.gi[1] = cfg.gi_radius;
@@ -1158,7 +1165,29 @@ bool Renderer::post_run() {
     ctx_->PSSetSamplers(1, 1, shadow_cmp_.GetAddressOf());
   }
   ID3D11ShaderResourceView* bloom_srv[2] = {};
-  if (bloom) {
+  if (bloom && c.fx[3] != 0.0f) {
+    // Mode 1: bright pass -> down[0]; 13-tap downsamples down[1..5]; tent upsamples up[4..0].
+    post_pass(bl_down_[0].rtv.Get(), ms ? ps_bloom_bright_ms_.Get() : ps_bloom_bright_.Get(), nullptr);
+    auto level = [&](FxTarget& dst, int k, ID3D11PixelShader* ps, ID3D11ShaderResourceView* src,
+                     ID3D11ShaderResourceView* same) {
+      D3D11_VIEWPORT lv{0, 0, float(bl_w_[k]), float(bl_h_[k]), 0, 1};
+      ctx_->RSSetViewports(1, &lv);
+      ctx_->OMSetRenderTargets(1, dst.rtv.GetAddressOf(), nullptr);
+      ctx_->PSSetShaderResources(11, 1, &src);
+      ctx_->PSSetShaderResources(13, 1, &same);
+      post_pass(dst.rtv.Get(), ps, nullptr);
+      ID3D11ShaderResourceView* none[3] = {};
+      ctx_->PSSetShaderResources(11, 3, none);
+    };
+    for (int k = 1; k < kBloomLevels; ++k)
+      level(bl_down_[k], k, ps_bloom_down13_.Get(), bl_down_[k - 1].srv.Get(), nullptr);
+    for (int k = kBloomLevels - 2; k >= 0; --k) {
+      ID3D11ShaderResourceView* below = k == kBloomLevels - 2 ? bl_down_[k + 1].srv.Get() : bl_up_[k + 1].srv.Get();
+      level(bl_up_[k], k, ps_bloom_up_.Get(), below, bl_down_[k].srv.Get());
+    }
+    ctx_->RSSetViewports(1, &fvp);
+    bloom_srv[0] = bl_up_[0].srv.Get();
+  } else if (bloom) {
     // bright -> b1[0], blur h -> b1[1], v -> b1[0]; down -> b2[0], blur h -> b2[1], v -> b2[0].
     post_pass(fx_b1_[0].rtv.Get(), ms ? ps_bloom_bright_ms_.Get() : ps_bloom_bright_.Get(), nullptr);
     blur_from(fx_b1_[0], fx_b1_[1], ps_bloom_h_.Get());

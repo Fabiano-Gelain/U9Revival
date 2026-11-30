@@ -674,7 +674,7 @@ cbuffer Post : register(b5) {
   float4 p_ao2;     // x: target pixels per AO pixel (1 or 2), y: largest radius in AO pixels, zw: AO size
   float4 p_sun;     // xy: sun position in target pixels, z: 1 = god rays, w: intensity
   float4 p_sun_col; // rgb: sun color, w: sky mip for the ray mask
-  float4 p_fx;      // x: target px per effect px (rays, bloom level 1), y: bloom intensity, z: bloom threshold
+  float4 p_fx;      // x: target px per effect px (rays, bloom level 1), y: bloom intensity, z: bloom threshold, w: BloomMode (1 = mip chain)
   float4 p_fx_size; // xy: rays / bloom level 1 size, zw: bloom level 2 size
   float4 p_gi;      // x: intensity (0 = off), y: radius (world units), z: largest radius in effect px, w: fade end
   float4 p_gi2;     // x: sky light weight (0 = no sky captured this frame), y: sky mip, z: water receives bounce, w: sun shadows on water
@@ -1321,6 +1321,39 @@ float4 ps_bloom_down(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
                  p_src.SampleLevel(p_lin_smp, uv + t * float2(0.5, -0.5), 0) +
                  p_src.SampleLevel(p_lin_smp, uv + t * float2(-0.5, 0.5), 0) +
                  p_src.SampleLevel(p_lin_smp, uv + t * float2(0.5, 0.5), 0));
+}
+
+// [Post] BloomMode 1: the bloom of Call of Duty: Advanced Warfare (Jimenez, SIGGRAPH 2014 "Next
+// Generation Post Processing in Call of Duty: AW"): a 13-tap downsample chain to 1/32 of the bright
+// pass (six levels), Karis-weighted on the first level against fireflies, then 3x3 tent upsamples
+// that add each level on the way back up. A wide, smooth glow without the flicker of the old pass,
+// whose 1/4-size texels took 4 point samples of their 16 pixels (small highlights blinked as the
+// camera moved).
+float4 ps_bloom_down13(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float w, h;
+  p_src.GetDimensions(w, h);
+  float2 t = 1.0 / float2(w, h);
+#define BS(x, y) p_src.SampleLevel(p_lin_smp, uv + t * float2(x, y), 0).rgb
+  float3 a = BS(-2, -2), b = BS(0, -2), c = BS(2, -2);
+  float3 d = BS(-1, -1), e = BS(1, -1);
+  float3 f = BS(-2, 0), g = BS(0, 0), hh = BS(2, 0);
+  float3 i = BS(-1, 1), j = BS(1, 1);
+  float3 k = BS(-2, 2), l = BS(0, 2), m = BS(2, 2);
+#undef BS
+  // Five overlapping 2x2 boxes: the center one weighs 0.5, the corner ones 0.125 each.
+  return float4((d + e + i + j) * 0.125 + (a + b + f + g + b + c + g + hh + f + g + k + l + g + hh + l + m) * 0.03125, 1);
+}
+
+// Upsample: this level (p_bloom1) plus the level below (p_src) through a 3x3 tent.
+float4 ps_bloom_up(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float w, h;
+  p_src.GetDimensions(w, h);
+  float2 t = 1.0 / float2(w, h);
+#define BS(x, y) p_src.SampleLevel(p_lin_smp, uv + t * float2(x, y), 0).rgb
+  float3 s = BS(0, 0) * 4.0 + (BS(-1, 0) + BS(1, 0) + BS(0, -1) + BS(0, 1)) * 2.0 +
+             (BS(-1, -1) + BS(1, -1) + BS(-1, 1) + BS(1, 1));
+#undef BS
+  return float4(p_bloom1.SampleLevel(p_lin_smp, uv, 0).rgb + s / 16.0, 1);
 }
 
 // 9-tap Gaussian with linear-filtered taps (5 fetches), horizontal, or vertical with BLOOM_V.
@@ -2200,17 +2233,40 @@ float4 ps_bloom_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Tar
   int2 base = int2(pos.xy * p_fx.x);
   int o = max(int(p_fx.x * 0.25), 1);
   float3 c = 0;
-  [unroll] for (int k = 0; k < 4; ++k) {
-    int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
-    if (is_no_fx_scene(q)) continue;  // The target cursor's color neither bounces nor blooms (also under water).
-#ifdef POST_MS
-    c += p_scene.Load(q, 0).rgb;
-#else
-    c += p_scene.Load(int3(q, 0)).rgb;
-#endif
-  }
-  c *= 0.25;
   int2 q0 = base + int2(2 * o, 2 * o);
+  if (p_fx.w != 0) {
+    // Every pixel of the texel's block, Karis-weighted (1 / (1 + luma)): a lone very bright pixel
+    // can no longer dominate the texel and blink as it crosses texels.
+    int F = int(p_fx.x);
+    int2 b0 = int2(pos.xy) * F;
+    q0 = b0 + F / 2;
+    float ws = 0.0;
+    [loop] for (int y = 0; y < F; ++y)
+      [loop] for (int x = 0; x < F; ++x) {
+        int2 q = b0 + int2(x, y);
+        if (is_no_fx_scene(q)) continue;  // The target cursor's color neither bounces nor blooms (also under water).
+#ifdef POST_MS
+        float3 s = p_scene.Load(q, 0).rgb;
+#else
+        float3 s = p_scene.Load(int3(q, 0)).rgb;
+#endif
+        float kw = 1.0 / (1.0 + dot(s, float3(0.299, 0.587, 0.114)));
+        c += s * kw;
+        ws += kw;
+      }
+    c /= max(ws, 1e-4);
+  } else {
+    [unroll] for (int k = 0; k < 4; ++k) {
+      int2 q = base + int2((k & 1) ? 3 * o : o, (k >> 1) ? 3 * o : o);
+      if (is_no_fx_scene(q)) continue;  // The target cursor's color neither bounces nor blooms (also under water).
+#ifdef POST_MS
+      c += p_scene.Load(q, 0).rgb;
+#else
+      c += p_scene.Load(int3(q, 0)).rgb;
+#endif
+    }
+    c *= 0.25;
+  }
   float3 dbg;
   float sh = p_sh.x > 0 ? sun_shadow(q0, dbg) : 0.0;
   float3 fx_add = 0;
@@ -2508,8 +2564,12 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     float3 r = p_rays.SampleLevel(p_lin_smp, tuv, 0) * p_sun_col.rgb * p_sun.w * over;
     add += r;
   }
-  if (p_fx.y > 0)
-    add += (p_bloom1.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.6 + p_bloom2.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.8) * p_fx.y;
+  if (p_fx.y > 0) {
+    // Mode 1: the chain's sum of six levels / 6 is the mean blurred bright light; x 1.4 matches the
+    // old pass's total weight (0.6 + 0.8), so the strength stays calibrated while the glow widens.
+    if (p_fx.w != 0) add += p_bloom1.SampleLevel(p_lin_smp, tuv, 0).rgb * (1.4 / 6.0) * p_fx.y;
+    else add += (p_bloom1.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.6 + p_bloom2.SampleLevel(p_lin_smp, tuv, 0).rgb * 0.8) * p_fx.y;
+  }
   if (p_tone.x != 0) {
     // 2.2 gamma: the game's colors as displayed. The 0.5 matches the screen blend's strength in the
     // midtones, so bloom and rays keep the calibrated look and only highlights change.

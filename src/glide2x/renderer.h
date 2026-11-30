@@ -779,6 +779,11 @@ class Renderer {
   };
   FxTarget fx_rays_, fx_rays2_, fx_b1_[2], fx_b2_[2], fx_gi_col_, fx_gi_[2], fx_ssr_;
   FxTarget fx_shore_;  // Deferred water fraction around each 1/kFxScale texel (soft water edge).
+  // BloomMode 1 chain: down[0] = the bright pass at 1/kFxScale, each next level half the size; up[k] =
+  // down[k] + tent(up[k + 1]) (up[5] is down[5]).
+  static constexpr int kBloomLevels = 6;
+  FxTarget bl_down_[kBloomLevels], bl_up_[kBloomLevels - 1];
+  UINT bl_w_[kBloomLevels] = {}, bl_h_[kBloomLevels] = {};
   // Temporal AA: two float16 histories at the scene target size, read one / write the other.
   FxTarget taa_hist_[2];
   Com<ID3D11PixelShader> ps_taa_, ps_taa_ms_;
@@ -829,7 +834,8 @@ class Renderer {
   uint64_t water_forced_ = 0;  // Water batches given depth write (TracePost).
   // TracePost: water snapshots by state (depth mode/func/mask, UI plane, blend src/dst, alpha test).
   std::unordered_map<uint64_t, uint64_t> water_states_;
-  Com<ID3D11PixelShader> ps_bloom_bright_, ps_bloom_bright_ms_, ps_bloom_down_, ps_bloom_h_, ps_bloom_v_;
+  Com<ID3D11PixelShader> ps_bloom_bright_, ps_bloom_bright_ms_, ps_bloom_down_, ps_bloom_h_, ps_bloom_v_, ps_bloom_down13_,
+      ps_bloom_up_;
   Com<ID3D11PixelShader> ps_gi_color_, ps_gi_color_ms_, ps_gi_, ps_gi_blur_, ps_ssr_, ps_ssr_ms_;
   bool fx_target(FxTarget& t, UINT w, UINT h, DXGI_FORMAT f);
   void dump_reset_bounds() {

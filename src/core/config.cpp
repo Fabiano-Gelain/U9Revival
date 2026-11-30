@@ -93,6 +93,7 @@ void load_post(Config& c, const wchar_t* path) {
   c.bloom = std::clamp(float(_wtof(buf)), 0.0f, 2.0f);
   GetPrivateProfileStringW(L"Post", L"BloomThreshold", L"0.65", buf, MAX_PATH, path);
   c.bloom_threshold = std::clamp(float(_wtof(buf)), 0.0f, 0.99f);
+  c.bloom_mode = GetPrivateProfileIntW(L"Post", L"BloomMode", 1, path) != 0 ? 1 : 0;
   GetPrivateProfileStringW(L"Post", L"SsaoMaxScreen", L"0.5", buf, MAX_PATH, path);
   c.ssao_max_screen = std::clamp(float(_wtof(buf)), 0.01f, 1.0f);
   GetPrivateProfileStringW(L"Post", L"GlobalIllumination", L"1.5", buf, MAX_PATH, path);

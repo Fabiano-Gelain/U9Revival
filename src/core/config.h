@@ -59,6 +59,8 @@ struct Config {
   float god_rays = 0.6f;
   float bloom = 0.6f;
   float bloom_threshold = 0.65f;
+  // [Post] BloomMode: 1 = 13-tap mip chain with tent upsampling (wide, no flicker), 0 = the old two-level blur.
+  int bloom_mode = 1;
   float fog_height = 3000.0f;
   // [Post] ActorShadows: sun shadows of characters from a shadow map (0..1 darkening, 0 = off and the
   // game's blob shadow stays); ShadowDistance: actors within this distance of the camera cast them;
