@@ -471,6 +471,8 @@ StructuredBuffer<RCorner> r_corners : register(t8);
 StructuredBuffer<RTri> r_tris : register(t9);
 StructuredBuffer<uint> r_colors : register(t10);
 StructuredBuffer<RInst> r_inst : register(t11);
+// Frame interpolation movers: pool triangle -> same triangle in the previous tick's upload (~0 = none).
+StructuredBuffer<uint> r_prev : register(t12);
 
 PSIn res_vertex(uint2 e, bool mir, out float clip) {
   PSIn o = (PSIn)0;
@@ -494,8 +496,15 @@ PSIn res_vertex(uint2 e, bool mir, out float clip) {
   if (!facing && !interp) return o;
   float3 q[3];
   RCorner own = (RCorner)0;
+  uint prev_tri = interp ? r_prev[tri] : 0xffffffff;
   [unroll] for (uint i = 0; i < 3; ++i) {
     RCorner c = r_corners[tri * 3 + i];
+    if (prev_tri != 0xffffffff) {
+      RCorner c0 = r_corners[prev_tri * 3 + i];
+      c.x = lerp(c0.x, c.x, i_on.w);
+      c.y = lerp(c0.y, c.y, i_on.w);
+      c.z = lerp(c0.z, c.z, i_on.w);
+    }
     float3 p = float3(c.x, c.y, mir ? 2.0 * r_plane - c.z : c.z);
     q[i] = float3(dot(ins.m0.xyz, p) + ins.m0.w, dot(ins.m1.xyz, p) + ins.m1.w, dot(ins.m2.xyz, p) + ins.m2.w);
     if (i == j) own = c;

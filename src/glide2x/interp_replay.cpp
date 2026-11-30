@@ -7,6 +7,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/gpu_mesh.h"
 #include "glide2x/renderer.h"
 
 // M17 frame interpolation, step 1: the tick's world draws are recorded in draw order (resident lists,
@@ -405,10 +406,45 @@ void Renderer::ip_verify() {
   ip_staging_pending_ = true;
 }
 
+void Renderer::ip_upload_moves() {
+  if (!ip_prev_buf_) {
+    std::vector<uint32_t> none(kResTris, ~0u);
+    D3D11_BUFFER_DESC d{kResTris * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
+                        D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};
+    D3D11_SUBRESOURCE_DATA init{none.data(), 0, 0};
+    if (FAILED(device_->CreateBuffer(&d, &init, &ip_prev_buf_)) ||
+        FAILED(device_->CreateShaderResourceView(ip_prev_buf_.Get(), nullptr, &ip_prev_srv_))) {
+      U9R_LOG("interp: previous-upload map failed");
+      ip_prev_buf_.Reset();
+      ip_moves_.clear();
+      return;
+    }
+  }
+  std::vector<uint32_t> v;
+  auto write = [&](uint32_t base, uint32_t n) {
+    D3D11_BOX b{base * 4, 0, 0, (base + n) * 4, 1, 1};
+    ctx_->UpdateSubresource(ip_prev_buf_.Get(), 0, &b, v.data(), 0, 0);
+  };
+  for (const IpMove& m : ip_moves_set_) {
+    v.assign(m.ntri, ~0u);
+    write(m.new_base, m.ntri);
+  }
+  for (const IpMove& m : ip_moves_) {
+    v.resize(m.ntri);
+    for (uint32_t i = 0; i < m.ntri; ++i) v[i] = m.old_base + i;
+    write(m.new_base, m.ntri);
+  }
+  ip_moves_set_.swap(ip_moves_);
+  ip_moves_.clear();
+  ctx_->VSSetShaderResources(12, 1, ip_prev_srv_.GetAddressOf());
+}
+
 void Renderer::ip_frame_end() {
   ip_events_.clear();
   ip_list_.clear();
   ip_verts_.clear();
+  ip_moves_.clear();
+  gpu_mesh::tick_end();
   if (ip_cur_frame_ == frame_index_) {
     ip_prev_view_ = ip_cur_view_;
     ip_prev_valid_ = ip_cur_valid_;
@@ -471,7 +507,9 @@ void Renderer::ip_run() {
     std::memcpy(ip_cb_ + 16, view_.proj, sizeof(view_.proj));
     ip_cb_[20] = float(game_w_), ip_cb_[21] = float(game_h_);
     ip_cb_[22] = origin_ == GR_ORIGIN_LOWER_LEFT ? 1.0f : 0.0f;
+    ip_cb_[15] = alpha;
   }
+  ip_upload_moves();
   // The check against the previous engine frame needs that frame's sub-pixel jitter.
   const bool prev_jitter = !show && cfg.interp_verify == 2;
   const float jit[2] = {taa_jit_[0], taa_jit_[1]};
@@ -509,6 +547,7 @@ void Renderer::ip_run() {
     ip_failed_ = true;
     return;
   }
+  static size_t checked_moves = 0;
   auto resolve = [&](ID3D11Texture2D* src, int i) {
     if (sd.SampleDesc.Count > 1) ctx_->ResolveSubresource(ip_resolved_[i].Get(), 0, src, 0, fmt);
     else ctx_->CopyResource(ip_resolved_[i].Get(), src);
@@ -526,6 +565,7 @@ void Renderer::ip_run() {
     }
     resolve(ip_scene_.Get(), 1);
     resolve(scene_.Get(), 2);
+    checked_moves = ip_moves_set_.size();
     for (int i = 0; i < 3; ++i) ctx_->CopyResource(ip_staging_[i].Get(), ip_resolved_[i].Get());
     ip_check_state_ = 2;
   } else {
@@ -534,6 +574,7 @@ void Renderer::ip_run() {
     for (; got < 3; ++got)
       if (ctx_->Map(ip_staging_[got].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m[got]) != S_OK) break;
     if (got == 3) {
+      U9R_LOG("interp verify: %zu moved geometries interpolated in the checked tick", checked_moves);
       ip_diff_log("replay at the previous camera vs previous engine frame", 1, 0, m[1].pData, m[1].RowPitch,
                   m[0].pData, m[0].RowPitch, sd.Width, sd.Height);
       ip_diff_log("engine frame vs previous engine frame (no interpolation)", 2, 0, m[2].pData, m[2].RowPitch,

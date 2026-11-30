@@ -123,6 +123,7 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
   - [x] Unified frame recorder (resident batches, screen-space world draws, GPU water, in draw order) replayed into a second set of scene targets at tick N's camera; verified against the engine-drawn frame (pixel diff: identical, 2026-11-30; deferred water target comparison still to add)
   - [x] Camera interpolation (view rotation + position, projection) and reprojection of screen-space world vertices (sky, effects) from tick N's camera to the interpolated one
   - [ ] Movers: previous upload kept one tick (deferred free) and a per-triangle previous-pool remap read by the vertex shader for a per-vertex lerp
+  - [ ] Low-rate animations (user 2026-11-30: spells animate far below 60 fps): find how spell effects are timed (texture flipbook, mesh keyframes or particle positions updated every few ticks; RE_NOTES: UI sprite animation 0x508ed0 at 15 fps, rate animation 0x576830 on GetTickCount) and interpolate them at their own update rate (frame crossfade or position lerp over the observed period)
   - [ ] Post split: per-tick stages (shadow map, AO, GI, SSR/planar) vs per-displayed-frame stages (composite, fog, bloom, TAA), AO/GI reprojected to the interpolated camera; UI layer composited on every present
   - [ ] Scheduler in swap: present slots in the pacing window, GPU-budget-adaptive count, `[Display] FrameInterpolation` / max fps keys, off on camera cuts, journal/pause, menus and movies; overlay counts displayed frames
 

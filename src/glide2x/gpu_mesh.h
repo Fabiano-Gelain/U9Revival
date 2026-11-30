@@ -18,5 +18,7 @@ void stats_log();
 // Geometries re-uploaded since the last call because their positions changed: with the same
 // topology (a per-vertex lerp between two frames can follow them) and with a different one.
 void take_move_counts(uint32_t& same_topology, uint32_t& other);
+// End of a swap: frees the previous uploads of moved geometries kept for frame interpolation.
+void tick_end();
 
 }  // namespace u9r::gpu_mesh

@@ -97,11 +97,15 @@ bool alloc(uint32_t size, uint32_t& off) {
   return false;
 }
 
-void evict(const uint8_t* geo) {
+// Ranges of moved geometries kept for frame interpolation until the end of this swap (tick_end).
+std::vector<std::pair<uint32_t, uint32_t>> g_deferred;
+
+void evict(const uint8_t* geo, bool defer = false) {
   auto it = g_entries.find(geo);
   if (it == g_entries.end()) return;
   if (cache_slot(geo).geo == geo) cache_slot(geo) = {};
-  release(it->second.base, it->second.nt);
+  if (defer) g_deferred.emplace_back(it->second.base, it->second.nt);
+  else release(it->second.base, it->second.nt);
   g_used_tris -= it->second.nt;
   if (g_last == &it->second) g_last = nullptr;
   g_entries.erase(it);
@@ -187,6 +191,11 @@ namespace {
 uint32_t g_moved_same = 0, g_moved_other = 0;
 }  // namespace
 
+void tick_end() {
+  for (const auto& [off, size] : g_deferred) release(off, size);
+  g_deferred.clear();
+}
+
 void take_move_counts(uint32_t& same_topology, uint32_t& other) {
   same_topology = g_moved_same, other = g_moved_other;
   g_moved_same = g_moved_other = 0;
@@ -207,12 +216,17 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
   const uint64_t pos_hash = hash_positions(verts, nv);
 
   Entry* found = find(geo);
+  uint32_t moved_from = kNone;
   if (found) {
     const Entry& e = *found;
     if (e.nt != nt || e.nv != nv || e.verts != verts || e.tris != tris || e.pos_hash != pos_hash) {
       if (e.last == frame) rd.res_sync();  // Its pool range may still be queued in the pending batch.
-      ++(e.nt == nt && e.nv == nv && e.tris == tris ? g_moved_same : g_moved_other);
-      evict(geo), found = nullptr;
+      const bool same = e.nt == nt && e.nv == nv && e.tris == tris;
+      ++(same ? g_moved_same : g_moved_other);
+      // Interpolation lerps from the previous tick's upload: only one drawn in the previous tick.
+      const bool keep = same && e.last + 1 == frame && rd.ip_movers();
+      if (keep) moved_from = e.base;
+      evict(geo, keep), found = nullptr;
     }
   }
   if (!found) {
@@ -222,6 +236,7 @@ uint32_t prepare(const uint8_t* geo, uint32_t frame) {
       return kNone;
     }
     rd.res_upload(off, g_corners.data(), g_tris.data(), nt);
+    if (moved_from != kNone) rd.ip_mover(off, moved_from, nt);
     Entry e;
     e.base = off, e.nt = nt, e.nv = nv, e.verts = verts, e.tris = tris, e.pos_hash = pos_hash;
     found = &g_entries.emplace(geo, e).first->second;

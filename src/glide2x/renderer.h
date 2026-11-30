@@ -242,6 +242,12 @@ class Renderer {
   bool res_ready();
   void res_upload(uint32_t tri_base, const ResCorner* c, const ResTri* t, uint32_t ntri);
   void res_colors(uint32_t tri_base, const uint32_t* rgba, uint32_t ntri);  // 3 per triangle
+  // Frame interpolation movers (interp_replay.cpp): gpu_mesh keeps a moved geometry's previous
+  // upload until the end of this swap and reports it; the vertex shader lerps between the two.
+  bool ip_movers() const { return ip_recording(); }
+  void ip_mover(uint32_t new_base, uint32_t old_base, uint32_t ntri) {
+    ip_moves_.push_back({new_base, old_base, ntri});
+  }
   uint32_t res_instance(const ResInstance& inst);  // Index for res_push, valid until swap.
   // Sun shadow map of the actors (shadows.cpp): resident triangles tri_base .. +ntri drawn with the
   // object -> camera matrix m (camera +0x44 at their draw) into this frame's shadow map.
@@ -401,6 +407,8 @@ class Renderer {
   Com<ID3D11ShaderResourceView> backdrop_srv_;
   bool backdrop_valid_ = false;
   bool backdrop_drawn_ = false;   // A backdrop batch was drawn this frame.
+  // compose's world image (post + TAA, before the UI layer); the live journal's capture reads it.
+  Com<ID3D11ShaderResourceView> last_world_srv_;
   uint32_t backdrop_frame_ = 0;   // frame_index_ of the capture.
 
   // TracePresent GPU timing: disjoint + timestamps at frame start, scene end, present-pass end.
@@ -766,6 +774,15 @@ class Renderer {
   View ip_prev_view_{}, ip_cur_view_{};
   bool ip_prev_valid_ = false, ip_cur_valid_ = false;
   uint32_t ip_cur_frame_ = ~0u;  // frame_index_ whose real view ip_cur_view_ holds.
+  // Previous-upload map (VS t12): pool triangle -> its geometry's triangle in the previous tick's
+  // upload, ~0 when not moved. Ranges set last tick are reset before this tick's are written.
+  struct IpMove {
+    uint32_t new_base, old_base, ntri;
+  };
+  std::vector<IpMove> ip_moves_, ip_moves_set_;
+  Com<ID3D11Buffer> ip_prev_buf_;
+  Com<ID3D11ShaderResourceView> ip_prev_srv_;
+  void ip_upload_moves();
   bool ip_staging_ready(DXGI_FORMAT fmt, UINT w, UINT h);
   float ip_prev_jit_[2] = {};
   bool ip_interp_on_ = false;

@@ -1967,6 +1967,7 @@ void Renderer::compose() {
   ID3D11ShaderResourceView* color = post ? post_srv_.Get() : scene_srv_.Get();
   if (journal_live_) color = journal_dof(color);
   ID3D11ShaderResourceView* scene = taa_resolve(color);
+  last_world_srv_ = scene;
   // Sharpening only on the TAA result at output size (InternalScale 1).
   const bool sharpen = scene != color && scale_ == 1 && ps_sharpen_ && config().taa_sharpen > 0.0f;
   D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
@@ -2242,26 +2243,40 @@ void Renderer::dump_poll() {
 // output frame crosses to the CPU, and the conversion loop only sees game pixels.
 void Renderer::read_back() {
   if (dump_active_) dump_note("lfb read");
-  // The only LFB read is the journal capture (0x561f40). With the live world behind the book its
-  // pixels are never shown: skip the readback, whose GPU wait was 7-10 ms of the opening spike.
-  if (journal_live_possible()) {
-    backdrop_valid_ = true;
-    backdrop_frame_ = frame_index_;
-    open_log_frames_ = 4;
-    U9R_LOG("journal capture: skipped (live world)");
-    return;
-  }
+  // The only LFB read is the journal capture (0x561f40). Its pixels also become the save game's
+  // picture of the place (user 2026-11-30: saves had none while the read was skipped). With the live
+  // world behind the book the capture's own world draw is skipped (object_fade.cpp), so the picture
+  // comes from the previous frame's world image (post + TAA, before the UI layer: the engine's
+  // capture has no HUD either), one tick older and from the same view; no compose or world draw.
   const int64_t t0 = qpc_now();
-  compose();
+  ID3D11ShaderResourceView* src = final_srv_.Get();
+  if (journal_live_possible()) {
+    if (last_world_srv_) src = last_world_srv_.Get();
+  } else {
+    compose();
+    ctx_->CopyResource(backdrop_.Get(), final_.Get());
+  }
   const int64_t t_composed = qpc_now();
-  ctx_->CopyResource(backdrop_.Get(), final_.Get());
   backdrop_valid_ = true;
   backdrop_frame_ = frame_index_;
+  {
+    Com<ID3D11Resource> r;
+    src->GetResource(&r);
+    Com<ID3D11Texture2D> t;
+    D3D11_TEXTURE2D_DESC td{};
+    if (SUCCEEDED(r.As(&t))) t->GetDesc(&td);
+    const int params[4] = {int(td.Width ? td.Width : scene_w_), int(td.Height ? td.Height : scene_h_), game_w_, game_h_};
+    D3D11_MAPPED_SUBRESOURCE pm;
+    if (SUCCEEDED(ctx_->Map(cb_lfb_pick_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &pm))) {
+      std::memcpy(pm.pData, params, sizeof(params));
+      ctx_->Unmap(cb_lfb_pick_.Get(), 0);
+    }
+  }
   D3D11_VIEWPORT vp{0, 0, float(game_w_), float(game_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, lfb_pick_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
   ctx_->PSSetConstantBuffers(1, 1, cb_lfb_pick_.GetAddressOf());
-  draw_fullscreen(final_srv_.Get(), ps_lfb_pick_.Get(), point_clamp_.Get());
+  draw_fullscreen(src, ps_lfb_pick_.Get(), point_clamp_.Get());
   ctx_->CopyResource(lfb_pick_staging_.Get(), lfb_pick_.Get());
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx_->Map(lfb_pick_staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
