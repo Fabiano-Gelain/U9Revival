@@ -69,8 +69,8 @@ std::vector<Option> g_options = {
 
     {kWorld, L"World", L"FadeInMs", "Object fade-in", "Objects coming into view fade in instead of popping up.",
      K::Toggle, L"300"},
-    {kWorld, L"Post", L"JournalLive", "Live journal background",
-     "The open journal shows the world behind the book, softly blurred, instead of a frozen picture.", K::Toggle, L"1"},
+    {kWorld, L"Post", L"JournalLive", "Live world in books",
+     "Open books and the map show the live world behind them, softly blurred, instead of a frozen picture.", K::Toggle, L"1"},
 
     // Not shown: set by the preset and written so a later Custom continues from it.
     {kHidden, L"Post", L"SsaoHalfRes", "", "", K::Toggle, L"0", {}, 0, 1, true},

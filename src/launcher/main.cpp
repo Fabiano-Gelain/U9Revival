@@ -31,18 +31,24 @@ using namespace u9r::launcher;
 namespace {
 
 // Layout in 96-dpi pixels; everything is multiplied by g_scale.
-constexpr float kWidth = 1000, kHeight = 632, kHeader = 150, kSidebar = 180, kFooter = 72, kControl = 340;
+constexpr float kWidth = 1000, kHeight = 632, kHeader = 176, kSidebar = 180, kFooter = 72, kControl = 340;
 
-const ImU32 kBg = IM_COL32(17, 19, 25, 255);
-const ImU32 kPanel = IM_COL32(23, 26, 34, 255);
-const ImU32 kRaised = IM_COL32(33, 37, 48, 255);
-const ImU32 kRaisedHover = IM_COL32(44, 49, 62, 255);
-const ImU32 kLine = IM_COL32(44, 48, 60, 255);
-const ImU32 kText = IM_COL32(232, 227, 216, 255);
-const ImU32 kDim = IM_COL32(150, 146, 137, 255);
-const ImU32 kGold = IM_COL32(214, 165, 80, 255);
-const ImU32 kGoldHover = IM_COL32(232, 188, 106, 255);
-const ImU32 kOnGold = IM_COL32(28, 22, 12, 255);
+// 1999 box-art palette (purple, leather, gold, ruby); the art itself is in art.cpp.
+const ImU32 kBg = IM_COL32(16, 7, 26, 255);
+const ImU32 kPanel = IM_COL32(40, 20, 52, 255);
+const ImU32 kRaised = IM_COL32(45, 22, 55, 255);
+const ImU32 kRaisedHover = IM_COL32(70, 30, 80, 255);
+const ImU32 kSelected = IM_COL32(70, 25, 80, 255);
+const ImU32 kLine = IM_COL32(100, 60, 70, 255);
+const ImU32 kRule = IM_COL32(70, 40, 70, 255);
+const ImU32 kText = IM_COL32(235, 215, 190, 255);
+const ImU32 kDim = IM_COL32(180, 160, 150, 255);
+const ImU32 kGold = IM_COL32(250, 215, 120, 255);
+const ImU32 kGoldHover = IM_COL32(255, 235, 170, 255);
+const ImU32 kOnGold = IM_COL32(60, 10, 0, 255);
+const ImU32 kRuby = IM_COL32(150, 30, 50, 255);
+const ImU32 kRubyHover = IM_COL32(176, 42, 64, 255);
+const ImU32 kOnRuby = IM_COL32(255, 240, 200, 255);
 const ImU32 kWarn = IM_COL32(232, 110, 90, 255);
 
 std::wstring g_dir, g_ini, g_options;
@@ -54,11 +60,16 @@ ID3D11Texture2D* g_target = nullptr;
 ID3D11Texture2D* g_staging = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 UINT g_target_w = 0, g_target_h = 0;
+// Art textures (art.cpp), rebuilt when the window size or DPI changes.
+ID3D11ShaderResourceView* g_bg_srv = nullptr;
+ID3D11ShaderResourceView* g_title_srv = nullptr;
+int g_bg_w = 0, g_bg_h = 0, g_title_w = 0, g_title_h = 0;
+float g_art_scale = 0.0f;
 UINT g_resize_w = 0, g_resize_h = 0, g_pending_dpi = 0;
 float g_scale = 1.0f;
 
 struct Fonts {
-  ImFont *body, *bold, *note, *heading, *title, *subtitle;
+  ImFont *body, *bold, *note, *heading, *play;
 } g_font{};
 
 int g_page = 0;  // tab: 0 Graphics, 1 Image, 2 Effects, 3 Controls, 4 About
@@ -152,7 +163,42 @@ void present() {
   DwmFlush();  // one frame per compositor refresh, as Present(1) did
 }
 
+void release_art() {
+  if (g_bg_srv) g_bg_srv->Release(), g_bg_srv = nullptr;
+  if (g_title_srv) g_title_srv->Release(), g_title_srv = nullptr;
+}
+
+ID3D11ShaderResourceView* make_texture(const std::vector<uint32_t>& rgba, int w, int h) {
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = UINT(w), td.Height = UINT(h);
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_IMMUTABLE;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA init{rgba.data(), UINT(w) * 4, 0};
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  if (SUCCEEDED(g_device->CreateTexture2D(&td, &init, &tex))) {
+    g_device->CreateShaderResourceView(tex, nullptr, &srv);
+    tex->Release();
+  }
+  return srv;
+}
+
+// The art is drawn 1:1 in device pixels (no filtering), so it is redone for each size and DPI.
+void ensure_art(int w, int h) {
+  if (g_bg_srv && w == g_bg_w && h == g_bg_h && g_scale == g_art_scale) return;
+  release_art();
+  const int pixel = std::max(1, int(std::lround(2.0f * g_scale)));
+  g_bg_srv = make_texture(make_background(w, h, int(px(kHeader)), int(px(kSidebar)), int(px(kFooter)), pixel), w, h);
+  std::vector<uint32_t> title = make_title(int(px(92)), g_title_w, g_title_h);
+  if (!title.empty()) g_title_srv = make_texture(title, g_title_w, g_title_h);
+  g_bg_w = w, g_bg_h = h, g_art_scale = g_scale;
+}
+
 void destroy_device() {
+  release_art();
   release_targets();
   if (g_ctx) g_ctx->Release(), g_ctx = nullptr;
   if (g_device) g_device->Release(), g_device = nullptr;
@@ -178,20 +224,23 @@ void apply_style() {
   st.WindowPadding = ImVec2(0, 0);
   st.WindowBorderSize = 0;
   st.ChildBorderSize = 0;
-  st.FrameRounding = 6;
-  st.PopupRounding = 6;
-  st.GrabRounding = 6;
+  // Square, outlined frames like the 1999 interface.
+  st.FrameRounding = 0;
+  st.PopupRounding = 0;
+  st.GrabRounding = 0;
+  st.FrameBorderSize = 1;
+  st.PopupBorderSize = 1;
   st.FramePadding = ImVec2(10, 7);
   st.ItemSpacing = ImVec2(10, 6);
   st.ScrollbarSize = 10;
-  st.ScrollbarRounding = 6;
+  st.ScrollbarRounding = 0;
   st.GrabMinSize = 14;
   ImVec4* c = st.Colors;
   auto v = [](ImU32 col) { return ImGui::ColorConvertU32ToFloat4(col); };
   c[ImGuiCol_Text] = v(kText);
   c[ImGuiCol_TextDisabled] = v(kDim);
-  c[ImGuiCol_WindowBg] = v(kBg);
-  c[ImGuiCol_ChildBg] = v(kBg);
+  c[ImGuiCol_WindowBg] = ImVec4(0, 0, 0, 0);  // the art texture is the background
+  c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
   c[ImGuiCol_PopupBg] = v(kRaised);
   c[ImGuiCol_Border] = v(kLine);
   c[ImGuiCol_FrameBg] = v(kRaised);
@@ -206,7 +255,7 @@ void apply_style() {
   c[ImGuiCol_SliderGrab] = v(kGold);
   c[ImGuiCol_SliderGrabActive] = v(kGoldHover);
   c[ImGuiCol_CheckMark] = v(kGold);
-  c[ImGuiCol_ScrollbarBg] = v(kBg);
+  c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
   c[ImGuiCol_ScrollbarGrab] = v(kRaised);
   c[ImGuiCol_ScrollbarGrabHovered] = v(kRaisedHover);
   c[ImGuiCol_NavCursor] = v(kGold);
@@ -217,12 +266,11 @@ void apply_dpi(UINT dpi) {
   g_scale = float(dpi) / 96.0f;
   ImGuiIO& io = ImGui::GetIO();
   io.Fonts->Clear();
-  g_font.body = load_font("segoeui.ttf", px(17));
-  g_font.bold = load_font("seguisb.ttf", px(17));
-  g_font.note = load_font("segoeui.ttf", px(16));
-  g_font.heading = load_font("seguisb.ttf", px(25));
-  g_font.title = load_font("georgiab.ttf", px(50));
-  g_font.subtitle = load_font("georgiai.ttf", px(18));
+  g_font.body = load_font("pala.ttf", px(17));
+  g_font.bold = load_font("palab.ttf", px(17));
+  g_font.note = load_font("pala.ttf", px(16));
+  g_font.heading = load_font("palab.ttf", px(24));
+  g_font.play = load_font("georgiab.ttf", px(26));
   io.FontDefault = g_font.body;
   ImGui_ImplDX11_InvalidateDeviceObjects();  // the font atlas is rebuilt on the next NewFrame
   apply_style();
@@ -245,13 +293,14 @@ bool toggle_switch(const char* id, bool on) {
   store->SetFloat(key, t);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec4 off_col = ImGui::ColorConvertU32ToFloat4(hovered ? kRaisedHover : kRaised);
-  const ImVec4 on_col = ImGui::ColorConvertU32ToFloat4(hovered ? kGoldHover : kGold);
+  const ImVec4 on_col = ImGui::ColorConvertU32ToFloat4(hovered ? kRubyHover : kRuby);
   const ImVec4 mix(off_col.x + (on_col.x - off_col.x) * t, off_col.y + (on_col.y - off_col.y) * t,
                    off_col.z + (on_col.z - off_col.z) * t, 1.0f);
-  dl->AddRectFilled(p, p + size, ImGui::ColorConvertFloat4ToU32(mix), size.y * 0.5f);
-  const float r = size.y * 0.5f - px(4);
-  const float cx = p.x + size.y * 0.5f + (size.x - size.y) * t;
-  dl->AddCircleFilled(ImVec2(cx, p.y + size.y * 0.5f), r, t > 0.5f ? kOnGold : kDim, 24);
+  dl->AddRectFilled(p, p + size, ImGui::ColorConvertFloat4ToU32(mix));
+  dl->AddRect(p, p + size, t > 0.5f ? kGold : kLine, 0, 0, px(1));
+  const float k = size.y - px(8);
+  const float kx = p.x + px(4) + (size.x - size.y) * t;
+  dl->AddRectFilled(ImVec2(kx, p.y + px(4)), ImVec2(kx + k, p.y + px(4) + k), t > 0.5f ? kGold : kDim);
   return clicked;
 }
 
@@ -260,7 +309,6 @@ int segmented(const std::vector<Choice>& choices, int current, float width) {
   const float h = px(32), seg = width / float(choices.size());
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 p = ImGui::GetCursorScreenPos();
-  dl->AddRectFilled(p, p + ImVec2(width, h), kRaised, px(6));
   int clicked = -1;
   for (size_t i = 0; i < choices.size(); ++i) {
     const ImVec2 a = p + ImVec2(seg * float(i), 0), b = a + ImVec2(seg, h);
@@ -270,11 +318,11 @@ int segmented(const std::vector<Choice>& choices, int current, float width) {
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
     const bool sel = int(i) == current;
-    if (sel || hovered)
-      dl->AddRectFilled(a + ImVec2(px(2), px(2)), b - ImVec2(px(2), px(2)), sel ? (hovered ? kGoldHover : kGold) : kRaisedHover,
-                        px(5));
+    const ImVec2 a1 = a + ImVec2(i ? px(2) : 0, 0);
+    dl->AddRectFilled(a1, b, sel ? (hovered ? kRubyHover : kRuby) : hovered ? kRaisedHover : kRaised);
+    dl->AddRect(a1, b, sel ? kGold : kLine, 0, 0, px(1));
     const ImVec2 ts = ImGui::CalcTextSize(choices[i].label);
-    dl->AddText((a + b - ts) * 0.5f, sel ? kOnGold : kText, choices[i].label);
+    dl->AddText((a1 + b - ts) * 0.5f, sel ? kOnRuby : kDim, choices[i].label);
   }
   ImGui::SetCursorScreenPos(p + ImVec2(0, h));
   ImGui::Dummy(ImVec2(width, 0));
@@ -298,9 +346,12 @@ bool slider(const char* id, float* v, float lo, float hi, float width) {
   const float f = std::clamp((*v - lo) / (hi - lo), 0.0f, 1.0f);
   const float cy = p.y + h * 0.5f, kx = x0 + f * (x1 - x0);
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(ImVec2(x0, cy - px(3)), ImVec2(x1, cy + px(3)), kRaised, px(3));
-  dl->AddRectFilled(ImVec2(x0, cy - px(3)), ImVec2(kx, cy + px(3)), kGold, px(3));
-  dl->AddCircleFilled(ImVec2(kx, cy), knob_r + (hovered || active ? px(1.5f) : 0.0f), active ? kGoldHover : kText, 24);
+  dl->AddRectFilled(ImVec2(x0, cy - px(3)), ImVec2(x1, cy + px(3)), kRaised);
+  dl->AddRectFilled(ImVec2(x0, cy - px(3)), ImVec2(kx, cy + px(3)), kRuby);
+  dl->AddRect(ImVec2(x0, cy - px(3)), ImVec2(x1, cy + px(3)), kLine, 0, 0, px(1));
+  const float kr = knob_r + (hovered || active ? px(1) : 0.0f);
+  dl->AddRectFilled(ImVec2(kx - kr, cy - kr), ImVec2(kx + kr, cy + kr), active ? kGoldHover : kGold);
+  dl->AddRect(ImVec2(kx - kr, cy - kr), ImVec2(kx + kr, cy + kr), kOnGold, 0, 0, px(1));
   char text[16];
   snprintf(text, sizeof(text), "%.2f", *v);
   const ImVec2 ts = ImGui::CalcTextSize(text);
@@ -308,15 +359,30 @@ bool slider(const char* id, float* v, float lo, float hi, float width) {
   return changed;
 }
 
+// Leather-purple button with a gold edge; the primary one is a cast-gold bar with embossed text.
 bool button(const char* label, ImVec2 size, bool primary) {
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const bool r = ImGui::InvisibleButton(label, size);
+  const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  ImFont* f = primary ? g_font.play : g_font.bold;
+  const ImVec2 ts = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, label);
+  const ImVec2 tp(std::floor(p.x + (size.x - ts.x) * 0.5f), std::floor(p.y + (size.y - ts.y) * 0.5f));
   if (primary) {
-    ImGui::PushStyleColor(ImGuiCol_Button, kGold);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kGoldHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kGold);
-    ImGui::PushStyleColor(ImGuiCol_Text, kOnGold);
+    const ImU32 top = hovered ? IM_COL32(255, 238, 160, 255) : IM_COL32(255, 225, 120, 255);
+    const ImU32 mid = held ? IM_COL32(180, 100, 25, 255) : IM_COL32(200, 120, 30, 255);
+    const ImVec2 m(p.x + size.x, p.y + size.y * 0.5f);
+    dl->AddRectFilledMultiColor(p, m, top, top, mid, mid);
+    dl->AddRectFilledMultiColor(ImVec2(p.x, m.y), p + size, mid, mid, IM_COL32(120, 50, 10, 255), IM_COL32(120, 50, 10, 255));
+    dl->AddRectFilled(p + ImVec2(px(1), px(1)), ImVec2(p.x + size.x - px(1), p.y + px(3)), IM_COL32(255, 245, 200, 255));
+    dl->AddRect(p, p + size, IM_COL32(70, 20, 5, 255), 0, 0, px(1.5f));
+    dl->AddText(f, f->FontSize, tp + ImVec2(px(2), px(2)), kOnGold, label);
+    dl->AddText(f, f->FontSize, tp, IM_COL32(255, 250, 230, 255), label);
+  } else {
+    dl->AddRectFilled(p, p + size, held ? kSelected : hovered ? kRaisedHover : IM_COL32(55, 30, 60, 255));
+    dl->AddRect(p, p + size, hovered ? kGold : IM_COL32(150, 110, 60, 255), 0, 0, px(1));
+    dl->AddText(f, f->FontSize, tp, kText, label);
   }
-  const bool r = ImGui::Button(label, size);
-  if (primary) ImGui::PopStyleColor(4);
   return r;
 }
 
@@ -414,7 +480,7 @@ void option_row(Option& o) {
   ImGui::PopID();
   const float end = std::max(text_end, ImGui::GetCursorPosY()) + px(9);
   const ImVec2 wp = ImGui::GetWindowPos() - ImVec2(ImGui::GetScrollX(), ImGui::GetScrollY());
-  ImGui::GetWindowDrawList()->AddLine(wp + ImVec2(start.x, end), wp + ImVec2(start.x + avail, end), kLine, 1.0f);
+  ImGui::GetWindowDrawList()->AddLine(wp + ImVec2(start.x, end), wp + ImVec2(start.x + avail, end), kRule, 1.0f);
   ImGui::SetCursorPos(ImVec2(start.x, end + px(10)));
 }
 
@@ -465,7 +531,7 @@ void preset_cards() {
       {3, "High", "Everything, including global illumination. The intended look."},
   };
   const float gap = px(14), avail = ImGui::GetContentRegionAvail().x;
-  const float cw = (avail - gap * 2) / 3, ch = px(100);
+  const float cw = (avail - gap * 2) / 3, ch = px(118);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const int cur = preset_index();
   for (int i = 0; i < 3; ++i) {
@@ -476,12 +542,16 @@ void preset_cards() {
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
     const bool sel = cur == cards[i].preset;
-    dl->AddRectFilled(p, p + ImVec2(cw, ch), hovered ? kRaisedHover : kRaised, px(8));
-    if (sel) dl->AddRect(p, p + ImVec2(cw, ch), kGold, px(8), 0, px(2));
+    dl->AddRectFilled(p, p + ImVec2(cw, ch), sel ? kSelected : hovered ? kRaisedHover : kPanel);
+    dl->AddRectFilled(p + ImVec2(px(2), px(2)), ImVec2(p.x + cw - px(2), p.y + px(4)),
+                      sel ? IM_COL32(140, 70, 150, 255) : IM_COL32(60, 35, 70, 255));
+    dl->AddRect(p, p + ImVec2(cw, ch), sel ? kGold : hovered ? kLine : IM_COL32(110, 70, 60, 255), 0, 0, px(sel ? 2.0f : 1.0f));
     const float pad = px(16);
-    dl->AddText(g_font.heading, g_font.heading->FontSize, p + ImVec2(pad, px(12)), sel ? kGold : kText, cards[i].title);
-    dl->AddText(g_font.note, g_font.note->FontSize, p + ImVec2(pad, px(50)), kDim, cards[i].text, nullptr, cw - pad * 2);
+    dl->AddText(g_font.heading, g_font.heading->FontSize, p + ImVec2(pad, px(12)), sel ? kGoldHover : kText,
+                cards[i].title);
+    dl->AddText(g_font.note, g_font.note->FontSize, p + ImVec2(pad, px(46)), kDim, cards[i].text, nullptr, cw - pad * 2);
   }
+  ImGui::Dummy(ImVec2(0, px(4)));
   ImGui::PushFont(g_font.note);
   if (cur == 0)
     paragraph("Custom: your own choice of effects below. Pick a preset to reset the effects it controls.", kGold);
@@ -540,7 +610,7 @@ void ao_row() {
   }
   ImGui::PopID();
   ImGui::SetCursorPos(pos + ImVec2(0, h));
-  dl->AddLine(ImVec2(sp.x, sp.y + h - px(1)), ImVec2(sp.x + avail, sp.y + h - px(1)), kLine);
+  dl->AddLine(ImVec2(sp.x, sp.y + h - px(1)), ImVec2(sp.x + avail, sp.y + h - px(1)), kRule);
   ImGui::Dummy(ImVec2(avail, 0));
 }
 
@@ -568,7 +638,7 @@ void effects_grid(Section section) {
     const float ty = sp.y + (cell_h - ImGui::GetFontSize()) * 0.5f;
     if (o.preset) dl->AddCircleFilled(ImVec2(sp.x + px(4), ty + ImGui::GetFontSize() * 0.5f), px(3.5f), kGold);
     dl->AddText(ImVec2(sp.x + px(16), ty), on ? kText : kDim, o.label);
-    dl->AddLine(ImVec2(sp.x, sp.y + cell_h - px(1)), ImVec2(sp.x + cell_w, sp.y + cell_h - px(1)), kLine);
+    dl->AddLine(ImVec2(sp.x, sp.y + cell_h - px(1)), ImVec2(sp.x + cell_w, sp.y + cell_h - px(1)), kRule);
     hover_help(sp, sp + ImVec2(cell_w, cell_h), o.help);
   }
   ImGui::SetCursorPos(origin + ImVec2(0, float((n + 2) / 3) * cell_h));
@@ -791,19 +861,14 @@ Action frame() {
                    ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
   ImDrawList* dl = ImGui::GetWindowDrawList();
 
-  // Header: landscape, title, subtitle, project link.
+  // Background art and the chrome title (art.cpp), both 1:1 in device pixels.
   const float hh = px(kHeader);
-  draw_header(dl, ImVec2(0, 0), ImVec2(W, hh), float(ImGui::GetTime()), kBg);
-  const ImVec2 tp(px(40), px(36));
-  const char* title = "U9 REVIVAL";
-  dl->AddText(g_font.title, g_font.title->FontSize, tp + ImVec2(px(2), px(3)), IM_COL32(0, 0, 0, 150), title);
-  dl->AddText(g_font.title, g_font.title->FontSize, tp, IM_COL32(246, 226, 186, 255), title);
-  const float title_w = g_font.title->CalcTextSizeA(g_font.title->FontSize, FLT_MAX, 0, title).x;
-  const float rule_y = tp.y + g_font.title->FontSize + px(6);
-  dl->AddRectFilledMultiColor(ImVec2(tp.x, rule_y), ImVec2(tp.x + title_w, rule_y + px(2)), kGold,
-                              kGold & ~IM_COL32_A_MASK, kGold & ~IM_COL32_A_MASK, kGold);
-  dl->AddText(g_font.subtitle, g_font.subtitle->FontSize, ImVec2(tp.x, rule_y + px(8)), IM_COL32(236, 214, 182, 230),
-              "Ultima IX: Ascension, renewed");
+  ensure_art(int(W), int(H));
+  if (g_bg_srv) dl->AddImage(ImTextureID(g_bg_srv), ImVec2(0, 0), ImVec2(W, H));
+  if (g_title_srv) {
+    const ImVec2 tp(std::floor(px(26)), std::floor((hh - float(g_title_h)) * 0.5f));
+    dl->AddImage(ImTextureID(g_title_srv), tp, tp + ImVec2(float(g_title_w), float(g_title_h)));
+  }
   const std::string url = utf8(kProjectUrl).substr(8);
   ImGui::PushFont(g_font.note);
   const float url_w = ImGui::CalcTextSize(url.c_str()).x;
@@ -816,26 +881,37 @@ Action frame() {
   const char* tabs[] = {"Graphics", "Image", "Effects", "Controls", "About"};
   ImGui::SetCursorPos(ImVec2(0, hh));
   ImGui::BeginChild("tabs", ImVec2(px(kSidebar), body_h));
-  ImGui::SetCursorPos(ImVec2(0, px(6)));
+  ImGui::SetCursorPos(ImVec2(0, px(12)));
   for (int i = 0; i < kPages; ++i) {
-    const ImVec2 p = ImGui::GetCursorScreenPos(), size(px(kSidebar), px(40));
+    ImGui::SetCursorPosX(px(12));
+    const ImVec2 p = ImGui::GetCursorScreenPos(), size(px(kSidebar - 24), px(36));
     ImGui::PushID(i);
     if (ImGui::InvisibleButton("tab", size)) g_page = i;
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
     ImDrawList* td = ImGui::GetWindowDrawList();
     const bool sel = g_page == i;
-    if (sel || hovered) td->AddRectFilledMultiColor(p, p + size, sel ? kRaised : kPanel, kBg, kBg, sel ? kRaised : kPanel);
-    if (sel) td->AddRectFilled(p + ImVec2(0, px(8)), p + ImVec2(px(3), size.y - px(8)), kGold);
-    ImFont* f = sel ? g_font.bold : g_font.body;
-    td->AddText(f, f->FontSize, p + ImVec2(px(32), (size.y - f->FontSize) * 0.5f), sel ? kText : kDim, tabs[i]);
+    if (sel || hovered) {
+      td->AddRectFilled(p, p + size, sel ? IM_COL32(90, 30, 90, 255) : IM_COL32(60, 25, 66, 255));
+      td->AddRect(p, p + size, sel ? kGold : kLine, 0, 0, px(1));
+    }
+    if (sel) {  // gold lozenge
+      const ImVec2 c(p.x + size.x - px(16), p.y + size.y * 0.5f);
+      const float r = px(6);
+      td->AddQuadFilled(c - ImVec2(0, r), c + ImVec2(r, 0), c + ImVec2(0, r), c - ImVec2(r, 0), IM_COL32(255, 205, 70, 255));
+      td->AddQuad(c - ImVec2(0, r), c + ImVec2(r, 0), c + ImVec2(0, r), c - ImVec2(r, 0), IM_COL32(110, 50, 10, 255), px(1));
+    }
+    ImFont* f = g_font.bold;
+    td->AddText(f, f->FontSize, p + ImVec2(px(16), (size.y - f->FontSize) * 0.5f),
+                sel ? IM_COL32(255, 230, 160, 255) : IM_COL32(190, 160, 130, 255), tabs[i]);
+    ImGui::SetCursorScreenPos(p + ImVec2(0, size.y + px(6)));
   }
   ImGui::EndChild();
   if (g_page != kControlsPage) g_capture = nullptr;
 
   // Page (scrolls if the window is shorter than its content).
   ImGui::SetCursorPos(ImVec2(px(kSidebar), hh));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(30), px(8)));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(30), px(14)));
   ImGui::BeginChild("page", ImVec2(W - px(kSidebar), body_h), ImGuiChildFlags_AlwaysUseWindowPadding);
   ImGui::PopStyleVar();
   switch (g_page) {
@@ -850,8 +926,6 @@ Action frame() {
 
   // Footer.
   const float fy = H - px(kFooter);
-  dl->AddRectFilled(ImVec2(0, fy), ImVec2(W, H), kPanel);
-  dl->AddLine(ImVec2(0, fy), ImVec2(W, fy), kLine);
   const float bh = px(40), by = fy + (px(kFooter) - bh) * 0.5f;
   ImGui::SetCursorPos(ImVec2(px(24), by));
   if (button("Reset to defaults", ImVec2(px(170), bh), false)) reset_to_release();

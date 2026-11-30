@@ -1,2 +1,4 @@
 // Icon 1 is the exe's icon in Explorer and is loaded for the window by main.cpp.
 1 ICON "u9revival.ico"
+// Resource 2: the chrome title, pre-rendered (tools/make_icon.py); art.cpp make_title.
+2 RCDATA "title.png"

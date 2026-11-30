@@ -129,4 +129,4 @@ add_executable(U9Revival WIN32 src/launcher/main.cpp src/launcher/options.cpp sr
   src/launcher/launcher.rc)
 target_compile_definitions(U9Revival PRIVATE UNICODE _UNICODE)
 target_include_directories(U9Revival PRIVATE src)
-target_link_libraries(U9Revival PRIVATE imgui d3d11 dxgi dwmapi)
+target_link_libraries(U9Revival PRIVATE imgui d3d11 dxgi dwmapi windowscodecs ole32)

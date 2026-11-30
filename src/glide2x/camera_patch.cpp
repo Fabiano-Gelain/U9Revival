@@ -307,7 +307,10 @@ using ContainsFn = int(__fastcall*)(void* gump, void* edx, const int* ev);
 ContainsFn orig_contains;
 int __fastcall gump_contains(void* gump, void* edx, const int* ev) {
   const RECT& r = field<RECT>(gump, 0x2c);
-  if (r.left == 0 && r.top == 0 && r.right == 640 && r.bottom == 480)
+  // The journal class (books, 0x422580) and the movie gump (0x584780) copy the game view's rect
+  // minus one (0,0,639,479): without them side-bar clicks never reached an open book, so it only
+  // closed inside the 4:3 area (TraceJournal 2026-11-30: x -102..-19 -> inside 0, ret 0).
+  if (r.left == 0 && r.top == 0 && (r.right == 640 || r.right == 639) && (r.bottom == 480 || r.bottom == 479))
     return ev[1] >= g_ui_visible.left && ev[1] < g_ui_visible.right && ev[2] >= 0 && ev[2] < 480;
   return orig_contains(gump, edx, ev);
 }
@@ -316,8 +319,7 @@ int __fastcall gump_contains(void* gump, void* edx, const int* ev) {
 // 0x5c38c0 sends every event to the modal's 0x5c4a30 (vtable +0x3c), which can return before the
 // gump's own handler when the contains test fails. The journal (vtable 0x742c70, handler 0x4245b0)
 // closes on right-button up (type 0x800) anywhere and on left-button up (type 2) off the pages,
-// by setting +0x134. Its rect is copied from the game view minus one (0,0,639,479), so the wide
-// contains test above does not apply to it.
+// by setting +0x134. Its rect is the game view's minus one (0,0,639,479), widened above too.
 using DispatchFn = int(__fastcall*)(void* gump, void* edx, uint32_t* ev, int modal);
 DispatchFn orig_dispatch;
 int __fastcall dispatch_trace(void* gump, void* edx, uint32_t* ev, int modal) {
