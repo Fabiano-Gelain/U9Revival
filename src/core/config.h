@@ -203,8 +203,8 @@ struct Config {
   bool trace_lighting = false;  // [Debug] TraceLighting: game vertex relights per second (lighting_budget.cpp).
   // Hotkeys stay off F1-F12 (the HUD item slots) and off everything bound in the game's keymaps
   // (Default.kmp, KEYMAP.NEW): keypad * / -, Scroll Lock, Insert, Home, End are free.
-  int post_key = 0x6a;        // VK_MULTIPLY (keypad *): toggle post-processing in game (A/B comparisons).
-  int ssao_debug_key = 0x6f;  // VK_DIVIDE (keypad /): cycle the post debug views in game.
+  int post_key = 0;  // [Post] ToggleKey: post-processing on/off (A/B comparisons); off by default (user 2026-11-30).
+  int ssao_debug_key = 0;  // [Post] SsaoDebugKey: cycle the post debug views (0x6F = keypad /); off by default.
 
   // [World] Overrides Options.ini Far/Middle/DungeonClippingPlaneDistance (world units); 0 keeps them.
   int draw_distance = 8000;
@@ -282,13 +282,17 @@ struct Config {
   int resource_spin_us = 200;
 
   bool overlay = false;       // Frame-time overlay visible at start.
-  // VK_INSERT: off -> frame stats -> stats + graphics preset. Insert, Home and End are bound in neither
-  // of the game's keymaps (Default.kmp, KEYMAP.NEW), unlike F1-F12 (reserved, HUD slots) and PageUp/Down.
-  int overlay_key = 0x2d;
-  int preset_prev_key = 0x24;  // VK_HOME, while the preset line is shown.
-  int preset_next_key = 0x23;  // VK_END.
-  int screenshot_key = 0x91;  // VK_SCROLL: full-monitor capture to u9r_shots (parity checks).
-  int frame_dump_key = 0x6d;  // VK_SUBTRACT (keypad -): log every draw batch of the next frame.
+  // Hotkey codes (overlay, preset, post toggle, screenshot, dump): VK | Shift 0x100 | Alt 0x200 |
+  // Ctrl 0x400, the game's keymap form; held with exactly those modifiers (core/hotkey.h). Set by the
+  // launcher's Controls tab, which keeps them off the game's bindings.
+  // [Overlay] ToggleKey (Insert): off -> frame stats -> stats + graphics preset.
+  // Defaults use Shift (user 2026-11-30): Shift+Insert/Home/End/Scroll Lock/Pause are bound in
+  // neither game keymap, while Ctrl+Insert/Home/End are the game's zoom_reset/camera_in/camera_out.
+  int overlay_key = 0x12d;  // Shift+Insert
+  int preset_prev_key = 0x124;  // [Overlay] PresetPrevKey (Shift+Home), while the preset line is shown.
+  int preset_next_key = 0x123;  // [Overlay] PresetNextKey (Shift+End).
+  int screenshot_key = 0x191;  // [Debug] ScreenshotKey (Shift+Scroll Lock): full-monitor capture to u9r_shots.
+  int frame_dump_key = 0;  // [Debug] FrameDumpKey: log every draw batch of the next frame (0x6D = keypad -); off.
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
   bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
   int mesh_path_key = 0;      // Toggle MeshFastPath in game (A/B comparisons); 0 = none.
@@ -304,6 +308,9 @@ struct Config {
   bool smooth_mouse_look = true;
   // [Input] DiagonalMovement: forward/backward and sidestep keys held together move diagonally.
   bool diagonal_movement = true;
+  // [Input] BeltKey1..12: extra key for each HUD belt slot (key code below, no modifiers), turned into
+  // F1..F12 before the game reads it (window_input.cpp); 0 = only the F key.
+  int belt_keys[12] = {};
 
   bool trace_glide = false;
   bool trace_input = false;
@@ -317,11 +324,12 @@ struct Config {
   bool trace_set_group = false;  // [Debug] TraceSetGroup: engine callers of the rasterizer set_group in frame dumps.
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   int crash_dump = 1;  // [Debug] CrashDump: minidump on a fatal exception (0 off, 1 small, 2 full memory).
-  int dump_key = 0x13;  // [Debug] DumpKey: full-memory snapshot of the live process (0x13 = Pause); 0 = off.
+  int dump_key = 0x113;  // [Debug] DumpKey: full-memory snapshot of the live process (Shift+Pause); 0 = off.
   int actor_check_s = 0;  // [Debug] ActorCheck: seconds between actor consistency scans (actor_check.cpp); 0 = off.
   bool memory_map = false;  // [Debug] MemoryMap: address space by owner with each memory line (memory_log.cpp).
   int memory_log_s = 60;  // [Debug] MemoryLog: seconds between memory lines (memory_log.cpp); 0 = off.
   bool trace_cursor = false;  // [Debug] TraceCursor: free cursor, input mode and UI x range changes (camera_patch.cpp).
+  bool trace_journal = false;  // [Debug] TraceJournal: modal gump open/close, mouse and key events it gets (camera_patch.cpp).
   bool trace_conversation = false;  // [Debug] TraceConversation: conversation/freeze state changes (strafe.cpp).
   bool verify_collision = false;  // [Debug] VerifyCollision: CollisionShortcut checked against the stock swap (collision_fast.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.

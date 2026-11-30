@@ -52,6 +52,10 @@ No game file is modified on disk.
 - Graphics preset (Low / Medium / High), draw distance, anti-aliasing, internal resolution, textures,
   sharpness, vertical sync, and every effect on or off. Everything else is in the commented
   `u9revival.ini`.
+- Controls tab: new keys for the main commands (movement, actions, combat, books, camera), an extra
+  key for each belt slot (F1-F12 keep working) and U9 Revival's own hotkeys. Game keys are saved to
+  `u9revival.kmp`, which the launcher selects in `Options.ini`; the game's own `Default.kmp` is not
+  changed, and "Restore default keys" selects it again. Keys that would clash are refused.
 - Starts the game the right way (Glide selected, large-address-aware copy) and stays running so Steam
   counts play time.
 
@@ -72,8 +76,8 @@ No game file is modified on disk.
 - **Scene sun shadows are off.** Only characters cast real shadows; buildings and trees keep the
   game's baked lighting (shadow casting for the whole scene exists in the code but did not look
   right).
-- **No controller support and no key remapping in the launcher yet;** keys are changed in the game's
-  keymap file (`Default.kmp`).
+- **No controller support.** The launcher remaps the main commands only; the rest (spell circles,
+  journal pages, camera fine control) are in `u9revival.kmp` / `Default.kmp` as text.
 - **Windows 10 or 11 with a Direct3D 11 GPU.** The renderer is 32-bit, like the game.
 - Known issue: the blur behind the open journal varies with distance instead of being even.
 - Not yet done: a 1-2 hour soak test for memory growth over long sessions.
@@ -108,15 +112,17 @@ first start. Delete the old `U9Launcher.exe` and point the Steam launch option a
 
 ## Hotkeys
 
+Defaults; change them on the launcher's Controls tab.
+
 | Key | Action |
 |---|---|
-| Insert | Overlay: off -> frame statistics -> statistics + graphics preset |
-| Home / End | Change the graphics preset (while the preset overlay is shown) |
-| Keypad * | Post-processing on/off (compare with the plain image) |
-| Keypad / | Cycle the debug views (occlusion, bounce light, normals, shadows) |
-| Scroll Lock | Screenshot to `u9r_shots\` |
-| Pause | Full memory snapshot for bug reports (`u9revival_snap_*.dmp`, large) |
-| Keypad - | Frame dump to the log (developer diagnostics) |
+| Shift+Insert | Overlay: off -> frame statistics -> statistics + graphics preset |
+| Shift+Home / Shift+End | Change the graphics preset (while the preset overlay is shown) |
+| Shift+Scroll Lock | Screenshot to `u9r_shots\` |
+| Shift+Pause | Full memory snapshot for bug reports (`u9revival_snap_*.dmp`, large) |
+
+Off by default, set in `u9revival.ini`: `[Post] ToggleKey` (effects on/off), `[Post] SsaoDebugKey` (debug
+views), `[Debug] FrameDumpKey` (frame dump to the log).
 
 All keys are virtual-key codes in `u9revival.ini` and can be changed or set to 0.
 

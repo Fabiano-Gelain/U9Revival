@@ -12,6 +12,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "launcher/art.h"
+#include "launcher/keymap.h"
 #include "launcher/options.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -41,6 +43,7 @@ const ImU32 kDim = IM_COL32(150, 146, 137, 255);
 const ImU32 kGold = IM_COL32(214, 165, 80, 255);
 const ImU32 kGoldHover = IM_COL32(232, 188, 106, 255);
 const ImU32 kOnGold = IM_COL32(28, 22, 12, 255);
+const ImU32 kWarn = IM_COL32(232, 110, 90, 255);
 
 std::wstring g_dir, g_ini, g_options;
 HWND g_hwnd = nullptr;
@@ -55,8 +58,15 @@ struct Fonts {
   ImFont *body, *bold, *note, *heading, *title, *subtitle;
 } g_font{};
 
-int g_page = 0;  // tab: 0 Graphics, 1 Image, 2 Effects, 3 About & keys
+int g_page = 0;  // tab: 0 Graphics, 1 Image, 2 Effects, 3 Controls, 4 About
+constexpr int kControlsPage = 3, kPages = 5;
 double g_saved_at = -10.0;
+
+// Controls tab: the key slot waiting for a key press (handled in proc before ImGui sees it).
+keys::Command* g_capture = nullptr;
+int g_capture_slot = 0;
+std::string g_key_status;
+double g_key_status_at = -10.0;
 
 // Project page (shown in the header and on the About view).
 const std::wstring kProjectUrl = L"https://github.com/Fabiano-Gelain/U9Revival";
@@ -168,7 +178,7 @@ void apply_dpi(UINT dpi) {
   io.Fonts->Clear();
   g_font.body = load_font("segoeui.ttf", px(17));
   g_font.bold = load_font("seguisb.ttf", px(17));
-  g_font.note = load_font("segoeui.ttf", px(14.5f));
+  g_font.note = load_font("segoeui.ttf", px(16));
   g_font.heading = load_font("seguisb.ttf", px(25));
   g_font.title = load_font("georgiab.ttf", px(50));
   g_font.subtitle = load_font("georgiai.ttf", px(18));
@@ -555,6 +565,116 @@ void view_effects() {
   effects_grid(kWorld);
 }
 
+void key_status(std::string text) {
+  g_key_status = std::move(text);
+  g_key_status_at = ImGui::GetTime();
+}
+
+void key_captured(UINT vk, bool extended) {
+  if (vk == VK_ESCAPE) {
+    g_capture = nullptr;
+    return;
+  }
+  const bool shift = GetKeyState(VK_SHIFT) < 0, ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0;
+  if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) return;  // wait for the key itself
+  keys::Command& c = *g_capture;
+  g_capture = nullptr;
+  int code = keys::from_message(vk, extended, shift, ctrl, alt);
+  if (!code) {
+    key_status("The game cannot use that key.");
+    return;
+  }
+  if (c.held || c.kind == keys::kBeltSlot) code &= ~(keys::kShift | keys::kCtrl | keys::kAlt);
+  const std::string reason = keys::blocked(c, code);
+  if (!reason.empty()) {
+    key_status(reason);
+    return;
+  }
+  const char* from = keys::assign(c, g_capture_slot, code);
+  key_status(from ? keys::display(code) + " moved from " + from + "." : "");
+}
+
+void key_row(keys::Command& c, float width) {
+  const float h = px(34), slot_w = px(112), label_w = width - 2 * slot_w - px(8);
+  const int slots = keys::slots(c);
+  const ImVec2 start = ImGui::GetCursorPos();
+  ImGui::PushID(c.id);
+  ImGui::SetCursorPos(ImVec2(start.x, start.y + (h - ImGui::GetTextLineHeight()) * 0.5f));
+  std::array<int, 2> a = c.keys, b = c.defaults;
+  std::sort(a.begin(), a.end());
+  std::sort(b.begin(), b.end());
+  ImGui::TextUnformatted(c.label);
+  if (a != b) {
+    ImGui::SameLine(0, px(6));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "*");
+  }
+  const ImVec2 wp = ImGui::GetWindowPos() - ImVec2(ImGui::GetScrollX(), ImGui::GetScrollY());
+  hover_help(wp + start, wp + start + ImVec2(label_w, h), c.help);
+  for (int s = 0; s < slots; ++s) {
+    ImGui::SetCursorPos(ImVec2(start.x + label_w + px(8) + (s + 2 - slots) * slot_w, start.y + px(2)));
+    const bool capturing = g_capture == &c && g_capture_slot == s;
+    const int code = c.keys[size_t(s)];
+    const std::string text = capturing ? "Press a key..." : code ? keys::display(code) : "-";
+    // A key that also fires something else (e.g. a hand-edited INI or the stock Pause binding).
+    const std::string clash = code && !capturing ? keys::blocked(c, code) : std::string();
+    ImGui::PushStyleColor(ImGuiCol_Button, capturing ? kGold : kRaised);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, capturing ? kGoldHover : kRaisedHover);
+    ImGui::PushStyleColor(ImGuiCol_Text, capturing ? kOnGold : !clash.empty() ? kWarn : code ? kText : kDim);
+    ImGui::PushID(s);
+    const bool clicked = ImGui::Button(text.c_str(), ImVec2(slot_w - px(6), h - px(4)));
+    if (!clash.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", clash.c_str());
+    if (clicked) {
+      g_capture = capturing ? nullptr : &c;
+      g_capture_slot = s;
+    }
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && code) {
+      c.keys[size_t(s)] = 0;
+      if (!c.keys[0]) std::swap(c.keys[0], c.keys[1]);
+      g_capture = nullptr;
+    }
+    ImGui::PopID();
+    ImGui::PopStyleColor(3);
+  }
+  ImGui::PopID();
+  ImGui::SetCursorPos(ImVec2(start.x, start.y + h + px(2)));
+}
+
+void key_group(const char* title, keys::Group g, float width) {
+  group_heading(title);
+  for (keys::Command& c : keys::commands())
+    if (c.group == g) key_row(c, width);
+}
+
+void view_controls() {
+  ImGui::PushFont(g_font.note);
+  paragraph("Click a key, then press the new one (with Ctrl, Alt or Shift if wanted; Esc cancels). Right-click a key "
+            "to clear it. Mouse buttons are fixed by the game: right button moves, left button uses or attacks. "
+            "Game keys are saved to u9revival.kmp (the game's own keymap files are not changed); belt slot keys and "
+            "U9 Revival hotkeys to u9revival.ini. A key in red also triggers something else: hover it.");
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0, px(4)));
+  const float gap = px(28), col = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
+  const ImVec2 top = ImGui::GetCursorPos();
+  ImGui::BeginGroup();
+  key_group("MOVEMENT", keys::kMovement, col);
+  key_group("ACTIONS & COMBAT", keys::kActions, col);
+  key_group("CAMERA & INTERFACE", keys::kCamera, col);
+  ImGui::EndGroup();
+  const float left_end = ImGui::GetCursorPosY();
+  ImGui::SetCursorPos(ImVec2(top.x + col + gap, top.y));
+  ImGui::BeginGroup();
+  key_group("BOOKS & SAVES", keys::kBooks, col);
+  key_group("BELT SLOTS", keys::kBelt, col);
+  key_group("U9 REVIVAL HOTKEYS", keys::kRevival, col);
+  ImGui::EndGroup();
+  ImGui::SetCursorPos(ImVec2(top.x, std::max(left_end, ImGui::GetCursorPosY()) + px(10)));
+  if (button("Restore default keys", ImVec2(px(200), px(34)), false)) {
+    keys::reset();
+    g_capture = nullptr;
+  }
+  if (g_capture && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered()) g_capture = nullptr;
+}
+
 void view_about() {
   ImGui::PushFont(g_font.heading);
   ImGui::TextUnformatted("About U9 Revival");
@@ -570,29 +690,24 @@ void view_about() {
   link(url.c_str(), kProjectUrl, g_font.body);
   ImGui::Dummy(ImVec2(0, px(14)));
 
-  heading("Hotkeys in game");
-  const char* keys[][2] = {
-      {"Insert", "Overlay: off, frame statistics, statistics and graphics preset"},
-      {"Home / End", "Change the graphics preset while the preset overlay is shown"},
-      {"Keypad *", "All new effects on/off, to compare with the original image"},
-      {"Scroll Lock", "Screenshot to the u9r_shots folder"},
-      {"Pause", "Full memory snapshot for bug reports (large file)"},
-  };
+  heading("Hotkeys in game (change them on the Controls tab)");
   if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX)) {
     ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, px(140));
     ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch);
     ImGui::PushStyleColor(ImGuiCol_TableRowBg, kPanel);
     ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, kBg);
-    for (auto& k : keys) {
+    for (const keys::Command& k : keys::commands()) {
+      if (k.kind != keys::kHotkey) continue;
       ImGui::TableNextRow(0, px(28));
       ImGui::TableNextColumn();
       ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(4));
       ImGui::PushFont(g_font.bold);
-      ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s", k[0]);
+      const std::string name = k.keys[0] ? keys::display(k.keys[0]) : "-";
+      ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s", name.c_str());
       ImGui::PopFont();
       ImGui::TableNextColumn();
       ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(4));
-      ImGui::TextUnformatted(k[1]);
+      ImGui::TextUnformatted(k.help);
     }
     ImGui::PopStyleColor(2);
     ImGui::EndTable();
@@ -601,7 +716,8 @@ void view_about() {
 
   heading("Files");
   ImGui::PushFont(g_font.note);
-  paragraph("Every other setting (effect strengths, water, controls, keys) is in u9revival.ini, with a comment on each.");
+  paragraph("Every other setting (effect strengths, water, mouse and movement options) is in u9revival.ini, with a comment "
+            "on each.");
   ImGui::PopFont();
   ImGui::Dummy(ImVec2(0, px(4)));
   if (button("Advanced settings", ImVec2(px(180), px(34)), false)) open(g_ini);
@@ -656,11 +772,11 @@ Action frame() {
 
   // Tabs.
   const float body_h = H - hh - px(kFooter);
-  const char* tabs[] = {"Graphics", "Image", "Effects", "About & keys"};
+  const char* tabs[] = {"Graphics", "Image", "Effects", "Controls", "About"};
   ImGui::SetCursorPos(ImVec2(0, hh));
   ImGui::BeginChild("tabs", ImVec2(px(kSidebar), body_h));
   ImGui::SetCursorPos(ImVec2(0, px(6)));
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < kPages; ++i) {
     const ImVec2 p = ImGui::GetCursorScreenPos(), size(px(kSidebar), px(40));
     ImGui::PushID(i);
     if (ImGui::InvisibleButton("tab", size)) g_page = i;
@@ -674,6 +790,7 @@ Action frame() {
     td->AddText(f, f->FontSize, p + ImVec2(px(32), (size.y - f->FontSize) * 0.5f), sel ? kText : kDim, tabs[i]);
   }
   ImGui::EndChild();
+  if (g_page != kControlsPage) g_capture = nullptr;
 
   // Page (scrolls if the window is shorter than its content).
   ImGui::SetCursorPos(ImVec2(px(kSidebar), hh));
@@ -684,6 +801,7 @@ Action frame() {
     case 0: view_graphics(); break;
     case 1: view_image(); break;
     case 2: view_effects(); break;
+    case kControlsPage: view_controls(); break;
     default: view_about(); break;
   }
   ImGui::Dummy(ImVec2(0, px(8)));
@@ -699,7 +817,14 @@ Action frame() {
   ImGui::SameLine(0, px(18));
   ImGui::SetCursorPosY(by + (bh - ImGui::GetTextLineHeight()) * 0.5f);
   ImGui::PushFont(g_font.note);
-  if (dirty())
+  // Key messages show here, not on the page, so they stay visible with the page scrolled.
+  if (!g_key_status.empty() && ImGui::GetTime() - g_key_status_at < 6.0) {
+    ImGui::PushTextWrapPos(W - px(24) - px(190) - px(12) - px(120) - px(12));
+    ImGui::SetCursorPosY(by + px(2));
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kWarn), "%s", g_key_status.c_str());
+    ImGui::PopTextWrapPos();
+  }
+  else if (dirty() || keys::dirty())
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "Unsaved changes");
   else if (ImGui::GetTime() - g_saved_at < 2.5)
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kDim), "Saved");
@@ -708,6 +833,7 @@ Action frame() {
   ImGui::SetCursorPos(ImVec2(W - px(24) - play_w - px(12) - save_w, by));
   if (button("Save", ImVec2(save_w, bh), false)) {
     save(g_ini);
+    if (!keys::save()) key_status("Could not write u9revival.kmp or Options.ini.");
     g_saved_at = ImGui::GetTime();
   }
   ImGui::SameLine(0, px(12));
@@ -774,6 +900,9 @@ bool make_laa_copy(const std::wstring& src, const std::wstring& dst) {
 
 HANDLE start_game() {
   save(g_ini);
+  if (!keys::save())
+    MessageBoxW(g_hwnd, L"Could not write the key settings (u9revival.kmp / Options.ini).", L"U9 Revival",
+                MB_OK | MB_ICONWARNING);
   // Options.ini [Game] Game Rasterizer: 2 = Direct3D, 3 = Glide (the renderer U9 Revival replaces).
   WritePrivateProfileStringW(L"Game", L"Game Rasterizer", L"3", g_options.c_str());
   std::wstring exe = g_dir + L"u9_laa.exe";
@@ -796,6 +925,10 @@ HANDLE start_game() {
 }
 
 LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+  if (g_capture && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)) {
+    key_captured(UINT(wp), (lp >> 24) & 1);  // lParam bit 24: extended key (arrows vs numpad)
+    return 0;
+  }
   if (ImGui_ImplWin32_WndProcHandler(w, msg, wp, lp)) return 1;
   switch (msg) {
     case WM_SIZE:
@@ -821,7 +954,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   // --page=N opens on tab N (used to check the layout without clicking through it).
-  if (const wchar_t* pg = wcsstr(cmdline, L"--page=")) g_page = std::clamp(_wtoi(pg + 7), 0, 3);
+  if (const wchar_t* pg = wcsstr(cmdline, L"--page=")) g_page = std::clamp(_wtoi(pg + 7), 0, kPages - 1);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -837,6 +970,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   // One-time migration from the pre-rename name (U9Remaster); fails harmlessly once done.
   MoveFileW((g_dir + L"u9remaster.ini").c_str(), g_ini.c_str());
   load(g_ini);
+  keys::load(g_dir, g_options, g_ini);
 
   WNDCLASSEXW wc{sizeof(wc)};
   wc.lpfnWndProc = proc;

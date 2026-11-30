@@ -326,6 +326,49 @@ BOOL WINAPI ng_GetWindowRect(HWND hwnd, LPRECT rc) {
   return g_get_window_rect(hwnd, rc);
 }
 
+// HUD belt slots: F1..F12 are bound to shortcut_beltF1..F12 (registered at 0x497feb) and their
+// handler 0x49c7d0 takes the slot from the key itself (VK - 0x70), so no other key can be bound to
+// them in the keymap. An [Input] BeltKeyN key (VK | 0x800 extended) is rewritten to VK_F1 + N - 1
+// with the F key's scan code before the game sees the message (not while Ctrl or Alt is held); its
+// event and binding lookup are then the stock F key's. The game's loop 0x5d6f70 takes messages from PeekMessageA, or from
+// GetMessageA while [0xaea244] is set.
+bool any_belt_key() {
+  for (int k : config().belt_keys)
+    if (k) return true;
+  return false;
+}
+
+void belt_key(MSG* m) {
+  if (m->message != WM_KEYDOWN && m->message != WM_KEYUP && m->message != WM_SYSKEYDOWN && m->message != WM_SYSKEYUP)
+    return;
+  // With Ctrl or Alt held the key stays itself, so its Ctrl+/Alt+ game bindings keep working.
+  if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return;
+  const int code = int(m->wParam & 0xff) | ((m->lParam & (1 << 24)) ? 0x800 : 0);
+  for (int i = 0; i < 12; ++i) {
+    if (config().belt_keys[i] != code) continue;
+    const UINT vk = VK_F1 + i;
+    m->wParam = vk;
+    m->lParam = (m->lParam & ~LPARAM(0x01ff0000)) | LPARAM(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16);
+    return;
+  }
+}
+
+using GetMessageAFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT);
+GetMessageAFn g_get_message = ::GetMessageA;
+PeekMessageAFn g_belt_peek = ::PeekMessageA;
+
+BOOL WINAPI belt_GetMessageA(LPMSG msg, HWND hwnd, UINT min, UINT max) {
+  const BOOL got = g_get_message(msg, hwnd, min, max);
+  if (got > 0 && msg) belt_key(msg);
+  return got;
+}
+
+BOOL WINAPI belt_PeekMessageA(LPMSG msg, HWND hwnd, UINT min, UINT max, UINT remove) {
+  const BOOL got = g_belt_peek(msg, hwnd, min, max, remove);
+  if (got && msg) belt_key(msg);
+  return got;
+}
+
 BOOL WINAPI ng_PeekMessageA(LPMSG msg, HWND hwnd, UINT min, UINT max, UINT remove) {
   BOOL got = g_peek_message(msg, hwnd, min, max, remove);
   if (g.hwnd) {
@@ -335,6 +378,7 @@ BOOL WINAPI ng_PeekMessageA(LPMSG msg, HWND hwnd, UINT min, UINT max, UINT remov
     if (foreground && !now) strafe::focus_lost();
     foreground = now;
   }
+  if (got && msg) belt_key(msg);
   if (!got || !msg || !g.hwnd || msg->hwnd != g.hwnd) return got;
   switch (msg->message) {
     case WM_MOUSEMOVE:
@@ -493,6 +537,13 @@ void patch_imports() {
       U9R_LOG("input: u9.exe does not import %s", name);
     }
   };
+  if (any_belt_key()) {
+    patch("GetMessageA", reinterpret_cast<void*>(&belt_GetMessageA), g_get_message);
+    U9R_LOG("input: belt slot keys %x %x %x %x %x %x %x %x %x %x %x %x", config().belt_keys[0], config().belt_keys[1],
+            config().belt_keys[2], config().belt_keys[3], config().belt_keys[4], config().belt_keys[5],
+            config().belt_keys[6], config().belt_keys[7], config().belt_keys[8], config().belt_keys[9],
+            config().belt_keys[10], config().belt_keys[11]);
+  }
   if (!config().virtual_cursor) {
     ClientToScreenFn unused = nullptr;  // u9.exe does not import ScreenToClient
     patch("GetCursorPos", reinterpret_cast<void*>(&ng_GetCursorPos), g_get_cursor_pos);
@@ -508,6 +559,7 @@ void patch_imports() {
   patch("SetCursorPos", reinterpret_cast<void*>(&hook_SetCursorPos), g_set_cursor_pos);
   patch("ClipCursor", reinterpret_cast<void*>(&hook_ClipCursor), g_clip_cursor);
   patch("GetClientRect", reinterpret_cast<void*>(&hook_GetClientRect), g_get_client_rect);
+  if (any_belt_key()) patch("PeekMessageA", reinterpret_cast<void*>(&belt_PeekMessageA), g_belt_peek);
 }
 
 }  // namespace

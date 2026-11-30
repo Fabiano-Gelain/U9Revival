@@ -41,6 +41,7 @@ add_library(u9r_core STATIC
   src/core/iat.cpp
   src/core/hook.cpp
   src/core/crash_log.cpp
+  src/core/hotkey.cpp
 )
 target_include_directories(u9r_core PUBLIC src)
 target_link_libraries(u9r_core PUBLIC minhook)
@@ -124,7 +125,7 @@ target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/
 target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS)
 target_compile_options(imgui PRIVATE /W0)
 
-add_executable(U9Revival WIN32 src/launcher/main.cpp src/launcher/options.cpp src/launcher/art.cpp
+add_executable(U9Revival WIN32 src/launcher/main.cpp src/launcher/options.cpp src/launcher/art.cpp src/launcher/keymap.cpp
   src/launcher/launcher.rc)
 target_compile_definitions(U9Revival PRIVATE UNICODE _UNICODE)
 target_include_directories(U9Revival PRIVATE src)

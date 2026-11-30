@@ -36,6 +36,15 @@ void apply_preset(Config& c) {
 }
 
 // [Post] tuning values, re-read in game by reload_post_config.
+// A key code ("0x2D" or "45"); out of range keeps the default. 0 = none.
+int read_key(const wchar_t* section, const wchar_t* key, int def, const wchar_t* path, int max = 0x7ff) {
+  wchar_t buf[32];
+  GetPrivateProfileStringW(section, key, L"", buf, 32, path);
+  if (!buf[0]) return def;
+  const long v = wcstol(buf, nullptr, 0);
+  return v >= 0 && v <= max ? int(v) : def;
+}
+
 void load_post(Config& c, const wchar_t* path) {
   wchar_t buf[MAX_PATH];
   // [Graphics] key, but re-read with the post tuning so it can be adjusted in game.
@@ -246,11 +255,12 @@ Config load() {
   c.fade_in_ms = std::clamp<int>(GetPrivateProfileIntW(L"World", L"FadeInMs", c.fade_in_ms, path), 0, 5000);
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));
   c.crash_dump = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"CrashDump", c.crash_dump, path), 0, 2);
-  c.dump_key = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"DumpKey", c.dump_key, path), 0, 255);
+  c.dump_key = read_key(L"Debug", L"DumpKey", c.dump_key, path);
   c.actor_check_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"ActorCheck", c.actor_check_s, path), 0, 3600);
   c.memory_map = GetPrivateProfileIntW(L"Debug", L"MemoryMap", c.memory_map, path) != 0;
   c.memory_log_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"MemoryLog", c.memory_log_s, path), 0, 3600);
   c.trace_cursor = GetPrivateProfileIntW(L"Debug", L"TraceCursor", c.trace_cursor, path) != 0;
+  c.trace_journal = GetPrivateProfileIntW(L"Debug", L"TraceJournal", c.trace_journal, path) != 0;
   c.trace_conversation = GetPrivateProfileIntW(L"Debug", L"TraceConversation", c.trace_conversation, path) != 0;
   c.verify_collision = GetPrivateProfileIntW(L"Debug", L"VerifyCollision", c.verify_collision, path) != 0;
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
@@ -275,17 +285,14 @@ Config load() {
   c.ssao = GetPrivateProfileIntW(L"Post", L"SSAO", c.ssao, path) != 0;
   load_post(c, path);
   c.ssao_debug = GetPrivateProfileIntW(L"Post", L"SsaoDebug", c.ssao_debug, path) != 0;
-  GetPrivateProfileStringW(L"Post", L"SsaoDebugKey", L"0x6F", buf, MAX_PATH, path);
-  if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.ssao_debug_key = key;
-  GetPrivateProfileStringW(L"Post", L"ToggleKey", L"0x6A", buf, MAX_PATH, path);
-  if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.post_key = key;
+  c.ssao_debug_key = read_key(L"Post", L"SsaoDebugKey", c.ssao_debug_key, path);
+  c.post_key = read_key(L"Post", L"ToggleKey", c.post_key, path);
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
-  GetPrivateProfileStringW(L"Overlay", L"ToggleKey", L"0x2D", buf, MAX_PATH, path);
-  if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.overlay_key = key;  // Accepts 0x7A or 122.
-  GetPrivateProfileStringW(L"Debug", L"ScreenshotKey", L"0x91", buf, MAX_PATH, path);
-  if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.screenshot_key = key;
-  GetPrivateProfileStringW(L"Debug", L"FrameDumpKey", L"0x6D", buf, MAX_PATH, path);
-  if (int key = int(wcstol(buf, nullptr, 0)); key > 0 && key < 256) c.frame_dump_key = key;
+  c.overlay_key = read_key(L"Overlay", L"ToggleKey", c.overlay_key, path);
+  c.preset_prev_key = read_key(L"Overlay", L"PresetPrevKey", c.preset_prev_key, path);
+  c.preset_next_key = read_key(L"Overlay", L"PresetNextKey", c.preset_next_key, path);
+  c.screenshot_key = read_key(L"Debug", L"ScreenshotKey", c.screenshot_key, path);
+  c.frame_dump_key = read_key(L"Debug", L"FrameDumpKey", c.frame_dump_key, path);
   GetPrivateProfileStringW(L"Debug", L"MeshFastPathKey", L"0", buf, MAX_PATH, path);
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.mesh_path_key = key;
   GetPrivateProfileStringW(L"Debug", L"GpuWaterKey", L"0", buf, MAX_PATH, path);
@@ -301,6 +308,11 @@ Config load() {
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
   c.smooth_mouse_look = GetPrivateProfileIntW(L"Input", L"SmoothMouseLook", c.smooth_mouse_look, path) != 0;
   c.diagonal_movement = GetPrivateProfileIntW(L"Input", L"DiagonalMovement", c.diagonal_movement, path) != 0;
+  for (int i = 0; i < 12; ++i) {
+    wchar_t name[16];
+    swprintf_s(name, L"BeltKey%d", i + 1);
+    c.belt_keys[i] = read_key(L"Input", name, 0, path, 0xfff);
+  }
   GetPrivateProfileStringW(L"Input", L"MouseScale", L"0.33", buf, MAX_PATH, path);
   c.mouse_scale = _wtof(buf);
   if (c.mouse_scale <= 0.0) c.mouse_scale = 0.33;

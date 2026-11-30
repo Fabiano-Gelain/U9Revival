@@ -312,6 +312,53 @@ int __fastcall gump_contains(void* gump, void* edx, const int* ev) {
   return orig_contains(gump, edx, ev);
 }
 
+// TraceJournal: what a modal gump ([0x1325a58]: journal, books, menus) receives. The dispatcher
+// 0x5c38c0 sends every event to the modal's 0x5c4a30 (vtable +0x3c), which can return before the
+// gump's own handler when the contains test fails. The journal (vtable 0x742c70, handler 0x4245b0)
+// closes on right-button up (type 0x800) anywhere and on left-button up (type 2) off the pages,
+// by setting +0x134. Its rect is copied from the game view minus one (0,0,639,479), so the wide
+// contains test above does not apply to it.
+using DispatchFn = int(__fastcall*)(void* gump, void* edx, uint32_t* ev, int modal);
+DispatchFn orig_dispatch;
+int __fastcall dispatch_trace(void* gump, void* edx, uint32_t* ev, int modal) {
+  void* top = *reinterpret_cast<void* const*>(uintptr_t(0x1325a58));
+  const uint32_t type = ev ? ev[0] : 0;
+  const bool button = type == 2 || type == 4 || type == 0x40 || type == 0x80 || type == 0x800 || type == 0x1000;
+  const bool key_down = type == 0x20000 && (ev[5] & 0x20) && !(ev[5] & 0x10000);
+  const uintptr_t vt = gump ? *reinterpret_cast<const uintptr_t*>(gump) : 0;
+  if (!(button || key_down) || !(gump == top || (!top && vt == 0x745b18))) return orig_dispatch(gump, edx, ev, modal);
+  const int x = int(ev[1]), y = int(ev[2]);
+  const RECT r = field<RECT>(gump, 0x2c);
+  const bool journal = vt == 0x742c70;
+  const int was_closing = journal ? field<int>(gump, 0x134) : -1;
+  const int ret = orig_dispatch(gump, edx, ev, modal);
+  if (button)
+    U9R_LOG("journal trace: %s vt %x ev %x at %d,%d rect %ld,%ld,%ld,%ld inside %d -> ret %d closing %d->%d",
+            gump == top ? "modal" : "view", unsigned(vt), type, x, y, r.left, r.top, r.right, r.bottom,
+            x >= r.left && x < r.right && y >= r.top && y < r.bottom, ret, was_closing,
+            journal ? field<int>(gump, 0x134) : -1);
+  else
+    U9R_LOG("journal trace: %s vt %x key vk %02x state %x -> ret %d", gump == top ? "modal" : "view", unsigned(vt),
+            ev[3] & 0xff, ev[5], ret);
+  return ret;
+}
+
+void journal_poll() {
+  static void* last = nullptr;
+  void* top = *reinterpret_cast<void* const*>(uintptr_t(0x1325a58));
+  if (top == last) return;
+  if (top) {
+    const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(top);
+    const RECT r = field<RECT>(top, 0x2c);
+    // Journal ctor 0x422580 stores its open mode (4th argument) at +0x19c.
+    U9R_LOG("journal trace: modal %p opened, vt %x rect %ld,%ld,%ld,%ld mode %d", top, unsigned(vt), r.left, r.top,
+            r.right, r.bottom, vt == 0x742c70 ? field<int>(top, 0x19c) : -1);
+  } else {
+    U9R_LOG("journal trace: modal %p closed", last);
+  }
+  last = top;
+}
+
 // Cursor sprite update 0x4e8cf0 (from mouse_event_process 0x499029) moves the sprite (+0x46c/+0x470,
 // drawn by 0x4e8730) only when PtInRect(GetClientRect, x, y) at 0x4e8d25; x is in UI units and the
 // client rect is the game size, so x < 0 failed (sprite stuck at the 4:3 left edge) while the right
@@ -332,6 +379,10 @@ void install_ui_clip_hooks() {
   if (config().trace_cursor) {
     static const uint8_t k_mouse[] = {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x15};
     hook::install(0x498780, k_mouse, &mouse_event_trace, &orig_mouse_event, "mouse_event_process (TraceCursor)");
+  }
+  if (config().trace_journal) {
+    static const uint8_t k_dispatch[] = {0x8b, 0x44, 0x24, 0x08, 0x83, 0xec, 0x20, 0x85};
+    hook::install(0x5c4a30, k_dispatch, &dispatch_trace, &orig_dispatch, "Gump dispatch (TraceJournal)");
   }
   static const uint8_t k_outcode[] = {0x83, 0xec, 0x18, 0x8a, 0x44, 0x24, 0x28, 0x53};
   static const uint8_t k_clip[] = {0x83, 0xec, 0x4c, 0x8b, 0x44, 0x24, 0x5c, 0x53};
@@ -517,6 +568,7 @@ void dump_state() {
 bool ui_centered() { return g_ui_patched; }
 
 void trace_cursor() {
+  if (config().trace_journal) journal_poll();
   if (!config().trace_cursor) return;
   static int last_x = INT_MIN, last_y = INT_MIN, last_mode = -1, last_msg = INT_MIN;
   static DWORD last_tick = 0;

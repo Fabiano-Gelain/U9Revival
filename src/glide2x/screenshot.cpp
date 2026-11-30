@@ -10,6 +10,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "core/hotkey.h"
 #include "glide2x/gpu_water.h"
 #include "glide2x/renderer.h"
 
@@ -156,14 +157,10 @@ void capture() {
 }  // namespace
 
 void screenshot_poll() {
-  bool key = (GetAsyncKeyState(config().screenshot_key) & 0x8000) != 0;
+  bool key = hotkey_held(config().screenshot_key);
   if (key && !g_key_down) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    if (pid == GetCurrentProcessId()) {
-      renderdoc_capture();  // [Debug] RenderDoc: the next frame goes to re/captures.
-      capture();
-    }
+    renderdoc_capture();  // [Debug] RenderDoc: the next frame goes to re/captures.
+    capture();
   }
   g_key_down = key;
 }

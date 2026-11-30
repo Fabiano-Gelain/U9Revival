@@ -976,6 +976,6 @@ class Renderer {
 };
 
 Renderer& renderer();
-bool key_down_in_game(int vk);  // Hotkeys: true only while u9.exe is in the foreground.
+bool key_down_in_game(int code);  // Hotkey code held (core/hotkey.h), u9.exe in the foreground.
 
 }  // namespace u9r::glide

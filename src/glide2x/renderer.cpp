@@ -12,6 +12,7 @@
 #include "core/config.h"
 #include "core/crash_log.h"
 #include "core/log.h"
+#include "core/hotkey.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/d3d_account.h"
 #include "glide2x/frame_trace.h"
@@ -88,12 +89,7 @@ Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* src, size_t len, const char
 
 // u9.exe's foreground window is its OFC frame (OFCBlackWindowClass), not the window Glide renders to,
 // so hotkeys check the owning process like screenshot_poll does.
-bool key_down_in_game(int vk) {
-  if (!(GetAsyncKeyState(vk) & 0x8000)) return false;
-  DWORD pid = 0;
-  GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-  return pid == GetCurrentProcessId();
-}
+bool key_down_in_game(int code) { return hotkey_held(code); }
 
 // Never destroyed: releasing D3D/DXGI objects from DLL_PROCESS_DETACH (under the loader lock)
 // can deadlock and leave u9.exe running after exit. grGlideShutdown releases the GPU resources.

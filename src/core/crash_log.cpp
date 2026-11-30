@@ -9,6 +9,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "core/hotkey.h"
 
 namespace u9r::crash_log {
 namespace {
@@ -200,17 +201,11 @@ void check_filter() {
 void write_dump(const wchar_t* tag) { run_dump(nullptr, false, tag); }
 
 void dump_poll() {
-  const int vk = config().dump_key;
-  if (!vk) return;
-  const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+  const bool down = hotkey_held(config().dump_key);
   if (down && !g_key_down) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    if (pid == GetCurrentProcessId()) {
-      U9R_LOG("dump key: writing full-memory snapshot");
-      run_dump(nullptr, true, L"snap_");
-      MessageBeep(MB_OK);
-    }
+    U9R_LOG("dump key: writing full-memory snapshot");
+    run_dump(nullptr, true, L"snap_");
+    MessageBeep(MB_OK);
   }
   g_key_down = down;
 }
