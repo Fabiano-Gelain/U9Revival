@@ -703,6 +703,7 @@ cbuffer Post : register(b5) {
   float4 p_bubble_info; // x: count (0 = none / off), y: UnderwaterBubbles strength
   float4 p_uw5;       // xyz: light in the water from the sky's color (sky_table.h), w: the sky's storm weight
   float4 p_probe;     // Under water probe (post.cpp uw_probe): x 1 = on, yz composite target size
+  float4 p_pcss;      // Sun shadow PCSS: x tan(ShadowSunAngle / 2) (0 = fixed filter), y widest counted gap (world), z sharpest filter radius (near-cascade texels)
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -2095,41 +2096,75 @@ float3 shade_normal(int2 p, float d, float3 P) {
 }
 
 )hlsl" R"hlsl(
-// Occlusion (0 lit .. 1 shadowed) of P in cascade ci; the lookup is pushed off the surface by 1.5
-// texels along off, and occluders closer than bias (light depth) toward the sun are ignored.
-// tanv: tangent of the angle between the surface and the sun direction (0 = facing it).
-float cascade_cast(int ci, float3 P, float3 off, float bias, float tanv) {
+// Light-space lookup of P for a filter of rt texels in cascade ci: xy shadow-map uv, z light depth,
+// w the depth bias including the receiver slope term.
+float4 cascade_lookup(int ci, float3 P, float3 off, float bias, float tanv, float rt) {
   float4 cs = p_casc[ci];
-  // The same blur in world units in every cascade (the near cascade's), at least 0.75 texel.
-  float rt = max(p_sh.w * p_casc[0].w / cs.w, 0.75);
   // Normal offset of 1.5 texels plus the filter radius: the outer taps of a wide filter compared the
   // surface against its own depth a few texels away and striped flat ground with 1-pixel diagonal
   // acne once ShadowSoftness 3 met a 2048 map (user s530, 2026-11-15).
   float4 Q = float4(P + off * (cs.w * (1.5 + rt)), 1.0);
   float3 l = float3(dot(p_sh0, Q), dot(p_sh1, Q), dot(p_sh2, Q));
-  if (l.z >= 1.0) return 0.0;
   float2 c = (l.xy - cs.xy) * cs.z;
-  float2 suv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-  float r = p_sh.y * rt;
   // Receiver slope bias: across the filter's radius a surface tilted from the sun changes light depth
   // by (radius x tan); without it tree trunks, walls and big rocks kept the striped acne the normal
   // offset removed from flat ground (user 2026-11-15). Light depth spans 2 x 8000 units.
   bias += cs.w * (1.0 + rt) * min(tanv, 6.0) / 16000.0;
-  float lit = 0.0, bsum = 0.0, bn = 0.0;
-  uint sw, shh, sn;
-  p_shadow_map.GetDimensions(sw, shh, sn);
-  [unroll] for (int k = 0; k < 12; ++k) {
-    float2 t = suv + kShadowTaps[k] * r;
-    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(t, ci), l.z - bias);
-    float bd = p_shadow_map.Load(int4(int2(t * float2(sw, shh)), ci, 0));
-    if (bd < l.z - bias) bsum += bd, bn += 1.0;
+  return float4(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5, l.z, bias);
+}
+
+// Fade with the gap between the casters and the receiver along the sun ray ([Post] ShadowFadeStart/
+// End): birds over the lake and the low morning sun threw loose black blots onto the water (user
+// s728-s731, 2026-11-19); what stands on the ground keeps its shadow.
+float gap_fade(float gap) { return p_sky2.y > 0.0 ? 1.0 - smoothstep(p_sky2.x, p_sky2.y, gap) : 1.0; }
+
+float pcf12(int ci, float2 suv, float ref, float rt) {
+  float r = p_sh.y * rt, lit = 0.0;
+  [unroll] for (int k = 0; k < 12; ++k)
+    lit += p_shadow_map.SampleCmpLevelZero(p_shadow_cmp, float3(suv + kShadowTaps[k] * r, ci), ref);
+  return 1.0 - lit / 12.0;
+}
+
+// Occlusion (0 lit .. 1 shadowed) of P in cascade ci; occluders closer than bias (light depth) toward
+// the sun are ignored. tanv: tangent of the angle between the surface and the sun direction.
+float cascade_cast(int ci, float3 P, float3 off, float bias, float tanv) {
+  float4 cs = p_casc[ci];
+  if (p_pcss.x <= 0.0) {
+    // Fixed filter ([Post] ShadowSunAngle 0): the same blur in world units in every cascade (the near
+    // cascade's ShadowSoftness texels), at least 0.75 texel.
+    float rt = max(p_sh.w * p_casc[0].w / cs.w, 0.75);
+    float4 L = cascade_lookup(ci, P, off, bias, tanv, rt);
+    if (L.z >= 1.0) return 0.0;
+    float ref = L.z - L.w, bsum = 0.0, bn = 0.0;
+    uint sw, shh, sn;
+    p_shadow_map.GetDimensions(sw, shh, sn);
+    [unroll] for (int k = 0; k < 12; ++k) {
+      float bd = p_shadow_map.Load(int4(int2((L.xy + kShadowTaps[k] * p_sh.y * rt) * float2(sw, shh)), ci, 0));
+      if (bd < ref) bsum += bd, bn += 1.0;
+    }
+    float sh = pcf12(ci, L.xy, ref, rt);
+    return bn > 0.0 ? sh * gap_fade(L.z - bsum / bn) : sh;
   }
-  float sh = 1.0 - lit / 12.0;
-  // Fade with the gap between the casters and the receiver along the sun ray ([Post] ShadowFadeStart/
-  // End): birds over the lake and the low morning sun threw loose black blots onto the water (user
-  // s728-s731, 2026-11-19); what stands on the ground keeps its shadow.
-  if (bn > 0.0 && p_sky2.y > 0.0) sh *= 1.0 - smoothstep(p_sky2.x, p_sky2.y, l.z - bsum / bn);
-  return sh;
+  // Contact-hardening (PCSS, Fernando 2005) for the sun as a disc of angular diameter ShadowSunAngle:
+  // the penumbra half-width on the receiver is gap x tan(angle / 2), gap = receiver minus mean occluder
+  // light depth. Blocker search over the widest penumbra a counted caster can throw (gap up to
+  // ShadowFadeEnd), 16 Gathers on a fixed Vogel spiral (no per-pixel noise: no crawl under TAA).
+  float rmin = max(p_pcss.z * p_casc[0].w / cs.w, 0.75);
+  float rs = max(p_pcss.y * p_pcss.x / cs.w, rmin);
+  float4 L = cascade_lookup(ci, P, off, bias, tanv, rs);
+  if (L.z >= 1.0) return 0.0;
+  float ref = L.z - L.w, bsum = 0.0, bn = 0.0;
+  [unroll] for (int k = 0; k < 16; ++k) {
+    float a = k * 2.39996323, rr = sqrt((k + 0.5) / 16.0);
+    float4 g = p_shadow_map.GatherRed(p_lin_smp, float3(L.xy + float2(cos(a), sin(a)) * (rr * rs * p_sh.y), ci));
+    float4 hit = g < ref;
+    bsum += dot(g, hit), bn += dot(hit, 1.0);
+  }
+  if (bn == 0.0) return 0.0;
+  float gap = max(L.z - bsum / bn, 0.0);
+  float rf = clamp(gap * 16000.0 * p_pcss.x / cs.w, rmin, rs);
+  float4 F = cascade_lookup(ci, P, off, bias, tanv, rf);
+  return pcf12(ci, F.xy, F.z - F.w, rf) * gap_fade(gap);
 }
 
 // Faces turned from the sun read the map with the lookup pushed toward the sun and their nearest 30

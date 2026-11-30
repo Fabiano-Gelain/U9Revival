@@ -114,6 +114,7 @@ Today the UI lives in the centered 4:3 area: the rasterizer clips in game screen
 - [x] AO dotted lines on terrain creases (all AO modes, SSAA does not help; RE_NOTES 2026-11-18): write per-pixel geometric face normals in the scene pass and feed them to the AO instead of depth-derived normals Resolved (user 2026-11-20).
 - [x] TAA quality (user 2026-11-19): current-frame reconstruction filter (0.75 px), motion-adaptive history (TaaHistory 0.94), Halton 16. User: "melhorou bastante"
 - [x] Re-check with the final look: harsh black-and-white image when facing the sun (backlit Avatar with AO against bloom/rays) Done (user 2026-11-29)
+- [ ] Bug (user 2026-11-30, s960/s961): flat untextured grey-beige quad over the ground and pond at the start area at dawn (06:57). Isolate first (post on/off, WaterLook, GPU water)
 - [ ] Optional: DLAA through a 64-bit helper process (no 32-bit DLSS libraries); decision pending (user)
 
 ## M17 — High framerate

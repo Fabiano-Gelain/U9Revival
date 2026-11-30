@@ -60,6 +60,7 @@ struct PostConstants {
   float bubble_info[4];
   float uw5[4];
   float probe[4];
+  float pcss[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -1026,6 +1027,10 @@ bool Renderer::post_run() {
     c.sh_info[0] = cfg.actor_shadows * sun_strength() * sun_direct();
     c.sh_info[1] = 1.0f / float(shadow_size_);
     c.sh_info[3] = cfg.shadow_softness;
+    c.pcss[0] = std::tan(cfg.shadow_sun_angle * 0.5f * 3.14159265f / 180.0f);
+    // Gaps past ShadowFadeEnd are faded out, so no wider penumbra needs to be searched for.
+    c.pcss[1] = cfg.shadow_fade_end > cfg.shadow_fade_start ? cfg.shadow_fade_end : 600.0f;
+    c.pcss[2] = 1.0f;
     // Fog color of the frame: the shadow darkens only the surface part of fogged pixels.
     float fog[4];
     unpack_color(st_.fog_color, fog);

@@ -86,6 +86,8 @@ void load_post(Config& c, const wchar_t* path) {
   c.shadow_fade_end = std::clamp(float(_wtof(buf)), 0.0f, 16000.0f);
   GetPrivateProfileStringW(L"Post", L"ShadowSoftness", L"3", buf, MAX_PATH, path);
   c.shadow_softness = std::clamp(float(_wtof(buf)), 0.0f, 8.0f);
+  GetPrivateProfileStringW(L"Post", L"ShadowSunAngle", L"0.53", buf, MAX_PATH, path);
+  c.shadow_sun_angle = std::clamp(float(_wtof(buf)), 0.0f, 10.0f);
   GetPrivateProfileStringW(L"Post", L"ActorSelfShadow", L"60", buf, MAX_PATH, path);
   c.actor_self_shadow = std::clamp(float(_wtof(buf)), 0.0f, 500.0f);
   c.fx_mask = GetPrivateProfileIntW(L"Post", L"FxMask", 1, path) != 0;

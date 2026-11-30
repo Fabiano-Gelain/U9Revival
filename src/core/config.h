@@ -68,6 +68,10 @@ struct Config {
   float actor_shadows = 0.55f;
   float shadow_distance = 2000.0f;
   float shadow_softness = 1.5f;
+  // [Post] ShadowSunAngle: angular diameter of the sun in degrees for contact-hardening shadows (PCSS:
+  // sharp where the caster touches the receiver, penumbra growing with the gap); 0.53 is the real sun.
+  // 0 = the fixed ShadowSoftness filter.
+  float shadow_sun_angle = 0.53f;
   // [Post] ActorSelfShadow: on characters, occluders closer than this (world units toward the sun) are
   // ignored, i.e. no shadow of the body on itself, and no facing shade (0 = both as on scenery).
   float actor_self_shadow = 60.0f;
