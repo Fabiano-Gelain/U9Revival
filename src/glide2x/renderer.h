@@ -194,7 +194,11 @@ class Renderer {
       for (int k = 0; k < 4; ++k) bubbles_[i][k] = b[i][k];
     bubble_count_ = n;
   }
-  // Clock of the water animation (ripple_slope's t): seconds, wrapping every hour.
+  // Clock of our animated effects (seconds): wall time that stops while the game logic is paused (a
+  // modal gump such as the journal or a book: [0x1325a58] set, the main loop 0x553960 runs logic with
+  // dt 0), so water, caustics, bubbles and object fades freeze with the world (user 2026-11-29).
+  static double effects_clock();
+  // The same for the water animation (ripple_slope's t), wrapping every hour for float precision.
   static float water_clock();
   void world_begin() {  // gpu_water, at the engine's DrawObjects; reset in post_frame_end.
     if (!world_drawing_) dirty_ = true;
@@ -567,7 +571,8 @@ class Renderer {
   Com<ID3D11RenderTargetView> post_rtv_;
   Com<ID3D11PixelShader> ps_gtao_, ps_contact_;
   Com<ID3D11PixelShader> ps_post_fog_, ps_post_fog_ms_, ps_ssao_depth_, ps_ssao_depth_ms_, ps_ssao_, ps_ssao_blur_,
-      ps_godrays_;
+      ps_godrays_, ps_uw_shafts_;
+  Com<ID3D11SamplerState> linear_wrap_;
   struct AoTargets {  // At the scene size ([0]) or half of it ([1]).
     Com<ID3D11Texture2D> lin, raw, ao, contact;
     Com<ID3D11RenderTargetView> lin_rtv, raw_rtv, ao_rtv, contact_rtv;
@@ -614,6 +619,25 @@ class Renderer {
   // Sky captured as drawn before the first depth-writing world batch (u9.exe draws the sky first,
   // RE_NOTES M1), mipmapped for the fog color and the god-ray mask.
   Com<ID3D11Texture2D> sky_tex_;
+  // 1x1 readback of the captured sky's last mip (its mean color) for the weather log line.
+  Com<ID3D11Texture2D> sky_probe_;
+  bool sky_probe_pending_ = false;
+  uint8_t sky_mean_[4] = {};
+  DWORD sky_probe_t_ = 0, weather_log_t_ = 0;
+  // [Debug] SkySweepKey (sky_sweep.cpp): sky color by time of day and weather.
+  void sky_sweep_frame();
+  void sky_band_capture();
+  void sky_band_read();
+  bool sweep_active_ = false, sweep_key_down_ = false;
+  int sweep_step_ = 0, sweep_wait_ = 0;
+  uint32_t sweep_clock_ = 0;
+  uint8_t sweep_storm_[0x88 - 0x4c] = {};  // Weather +0x4c..+0x87: storm motion, position, strength.
+  Com<ID3D11Texture2D> band_probe_;
+  UINT band_w_ = 0, band_h_ = 0;
+  bool band_request_ = false, band_pending_ = false, band_done_ = false, band_need_view_ = false;
+  View band_view_{};
+  float band_mean_[3] = {}, band_low_[3] = {}, band_high_[3] = {};
+  int band_count_ = 0;
   Com<ID3D11ShaderResourceView> sky_srv_;
   float sky_mip_fog_ = 0;
   int sky_batches_ = 0;
@@ -713,6 +737,14 @@ class Renderer {
   bool ws_started_ = false, ws_valid_ = false, ws_failed_ = false;
   float ws_prev_t_ = -1.0f;
   DWORD ws_log_ = 0;
+  // Under water caustic light tile (water_sim.cpp, cs_caustics): 512 x 512 rgba16f with mips.
+  ID3D11ShaderResourceView* water_caustics_run();
+  Com<ID3D11ComputeShader> cs_caustics_;
+  Com<ID3D11Buffer> cb_caus_;
+  Com<ID3D11Texture2D> caus_tex_;
+  Com<ID3D11ShaderResourceView> caus_srv_;
+  Com<ID3D11UnorderedAccessView> caus_uav_;
+  bool caus_failed_ = false;
   bool xegtao_accumulate();
   bool xg_failed_ = false;
   UINT xg_w_ = 0, xg_h_ = 0;
@@ -728,6 +760,9 @@ class Renderer {
   mutable uint32_t interior_frame_ = 0;  // Last frame the camera was in a space (interior() hold).
   mutable bool interior_seen_ = false;
   float sun_strength() const;
+  // Weather (post.cpp): storm intensity 0..1 and the direct sun's share left by the clouds (1 clear).
+  static float storm_intensity();
+  static float sun_direct();
   float shadow_sun() const;  // Sun shadow strength, 0 at the horizon (post.cpp).
   static constexpr uintptr_t kSkyObject = 0x13206d8;
   // God rays and bloom at a fixed 1/kFxScale of the scene target (independent of SsaoHalfRes: at

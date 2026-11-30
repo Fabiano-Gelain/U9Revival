@@ -191,4 +191,58 @@ void Renderer::water_sim_run() {
   }
 }
 
+ID3D11ShaderResourceView* Renderer::water_caustics_run() {
+  if (caus_failed_) return nullptr;
+  if (!cs_caustics_) {
+    const D3D_SHADER_MACRO none[] = {{nullptr, nullptr}};
+    cs_caustics_ = compile_ws(device_.Get(), "cs_caustics", none);
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(float) * 48;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = 512;
+    td.MipLevels = 0;  // Full chain: the shaders pick the mip by screen footprint and depth blur.
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = td.Format;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+    if (!cs_caustics_ || FAILED(device_->CreateBuffer(&bd, nullptr, &cb_caus_)) ||
+        FAILED(device_->CreateTexture2D(&td, nullptr, &caus_tex_)) ||
+        FAILED(device_->CreateShaderResourceView(caus_tex_.Get(), nullptr, &caus_srv_)) ||
+        FAILED(device_->CreateUnorderedAccessView(caus_tex_.Get(), &ud, &caus_uav_))) {
+      U9R_LOG("water caustics: init failed, caustics and light shafts off");
+      caus_failed_ = true;
+      return nullptr;
+    }
+    U9R_LOG("water caustics: 512x512 tile ready");
+  }
+  // Phases in double on the CPU: omega x t reaches ~2e5 rad within the clock's hour.
+  const double t = effects_clock();
+  float ph[48];
+  for (int i = 0; i < 48; ++i) {
+    const double a = std::fmod(double(kCausPhase[i]) - double(kCausOmega[i]) * t, 6.283185307179586);
+    ph[i] = float(a);
+  }
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(ctx_->Map(cb_caus_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return nullptr;
+  std::memcpy(m.pData, ph, sizeof(ph));
+  ctx_->Unmap(cb_caus_.Get(), 0);
+  ID3D11UnorderedAccessView* no_uav = nullptr;
+  ctx_->CSSetShader(cs_caustics_.Get(), nullptr, 0);
+  ctx_->CSSetConstantBuffers(1, 1, cb_caus_.GetAddressOf());
+  ctx_->CSSetUnorderedAccessViews(0, 1, caus_uav_.GetAddressOf(), nullptr);
+  ctx_->Dispatch(512 / 8, 512 / 8, 1);
+  ctx_->CSSetUnorderedAccessViews(0, 1, &no_uav, nullptr);
+  ctx_->CSSetShader(nullptr, nullptr, 0);
+  ctx_->GenerateMips(caus_srv_.Get());
+  return caus_srv_.Get();
+}
+
 }  // namespace u9r::glide

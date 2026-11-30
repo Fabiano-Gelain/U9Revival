@@ -682,7 +682,7 @@ cbuffer Post : register(b5) {
   float4 p_ssr;     // x: reflection strength (0 = off), y: max ray length (world), z: sky mip, w: sun glint
   float4 p_ssr2;    // x: target px per reflection px, yz: reflection size, w: time (s)
   float4 p_cam;     // xyz: camera world position
-  float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics
+  float4 p_uw;      // x: 1 = camera under water, y: absorption, z: caustics, w: shafts (0 = no shaft pass)
   float4 p_uw2;     // x: water surface height, yzw: world direction to the sun
   float4 p_uw3;     // x: sun strength (0 at night), y: visibility deep (view distance fully hazed, 0 = off), z: visibility at the surface, w: UnderwaterSurface
   float4 p_sh0, p_sh1, p_sh2;  // camera -> (light x, y in world units, depth 0..1)
@@ -695,12 +695,13 @@ cbuffer Post : register(b5) {
   float4 p_fx2;     // x: bitmask GI scale (2; 0 = classic GI), y: noise frame, z: GiThickness, w: actor self-shadow bias (light depth)
   float4 p_fx3;     // x: GiEmissive (bounce weight of the light additive effects add), y: InternalScale, z: deferred water drawn (t38/t39), w: water shading (WaterLook 2)
   float4 p_wat;     // x: WaterClarity (absorption scale), y: refraction strength, z: refraction path cap, w: path where the water fully appears
-  float4 p_wat2;    // x: GiBlend (1 multiply, 0 screen), z: ShoreSoft; yw unused
+  float4 p_wat2;    // x: GiBlend (1 multiply, 0 screen), y: under water direct sun share (weather), z: ShoreSoft; w unused
   float4 p_uw4;     // xyz: the engine's ambient 0..1 under water (uw_apply relighting), w: surface wave amplitude
   float4 p_ws;        // Interaction sim (water_sim.cpp): xy domain origin (world), z 1 / texel, w 1 / texels across
   float4 p_ring_info; // x: 1 = sim fields bound (t42, t43; 0 = WaterRipples off), y: WaterRipples strength
   float4 p_bubble[32];  // Air bubbles (gpu_water.cpp): xyz world, w radius
   float4 p_bubble_info; // x: count (0 = none / off), y: UnderwaterBubbles strength
+  float4 p_uw5;       // xyz: light in the water from the sky's color (sky_table.h), w: the sky's storm weight
 };
 #ifdef POST_MS
 Texture2DMS<float4> p_scene : register(t5);
@@ -724,6 +725,8 @@ float depth_water(int2 p) { return p_water_depth.Load(int3(p, 0)); }
 Texture2D<float> p_ao_tex : register(t7);
 Texture2D<float> p_lin : register(t8);  // Camera depth at AO resolution (ps_ssao_depth), 0 = none.
 Texture2D<float> p_rays : register(t9);
+Texture2D<float4> p_caus : register(t44);  // Caustic light tile (water_sim.cpp cs_caustics), wraps every 512 units.
+SamplerState p_wrap_smp : register(s2);
 Texture2D<float4> p_sky : register(t10);  // sky_tex (captured sky, mipmapped)
 SamplerState p_lin_smp : register(s0);
 Texture2D<float4> p_src : register(t11);  // Input of the bloom blur / downsample passes.
@@ -1227,6 +1230,60 @@ float ripple_div(float2 w, float t, float fp) {
     dv -= 0.055 * fade * k * sin(dot(dir[i], w) * k + t * spd[i]);
   }
   return dv + sim_wave(w, fp).z;
+}
+
+// Caustic light (mean 1) at depth z below the surface point s, from the tile's four depth slices
+// (20, 45, 80, 140): even light at the surface, the network sharpening toward the focus at ~60, kept
+// at the 140 slice below. lod: blur in tile texels (log2 of world units).
+float caus_at(float2 s, float z, float lod) {
+  float4 c = p_caus.SampleLevel(p_wrap_smp, s / 512.0, lod);
+  if (z < 20.0) return lerp(1.0, c.x, z / 20.0);
+  if (z < 45.0) return lerp(c.x, c.y, (z - 20.0) / 25.0);
+  if (z < 80.0) return lerp(c.y, c.z, (z - 45.0) / 35.0);
+  return z < 140.0 ? lerp(c.z, c.w, (z - 80.0) / 60.0) : c.w;
+}
+
+// Refracted direction toward the sun under water (z up): horizontal part / 1.333.
+float3 uw_sun_dir() {
+  float2 h = p_uw2.yz / 1.333;
+  return float3(h, sqrt(saturate(1.0 - dot(h, h))));
+}
+
+// Under water sun shafts at 1/p_fx.x (phase 4, after Jensen & Golias 2001, "Deep-water animation and
+// rendering"): one caustic slice is the light field of the whole volume, extruded along the refracted
+// sun, so each beam stays coherent over its length and they all converge toward the sun. Samples are
+// spaced geometrically from 8 to 2500 units (equal weight each, i.e. ~1/t per unit length): the near,
+// wide beams dominate and the far ones still extend toward the sun. With uniform steps weighted by the
+// water's extinction the ~800-unit run crossed ~30 beams and averaged them into noise (Python
+// prototypes 2026-11-29, RE_NOTES). Output: the mean light along the ray (1 = even), / 4 for unorm.
+float ps_uw_shafts(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  float2 pf = (pos.xy - 0.5) * p_fx.x + 0.5 * p_fx.x;
+  float3 rc = ray_at(game_xy(pf));
+  float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
+  float H = p_uw2.x, zc = H - p_cam.z;
+  float tend = 2500.0;
+  float d = view_depth(int2(pf));
+  if (d > 0.0) tend = min(tend, length(rc * d));
+  if (rw.z > 1e-3) tend = min(tend, zc / rw.z);
+  float3 sr = uw_sun_dir();
+  float2 skew = sr.xy / sr.z;
+  int2 ip = int2(pos.xy);
+  float jitter = BAYER4[(ip.y & 3) * 4 + (ip.x & 3)] / 16.0;
+  const int N = 32;
+  const float T0 = 8.0, K = log(2500.0 / 8.0);
+  float vis = p_uw3.y > 0 ? p_uw3.y : 2500.0;
+  float sig = 3.0 / vis * max(p_uw.y, 0.05);
+  float acc = 0.0, wsum = 0.0;
+  [loop] for (int i = 0; i < N; ++i) {
+    float t = T0 * exp(K * (i + jitter) / N);
+    if (t >= tend) break;
+    float3 P = rw * t;
+    float z = max(zc - P.z, 0.0);
+    float w = exp(-0.0026 * z - sig * t);
+    acc += caus_at(p_cam.xy + P.xy + skew * z, max(z, 80.0), 1.5) * w;
+    wsum += w;
+  }
+  return saturate((wsum > 0.0 ? acc / wsum : 1.0) * 0.25);
 }
 
 // God rays at 1/p_fx.x of the target: radial march from the pixel toward the sun's screen position
@@ -1735,17 +1792,24 @@ float4 ps_ssr(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 // Rays that reach the surface first: inside Snell's window (within ~49 degrees of the vertical) the
 // world above shows through; outside it the surface mirrors the water (total internal reflection).
 float3 uw_apply(float3 h, int2 p) {
-  float L0 = 0.05 + 0.9 * p_uw3.x;              // Light entering at the surface (moonlight at night).
+  float3 L0 = p_uw5.xyz;  // Light in the water: the sky's color for the time and weather (clear noon 0.95).
   float H = p_uw2.x;
   float zc = max(H - p_cam.z, 0.0);
   float vis_deep = p_uw3.y > 0 ? p_uw3.y : 2500.0;
   float vis = lerp(max(p_uw3.z, vis_deep), vis_deep, smoothstep(0.0, 500.0, zc));
   // Extinction per world unit: ~5% of blue left at the visibility distance, red gone far sooner.
-  float3 sig = (3.0 / vis) * float3(2.4, 1.15, 1.0) * max(p_uw.y, 0.05);
+  // In rain (the game's storm table, p_uw5.w) the water turns turbid: particles scatter all colors
+  // alike, so extinction and the light's loss with depth go spectrally flat along with the grey body
+  // color. With clear water's red-heavy extinction and a grey albedo, short runs scattered red most
+  // (pink tint just under the surface, s863).
+  float3 sig = (3.0 / vis) * lerp(float3(2.4, 1.15, 1.0), 1.5, p_uw5.w) * max(p_uw.y, 0.05);
   // Downwelling light lost per unit of depth, red first: green ~90% left at 30 units, ~34% at 300, ~11%
   // at 600 (Python palette 2026-11-29: 30 deep reads (85, 176, 190), 600 deep (10, 69, 97)).
-  float3 kd = float3(0.008, 0.0036, 0.0026) * max(p_uw.y, 0.05);
-  const float3 alb = float3(0.12, 0.52, 0.60);  // Scattering share toward the eye: the water body's color.
+  float3 kd = lerp(float3(0.008, 0.0036, 0.0026), 0.0047, p_uw5.w) * max(p_uw.y, 0.05);
+  // Scattering share toward the eye: the water body's color. Half the clear water's turquoise filter
+  // (user's choice 2026-11-29, palette B: the water keeps the sky's tone at dawn and dusk), going to a
+  // neutral 0.14 in storms, which gives the approved rain (far water ~44 grey at 09:20, the game's fog).
+  float3 alb = lerp(float3(0.28, 0.48, 0.52), 0.14, p_uw5.w);
   float3 rc = ray_at(game_xy(float2(p) + 0.5));
   float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
   float rz = rw.z;
@@ -1780,17 +1844,15 @@ float3 uw_apply(float3 h, int2 p) {
       // Ray offset ~ (1 - 1/1.333) x slope x depth, so the intensity is 1 / (1 + 0.25 x depth x div).
       // Blurred out with depth; only on faces turned up.
       if (p_uw.z > 0 && p_uw2.w != 1.0 && p_uw2.w > 0.05) {
-        float2 Ps = Pw.xy + p_uw2.yz / p_uw2.w * zo;
-        // Real caustics are sharpest near the focal depth and spread out below it; 1 + k x depth x div
-        // only grew with depth (95th percentile 1.07x at 30 units, 2.8x at 300, 3.3x at 500): isolated
-        // bright blobs over the deep and far bed (user s783: "só ficam bonitas em lugares rasos"). So
-        // the focusing distance saturates (zo / (1 + zo / 400)), short waves fade with depth and the
-        // caustics fade out from 120 to 320 units deep. Simulated spread (p5-p95 of the light): 30 units
-        // 0.95-1.06 and 80 units 0.89-1.16 as the approved shallow look, 300 units 0.98-1.04, 500 none.
-        // 0.18: the approved shallow look was 0.25 with waves of 0.04; the waves are 0.055 now.
-        float fpb = max(t * p_screen.y / p_proj.y, 0.02 * zo);
-        float zf = zo / (1.0 + zo / 400.0);
-        float I = 1.0 / clamp(1.0 + 0.18 * zf * ripple_div(Ps, p_ssr2.w, fpb), 0.3, 4.0);
+        // Phase 4: the sun refracted by the fine ripples (caustic tile, caus_at) reaches this point from
+        // the surface spot up the refracted sun ray. Only the direct sun carries the pattern (the sky's
+        // diffuse part stays even): ~60% of the light. Blurred by the pixel's footprint (no shimmering
+        // far away) and by the sun's 0.5-degree disc with depth; fading out from 150 to 400 deep
+        // (the approved 2026-11-19 caustics faded from 120 to 320).
+        float3 sr = uw_sun_dir();
+        float2 Ps = Pw.xy + sr.xy / sr.z * zo;
+        float fpb = t * p_screen.y / p_proj.y;
+        float I = caus_at(Ps, zo, log2(max(max(fpb, 0.0093 * zo), 1.0)));
         float dr = view_depth(p + int2(2, 0)), dd = view_depth(p + int2(0, 2));
         float up = 0.0;
         if (dr > 0.0 && dd > 0.0) {
@@ -1798,9 +1860,11 @@ float3 uw_apply(float3 h, int2 p) {
           if (dot(N, P) > 0) N = -N;
           up = saturate(dot(p_inv2.xyz, N));
         }
-        light = lerp(1.0, I, saturate(p_uw.z) * up * exp(-zo / 900.0) * (1.0 - saturate((zo - 120.0) / 200.0)) * p_uw3.x);
+        light = lerp(1.0, I, 0.6 * saturate(p_uw.z) * up * (1.0 - saturate((zo - 150.0) / 250.0)) * p_uw3.x);
       }
-      h = albedo * (L0 * 0.85) * exp(-kd * zo) * light;
+      // Objects take the light the game gives the world outside (its flat ambient, p_uw4: white by day,
+      // blue at night, grey in storms; clear noon = the approved 0.95), absorbed over their depth.
+      h = albedo * (0.95 * 0.85 * p_uw4.xyz) * exp(-kd * zo) * light;
     }
   }
   float tw = rz > 1e-3 ? zc / rz : 1e6;  // Run up to the surface.
@@ -1816,6 +1880,16 @@ float3 uw_apply(float3 h, int2 p) {
   float3 Lc = L0 * exp(-kd * zc);
   // Scattered toward the camera: a small share of the downwelling light (most scattering goes forward).
   float3 ins = alb * sig * Lc * (1.0 - exp(-a * tm)) / a;
+  if (p_uw.w > 0) {
+    // Sun shafts (ps_uw_shafts): the sun light scattered toward the eye, forward-peaked (Henyey-
+    // Greenstein, g 0.5, 1 = isotropic) around the refracted sun, times the mean beam light along the
+    // ray; short runs (near objects, looking up close under the surface) hold less of it.
+    float2 suv = (float2(p) + 0.5) / (p_fx_size.xy * p_fx.x);
+    float S = 4.0 * p_rays.SampleLevel(p_lin_smp, suv, 0);
+    float mu = dot(rw, uw_sun_dir());
+    float ph = 0.75 / pow(1.25 - mu, 1.5);
+    ins += (0.1 * p_uw.w * p_uw3.x) * Lc * float3(0.55, 0.95, 1.0) * (ph * S * (1.0 - exp(-tm / 150.0)));
+  }
   float3 T = exp(-sig * tm);
   float3 beyond = h;
   if (exits) {
@@ -1846,7 +1920,10 @@ float3 uw_apply(float3 h, int2 p) {
     float3 tdir = refract(rw, -n, 1.333);
     if (dot(tdir, tdir) < 1e-4) tdir = normalize(float3(rw.xy, 1e-3));
     float3 air = L0 * lerp(float3(0.55, 0.68, 0.80), float3(0.30, 0.50, 0.85), saturate(tdir.z));
-    if (p_uw2.w != 1.0) air += L0 * float3(1.0, 0.95, 0.85) * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
+    // An overcast sky is an even grey: 0.28 x L0 is the measured storm sky itself (L0 = 0.95 x sky /
+    // clear noon sky ~0.28).
+    air = lerp(air, 0.28 * L0, p_uw5.w);
+    if (p_uw2.w != 1.0) air += L0 * p_wat2.y * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
     // What stands above the water inside the window (not the surface plane itself).
     if (p_uw3.w >= 2 && d > 0.0 && t > tw + 8.0) air = lerp(air, h, 0.8);
     beyond = lerp(air, mirror, F);

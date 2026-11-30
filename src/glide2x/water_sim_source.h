@@ -125,6 +125,86 @@ void cs_ws_evolve(uint3 id : SV_DispatchThreadID) {
   ws_spec_slope[id.xy] = kv.x * iH - kv.y * H;
   ws_spec_aux[id.xy] = -K * K * H + iH;
 }
+
+// Caustic light under a sunlit surface ([Post] UnderwaterCaustics, phase 4, RE_NOTES): the ripples
+// finer than the sim (a 48-wave band around 25 units, one 512-unit periodic tile of 1-unit texels, the
+// same deep-water dispersion) refract the sun; the light at depth D below a surface point is the inverse
+// Jacobian of that refraction, 1 / |det(Id - D (1 - 1/n) Hess h)| (floor 0.08, cap 12.5). Four depth
+// slices (20, 45, 80, 140 units) in rgba, each divided by its time-averaged mean so the slices keep
+// the light's mean at 1. Wave phases come from the CPU (phase - omega t, wrapped) so they keep their
+// precision over long sessions.
+cbuffer CausConstants : register(b1) {
+  float4 caus_ph[12];
+};
+static const float2 kCausK[48] = {
+    float2(0.171806, -0.159534),
+    float2(0.269981, -0.134990),
+    float2(0.208621, 0.208621),
+    float2(0.061359, -0.134990),
+    float2(0.073631, 0.257709),
+    float2(0.257709, -0.134990),
+    float2(0.000000, 0.036816),
+    float2(0.233165, -0.049087),
+    float2(0.220893, 0.049087),
+    float2(0.122718, 0.098175),
+    float2(0.073631, 0.343612),
+    float2(0.073631, 0.012272),
+    float2(0.061359, 0.257709),
+    float2(0.122718, -0.196350),
+    float2(0.134990, 0.012272),
+    float2(0.147262, 0.049087),
+    float2(0.392699, 0.024544),
+    float2(0.220893, 0.000000),
+    float2(0.171806, -0.233165),
+    float2(0.368155, -0.147262),
+    float2(0.061359, -0.306796),
+    float2(0.036816, 0.196350),
+    float2(0.159534, 0.184078),
+    float2(0.012272, -0.036816),
+    float2(0.012272, -0.159534),
+    float2(0.134990, 0.110447),
+    float2(0.122718, 0.085903),
+    float2(0.282252, -0.147262),
+    float2(0.171806, -0.098175),
+    float2(0.134990, 0.098175),
+    float2(0.134990, -0.098175),
+    float2(0.061359, 0.171806),
+    float2(0.000000, 0.134990),
+    float2(0.049087, 0.049087),
+    float2(0.184078, 0.122718),
+    float2(0.049087, 0.147262),
+    float2(0.098175, 0.024544),
+    float2(0.000000, 0.024544),
+    float2(0.233165, 0.061359),
+    float2(0.036816, 0.122718),
+    float2(0.073631, -0.159534),
+    float2(0.257709, -0.012272),
+    float2(0.134990, 0.061359),
+    float2(0.245437, -0.122718),
+    float2(0.171806, 0.024544),
+    float2(0.196350, 0.306796),
+    float2(0.024544, -0.098175),
+    float2(0.147262, -0.098175)};
+RWTexture2D<float4> caus_out : register(u0);
+[numthreads(8, 8, 1)]
+void cs_caustics(uint3 id : SV_DispatchThreadID) {
+  float2 w = float2(id.xy);
+  float3 hs = 0;  // Hessian of the height: xx, yy, xy.
+  [unroll] for (int i = 0; i < 48; ++i) {
+    float2 k = kCausK[i];
+    hs -= float3(k.x * k.x, k.y * k.y, k.x * k.y) * cos(dot(k, w) + caus_ph[i >> 2][i & 3]);
+  }
+  // Wave amplitude 0.2166 focuses the sun at ~60 units deep (rms height ~1 unit, rms slope ~0.24).
+  hs *= 0.2166 * (1.0 - 1.0 / 1.333);
+  const float4 D = float4(20.0, 45.0, 80.0, 140.0);
+  float4 det = (1.0 - D * hs.x) * (1.0 - D * hs.y) - D * D * hs.z * hs.z;
+  caus_out[id.xy] = min(1.0 / max(abs(det), 0.08), 12.5) / float4(1.14, 2.42, 3.01, 1.99);
+}
 )hlsl";
+
+
+// cs_caustics wave table (kCausK): initial phase and angular frequency (rad/s) per wave.
+inline constexpr float kCausPhase[48] = {3.1904, 5.4748, 2.2699, 3.7585, 0.3723, 2.4356, 2.0297, 0.9437, 5.1292, 2.3841, 6.1497, 3.7070, 3.8017, 4.0087, 4.2503, 0.9474, 2.7666, 1.5052, 2.5290, 0.6076, 6.0810, 1.3509, 4.2208, 1.8876, 5.4920, 4.1608, 0.8270, 5.3098, 5.9373, 5.6795, 3.5797, 0.9140, 1.2093, 5.8302, 3.4704, 1.1344, 5.5547, 4.0311, 3.5795, 2.3643, 2.5821, 1.5048, 0.2391, 5.5054, 2.9388, 3.4409, 2.0242, 4.7207};
+inline constexpr float kCausOmega[48] = {13.8600, 15.7412, 15.5609, 11.0129, 14.8256, 15.4511, 5.4846, 13.9732, 13.6150, 11.3385, 16.9989, 7.8105, 14.7387, 13.7733, 10.5284, 11.2686, 18.0019, 13.4511, 15.4164, 18.0727, 16.0289, 12.7889, 14.1291, 5.6310, 11.4411, 11.9467, 11.0692, 16.1703, 12.7278, 11.6863, 11.6863, 12.2192, 10.5068, 7.5319, 13.4615, 11.2686, 9.0952, 4.4781, 14.0564, 10.2355, 11.9910, 14.5438, 11.0129, 15.0025, 11.9170, 17.3107, 9.0952, 12.0348};
 
 }  // namespace u9r::glide

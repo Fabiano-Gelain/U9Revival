@@ -158,6 +158,8 @@ struct Config {
   bool underwater_look = true;
   float underwater_absorption = 1.0f;
   float underwater_caustics = 1.0f;
+  // [Post] UnderwaterShafts: sun shafts under water from the same caustic light (strength, 0 = off).
+  float underwater_shafts = 1.0f;
   // [Post] WaterRipples: rings spreading on the water where characters wade or swim (strength, 0 = off).
   float water_ripples = 1.0f;
   // [Post] ReflectionScale: SSR and planar reflection targets at 1/n of the render target (1 or 2);
@@ -268,6 +270,7 @@ struct Config {
   bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
   int mesh_path_key = 0;      // Toggle MeshFastPath in game (A/B comparisons); 0 = none.
   int gpu_water_key = 0;      // Toggle GpuWater in game; 0 = none.
+  int sky_sweep_key = 0;      // [Debug] SkySweepKey: map the sky by time and weather (sky_sweep.cpp); 0 = none.
   int texture_array_key = 0;  // Toggle TextureArrays in game (A/B: the image must not change); 0 = none.
 
   bool virtual_cursor = false;  // Remap the game's cursor to a game-resolution virtual cursor.

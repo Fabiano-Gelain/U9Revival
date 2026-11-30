@@ -13,7 +13,7 @@ import sys
 SRC = os.path.join(os.path.dirname(__file__), '..', 'src', 'glide2x', 'shaders.h')
 DEFAULT = ['vs_main:vs_5_0', 'vs_res:vs_5_0', 'vs_res_mirror:vs_5_0', 'vs_water:vs_5_0', 'vs_shadow:vs_5_0', 'ps_main', 'ps_main::PER_SAMPLE',
            'ps_backdrop', 'ps_post_fog', 'ps_post_fog::POST_MS', 'ps_ssao_depth', 'ps_hbao_depth', 'ps_hbao_depth::POST_MS', 'ps_xegtao_depth', 'ps_xegtao_depth::POST_MS', 'ps_xegtao_resolve', 'ps_xegtao_accum', 'ps_ssao_depth::POST_MS', 'ps_ssao',
-           'ps_gtao', 'ps_contact', 'ps_ssao_blur', 'ps_godrays', 'ps_bloom_bright', 'ps_bloom_bright::POST_MS', 'ps_bloom_down', 'ps_bloom_blur',
+           'ps_gtao', 'ps_contact', 'ps_ssao_blur', 'ps_godrays', 'ps_uw_shafts', 'ps_bloom_bright', 'ps_bloom_bright::POST_MS', 'ps_bloom_down', 'ps_bloom_blur',
            'ps_bloom_blur::BLOOM_V', 'ps_gi_color', 'ps_gi', 'ps_gi_blur', 'ps_gib_prep', 'ps_gib_prep::POST_MS', 'ps_gib', 'ps_gib_blur', 'ps_gib_accum', 'ps_shore', 'ps_shore::POST_MS', 'ps_ssr', 'ps_ssr::POST_MS', 'ps_taa', 'ps_taa::POST_MS']
 
 
@@ -86,7 +86,7 @@ def check_water_sim(d3d, Macro):
     src = open(os.path.join(os.path.dirname(SRC), 'water_sim_source.h'), encoding='utf-8').read()
     code = ''.join(re.findall(r'R"hlsl\((.*?)\)hlsl"', src, re.S)).encode()
     failed = 0
-    for entry, defs in (('cs_ws_source', []), ('cs_ws_evolve', []), ('cs_ws_fft', [b'FFT_ROWS']), ('cs_ws_fft', []),
+    for entry, defs in (('cs_ws_source', []), ('cs_caustics', []), ('cs_ws_evolve', []), ('cs_ws_fft', [b'FFT_ROWS']), ('cs_ws_fft', []),
                         ('cs_ws_fft', [b'FFT_ROWS', b'FFT_INVERSE']), ('cs_ws_fft', [b'FFT_INVERSE'])):
         macros = (Macro * 3)(*[Macro(d, b'1') for d in defs], *[Macro(None, None)] * (3 - len(defs)))
         blob, err = ctypes.c_void_p(), ctypes.c_void_p()

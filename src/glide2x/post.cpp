@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "glide2x/night_lights.h"
 #include "glide2x/shaders.h"
+#include "glide2x/sky_table.h"
 
 // Post-processing over the 3D scene before the UI layer is composed (M8). The scene depth holds
 // voodoo_w_depth(oow) (or oow without VoodooDepth), oow = (far / 65535) / camera depth, 0 = cleared.
@@ -57,6 +58,7 @@ struct PostConstants {
   float ring_info[4];
   float bubble[Renderer::kBubbles][4];
   float bubble_info[4];
+  float uw5[4];
 };
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
@@ -113,7 +115,7 @@ bool Renderer::post_init() {
               {"ps_xegtao_resolve", nullptr, &ps_xg_resolve_}, {"ps_xegtao_accum", nullptr, &ps_xg_accum_},
               {"ps_ssao", nullptr, &ps_ssao_},                 {"ps_ssao_blur", nullptr, &ps_ssao_blur_},
               {"ps_gtao", nullptr, &ps_gtao_},                 {"ps_contact", nullptr, &ps_contact_},
-              {"ps_godrays", nullptr, &ps_godrays_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
+              {"ps_godrays", nullptr, &ps_godrays_}, {"ps_uw_shafts", nullptr, &ps_uw_shafts_},           {"ps_bloom_bright", nullptr, &ps_bloom_bright_},
               {"ps_bloom_bright", ms, &ps_bloom_bright_ms_},   {"ps_bloom_down", nullptr, &ps_bloom_down_},
               {"ps_bloom_blur", nullptr, &ps_bloom_h_},        {"ps_bloom_blur", vert, &ps_bloom_v_},
               {"ps_gi_color", nullptr, &ps_gi_color_},         {"ps_gi_color", ms, &ps_gi_color_ms_},
@@ -480,12 +482,23 @@ void Renderer::note_view(const View& v, bool matrix) {
   }
 }
 
-float Renderer::water_clock() {
-  LARGE_INTEGER now, freq;
+double Renderer::effects_clock() {
+  static int64_t last = 0;
+  static double acc = 0.0, inv_freq = 0.0;
+  LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
-  QueryPerformanceFrequency(&freq);
-  return float(double(now.QuadPart % (freq.QuadPart * 3600)) / double(freq.QuadPart));
+  if (inv_freq == 0.0) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    inv_freq = 1.0 / double(f.QuadPart);
+  }
+  const bool paused = *reinterpret_cast<void* const*>(0x1325a58) != nullptr;
+  if (last && !paused) acc += double(now.QuadPart - last) * inv_freq;
+  last = now.QuadPart;
+  return acc;
 }
+
+float Renderer::water_clock() { return float(std::fmod(effects_clock(), 3600.0)); }
 
 void Renderer::post_pass(ID3D11RenderTargetView* rtv, ID3D11PixelShader* ps, ID3D11ShaderResourceView* ao) {
   ctx_->OMSetRenderTargets(1, &rtv, nullptr);
@@ -598,7 +611,8 @@ void Renderer::fog_view_update() {
   float sun_cam[3];
   if (view && sun_view(sun_cam)) {
     std::memcpy(e + 16, sun_cam, sizeof(sun_cam));
-    e[19] = interior() ? 0.0f : sun_strength();  // No sun scattering in the fog indoors.
+    // No sun scattering in the fog indoors; this strength also drives the sun's glint on the water.
+    e[19] = interior() ? 0.0f : sun_strength() * sun_direct();
     for (int i = 0; i < 3; ++i) e[20 + i] = sun_color_[i] * cfg.scattering;
   }
   e[23] = sky_mip_fog_;
@@ -681,6 +695,16 @@ bool Renderer::interior() const {
 }
 
 // Fades scattering and rays out as the sun sets (sin of its elevation from -0.1 to +0.1).
+// The weather object (static 0x13206d8, updated by 0x5b8ba0) keeps the storm intensity at +0x6c, 0..1 by
+// the distance to the storm (state +0x44: < 0.1 clear, 0.1 overcast, 0.25 misty, 0.5 raining, 0.75
+// storming). The direct sun (glints, sunlit haze, sharp shadows, caustics, shafts) fades out from
+// overcast to rain.
+float Renderer::storm_intensity() {
+  return std::clamp(*reinterpret_cast<const float*>(0x13206d8 + 0x6c), 0.0f, 1.0f);
+}
+
+float Renderer::sun_direct() { return 1.0f - std::clamp((storm_intensity() - 0.1f) / 0.4f, 0.0f, 1.0f); }
+
 float Renderer::sun_strength() const {
   return sun_valid_ ? std::clamp((sun_world_[2] + 0.1f) * 5.0f, 0.0f, 1.0f) : 0.0f;
 }
@@ -704,6 +728,25 @@ void Renderer::sky_note(const Snapshot& s) {
   else ctx_->CopySubresourceRegion(sky_tex_.Get(), 0, 0, 0, 0, scene_.Get(), 0, nullptr);
   ctx_->GenerateMips(sky_srv_.Get());
   ctx_->PSSetShaderResources(12, 1, sky_srv_.GetAddressOf());  // In case mip generation unbound it.
+  sky_band_capture();
+  if (!sky_probe_pending_ && GetTickCount() - sky_probe_t_ >= 2000) {
+    D3D11_TEXTURE2D_DESC sd;
+    sky_tex_->GetDesc(&sd);
+    if (!sky_probe_) {
+      D3D11_TEXTURE2D_DESC pd{};
+      pd.Width = pd.Height = pd.MipLevels = pd.ArraySize = 1;
+      pd.Format = sd.Format;
+      pd.SampleDesc.Count = 1;
+      pd.Usage = D3D11_USAGE_STAGING;
+      pd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      device_->CreateTexture2D(&pd, nullptr, &sky_probe_);
+    }
+    if (sky_probe_) {
+      ctx_->CopySubresourceRegion(sky_probe_.Get(), 0, 0, 0, 0, sky_tex_.Get(), sd.MipLevels - 1, nullptr);
+      sky_probe_pending_ = true;
+      sky_probe_t_ = GetTickCount();
+    }
+  }
   sky_captured_ = true;
   fog_ext_[kFogSkyValid] = 1.0f;
   upload_fog();
@@ -753,11 +796,53 @@ bool Renderer::post_run() {
   // Under water (camera below the water height, gpu_water): absorption, caustics and light shafts in
   // place of the sky-based god rays, which need the sun on screen.
   const bool uw = underwater_ && proj_valid_ && view_valid_ && cfg.underwater_look;
-  if (uw) rays = false;  // Sky god rays need the open sky; under water shafts were removed (user 2026-11-29).
+  if (uw) rays = false;  // Sky god rays need the open sky.
   // Reflections need the water mark (VoodooDepth) and the camera's world up (view matrix).
   const bool ssr = cfg.reflections > 0.0f && cfg.voodoo_depth && proj_valid_ && view_valid_ && targets &&
                    fx_ssr_.rtv && ps_ssr_ && ps_ssr_ms_;
   water_sim_run();
+  if (sky_probe_pending_) {
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ctx_->Map(sky_probe_.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+      std::memcpy(sky_mean_, m.pData, 4);
+      ctx_->Unmap(sky_probe_.Get(), 0);
+      sky_probe_pending_ = false;
+    }
+  }
+  sky_band_read();
+  sky_sweep_frame();
+  // Weather reference for matching the water to the world outside (user 2026-11-29: under water stayed
+  // light blue in rain): the storm, the engine's fog color and ambient and the sky it drew this frame.
+  if (GetTickCount() - weather_log_t_ >= 10000) {
+    weather_log_t_ = GetTickCount();
+    const uint8_t* lighting = reinterpret_cast<const uint8_t*>(0x8515f0);
+    float amb[3];
+    std::memcpy(amb, lighting + 0x6c, sizeof(amb));
+    float fog[4];
+    unpack_color(st_.fog_color, fog);
+    const int* w = reinterpret_cast<const int*>(0x13206d8);
+    const int* sun_rgb = reinterpret_cast<const int*>(0x7a12d8);
+    const int* amb_base = reinterpret_cast<const int*>(0x851610);
+    U9R_LOG("weather: time %02d:%02d (light update %02d:%02d), sun color %d %d %d, ambient %d %d %d, sky brightness %.2f",
+            w[0] / 3600, w[0] % 3600 / 60, w[1] / 3600, w[1] % 3600 / 60, sun_rgb[0], sun_rgb[1], sun_rgb[2], amb_base[0],
+            amb_base[1], amb_base[2], *reinterpret_cast<const float*>(0x13206d8 + 0x78));
+    U9R_LOG("weather: storm %.2f (state %d), sky mean %d %d %d (captured %d), fog color %.0f %.0f %.0f (mode %d), "
+            "engine ambient %.0f %.0f %.0f, sun strength %.2f height %.2f, under water %d",
+            storm_intensity(), *reinterpret_cast<const int*>(0x13206d8 + 0x44), sky_mean_[0], sky_mean_[1],
+            sky_mean_[2], int(sky_captured_), fog[0] * 255.0f, fog[1] * 255.0f, fog[2] * 255.0f, int(st_.fog_mode),
+            amb[0], amb[1], amb[2], sun_valid_ ? sun_strength() : -1.0f, sun_valid_ ? sun_world_[2] : 0.0f,
+            int(underwater_));
+  }
+  // Caustic light tile (phase 4): the bed caustics and the under water shafts both read it.
+  const float storm = storm_intensity();
+  const float direct = sun_direct();
+  ID3D11ShaderResourceView* caus_srv =
+      uw && (cfg.underwater_caustics > 0.0f || cfg.underwater_shafts > 0.0f) && sun_valid_ && sun_strength() > 0.0f &&
+              direct > 0.0f
+          ? water_caustics_run()
+          : nullptr;
+  const bool uw_shafts = caus_srv && cfg.underwater_shafts > 0.0f && ps_uw_shafts_ && fx_rays_.rtv && fx_rays2_.rtv &&
+                         ps_bloom_h_ && ps_bloom_v_;
   PostConstants c{};
   c.ao3[0] = cfg.ssao_thickness;
   c.ao3[1] = cfg.contact_shadow_length;
@@ -857,7 +942,28 @@ bool Renderer::post_run() {
   if (uw) {
     c.uw[0] = 1.0f;
     c.uw[1] = cfg.underwater_absorption;
-    c.uw[2] = cfg.underwater_caustics;
+    c.uw[2] = caus_srv ? cfg.underwater_caustics * direct : 0.0f;
+    c.wat2[1] = direct;
+    // Light in the water follows the sky's color (user 2026-11-29: 'a cor sempre acompanhar a cor do
+    // céu'). Under water the engine fogs the whole dome, so the sky comes from the table measured above
+    // water (sky_table.h): clear and storm curves by time of day (weather +0, seconds), blended by
+    // smoothstep(0.05, 0.33, intensity). Normalized by the clear noon sky, so clear noon keeps the
+    // approved light 0.95 (phase 3); dawn turns amber, dusk lilac, storms grey, night dark as the sky.
+    {
+      const int tod = std::clamp(*reinterpret_cast<const int*>(0x13206d8), 0, 86399);
+      const float f = float(tod) / 900.0f;
+      const int i0 = int(f) % 96, i1 = (i0 + 1) % 96;
+      const float a = f - std::floor(f);
+      float x = std::clamp((storm - 0.05f) / 0.28f, 0.0f, 1.0f);
+      const float ws = x * x * (3.0f - 2.0f * x);
+      for (int k = 0; k < 3; ++k) {
+        const float clear = kSkyClear[i0][k] + (kSkyClear[i1][k] - kSkyClear[i0][k]) * a;
+        const float st = kSkyStorm[i0][k] + (kSkyStorm[i1][k] - kSkyStorm[i0][k]) * a;
+        c.uw5[k] = 0.95f * (clear + (st - clear) * ws) / kSkyClear[48][k];
+      }
+      c.uw5[3] = ws;
+    }
+    c.uw[3] = uw_shafts ? cfg.underwater_shafts * direct : 0.0f;
     c.uw2[0] = water_height_;
     c.uw4[3] = water_amp_;
     const float len = std::sqrt(sun_world_[0] * sun_world_[0] + sun_world_[1] * sun_world_[1] +
@@ -887,11 +993,12 @@ bool Renderer::post_run() {
     if (GetTickCount() - uw_log >= 10000) {
       uw_log = GetTickCount();
       U9R_LOG("underwater: engine ambient %.0f %.0f %.0f (unlit %d), sun strength %.2f, water height %.0f, camera z %.0f, "
-              "visibility %.0f", amb[0], amb[1], amb[2], int(unlit), c.uw3[0], water_height_, view_.pos[2], c.uw3[1]);
+              "visibility %.0f, storm %.2f (weather state %d, direct sun %.2f)", amb[0], amb[1], amb[2], int(unlit), c.uw3[0],
+              water_height_, view_.pos[2], c.uw3[1], storm, *reinterpret_cast<const int*>(0x13206d8 + 0x44), direct);
     }
   }
   if (shadow) {
-    c.sh_info[0] = cfg.actor_shadows * sun_strength();
+    c.sh_info[0] = cfg.actor_shadows * sun_strength() * sun_direct();
     c.sh_info[1] = 1.0f / float(shadow_size_);
     c.sh_info[3] = cfg.shadow_softness;
     // Fog color of the frame: the shadow darkens only the surface part of fogged pixels.
@@ -992,8 +1099,12 @@ bool Renderer::post_run() {
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(11, 1, &none);
   };
-  if (rays) {
-    post_pass(fx_rays_.rtv.Get(), ps_godrays_.Get(), nullptr);
+  if (caus_srv) {
+    ctx_->PSSetShaderResources(44, 1, &caus_srv);
+    ctx_->PSSetSamplers(2, 1, linear_wrap_.GetAddressOf());
+  }
+  if (rays || uw_shafts) {
+    post_pass(fx_rays_.rtv.Get(), rays ? ps_godrays_.Get() : ps_uw_shafts_.Get(), nullptr);
     // Under water the jittered march at 1/kFxScale is noisy per pixel: one round of the bloom's 9-tap
     // Gaussian (without blur a dither grid, video 21.50; two rounds smeared the beams into blotches).
     if (uw && fx_rays2_.rtv && ps_bloom_h_ && ps_bloom_v_) {
@@ -1080,7 +1191,7 @@ bool Renderer::post_run() {
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};
   ctx_->PSSetShaderResources(5, 21, none);
-  ctx_->PSSetShaderResources(33, 8, none);
+  ctx_->PSSetShaderResources(33, 12, none);  // Through t44: the caustic tile is a UAV next frame.
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;

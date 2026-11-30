@@ -196,6 +196,8 @@ bool Renderer::init_device() {
   device_->CreateSamplerState(&sd, &point_clamp_);
   sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
   device_->CreateSamplerState(&sd, &linear_clamp_);
+  sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+  device_->CreateSamplerState(&sd, &linear_wrap_);
 
   D3D11_BLEND_DESC bd{};
   bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;

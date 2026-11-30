@@ -56,6 +56,7 @@ add_library(glide2x SHARED
   src/glide2x/hbao.cpp
   src/glide2x/xegtao.cpp
   src/glide2x/water_sim.cpp
+  src/glide2x/sky_sweep.cpp
   src/glide2x/planar.cpp
   src/glide2x/textures.cpp
   src/glide2x/world_probe.cpp

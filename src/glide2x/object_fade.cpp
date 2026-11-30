@@ -52,8 +52,7 @@ const void* g_cam = nullptr;
 float g_cam_pos[3] = {};
 float g_cam_fwd[3] = {};
 double g_now_ms = 0;
-double g_qpc_to_ms = 0;
-uint64_t g_started = 0, g_cuts = 0, g_from_edge = 0, g_lod_visible = 0, g_xfades = 0, g_xfade_skipped = 0;
+uint64_t g_paused_new = 0, g_started = 0, g_cuts = 0, g_from_edge = 0, g_lod_visible = 0, g_xfades = 0, g_xfade_skipped = 0;
 
 template <class T>
 T at(const void* base, uint32_t off) {
@@ -82,15 +81,13 @@ void begin_frame(const uint8_t* cam, uint32_t frame) {
   g_view.cx = cf[0x29];
   g_view.cy = cf[0x2a];
   g_view.near_ = at<float>(cam, 0x168);
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  g_now_ms = double(now.QuadPart) * g_qpc_to_ms;
+  g_now_ms = glide::Renderer::effects_clock() * 1000.0;
   if ((frame & 1023) == 0) {
     for (auto it = g_objects.begin(); it != g_objects.end();)
       it = frame - it->second.last_frame > 1024 ? g_objects.erase(it) : std::next(it);
     U9R_LOG("object fade: %llu fades started, %llu entered from the screen edge, %llu LOD switches on screen (%llu crossfaded, "
-            "%llu frames skipped: old LOD not resident), %llu cut frames, %zu objects tracked",
-            g_started, g_from_edge, g_lod_visible, g_xfades, g_xfade_skipped, g_cuts, g_objects.size());
+            "%llu frames skipped: old LOD not resident), %llu cut frames, %zu objects tracked, %llu appeared while paused (no fade)",
+            g_started, g_from_edge, g_lod_visible, g_xfades, g_xfade_skipped, g_cuts, g_objects.size(), g_paused_new);
   }
 }
 
@@ -149,7 +146,12 @@ void __stdcall on_object(const uint8_t* cam, const uint8_t* obj) {
   const bool was_drawn = e.last_frame + 1 >= frame && e.last_frame != 0;
   // A pop is an object that starts being drawn where the camera already looked: it was at least partly
   // inside the previous frame's view. Objects wholly outside it came in from the screen edge.
-  if (!was_drawn && !g_cut) {
+  // While the game is paused (modal gump: journal, books) the effects clock stands still, so a fade
+  // started then never ends: the journal's book drawn after its first frame stayed invisible (user
+  // 2026-11-29, Ctrl+L). Nothing pops in a paused world; objects appearing then show at once.
+  const bool paused = *reinterpret_cast<void* const*>(0x1325a58) != nullptr;
+  if (!was_drawn && !g_cut && paused) ++g_paused_new;
+  if (!was_drawn && !g_cut && !paused) {
     if (on_screen(g_prev_view, obj, true)) {
       e.start_ms = g_now_ms;
       ++g_started;
@@ -160,7 +162,7 @@ void __stdcall on_object(const uint8_t* cam, const uint8_t* obj) {
   const int16_t lod = at<int16_t>(obj, 0x168);
   if (was_drawn && lod != e.lod && e.lod >= 0 && on_screen(g_view, obj, true)) {
     ++g_lod_visible;
-    if (!g_cut && e.start_ms < 0) {
+    if (!g_cut && !paused && e.start_ms < 0) {
       e.xfade_lod = e.lod;
       e.xfade_ms = g_now_ms;
       ++g_xfades;
@@ -234,9 +236,6 @@ void install() {
   if (!hook::patch(kLightCall, k_call, call, "object lighting call (0x55feae, object fade)")) return;
   const uint32_t wrapper = uint32_t(reinterpret_cast<uintptr_t>(&draw_objects));
   hook::write(kDrawObjectsSlot, &wrapper, 4);
-  LARGE_INTEGER f;
-  QueryPerformanceFrequency(&f);
-  g_qpc_to_ms = 1000.0 / double(f.QuadPart);
   g_duration_ms = float(config().fade_in_ms);
   g_objects.reserve(16384);
   U9R_LOG("object fade: %d ms (object tracking on)", config().fade_in_ms);

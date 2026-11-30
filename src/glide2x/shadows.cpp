@@ -61,7 +61,7 @@ void Renderer::shadow_caster(uint32_t tri_base, uint32_t ntri, const float m[12]
 
 bool Renderer::shadows_on() const {
   return config().actor_shadows > 0.0f && !shadow_failed_ && res_ok_ && post_active() && sun_valid_ &&
-         sun_strength() >= 0.5f && !underwater_;
+         sun_strength() >= 0.5f && sun_direct() > 0.0f && !underwater_;
 }
 
 void Renderer::shadow_view_fallback() {
