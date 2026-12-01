@@ -11,6 +11,7 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force "$out\licenses" | Out-Null
 Copy-Item "$root\build\bin\Release\glide2x.dll" $out
 Copy-Item "$root\build\bin\Release\U9Revival.exe" $out
+Copy-Item "$root\build\bin\Release\u9revival_boot.dll" $out
 Copy-Item "$root\third_party\hbaoplus\GFSDK_SSAO_D3D11.win32.dll" $out
 Copy-Item "$root\dist\u9revival.ini" $out
 Copy-Item "$root\dist\README.md" $out

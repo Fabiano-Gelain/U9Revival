@@ -196,9 +196,6 @@ struct Config {
   // [Graphics] AnimationRateFix: texture-frame animations (spells, fire, water) at their nominal
   // 15 fps instead of 12.5 (anim.cpp).
   bool animation_rate_fix = true;
-  // [Game] CommunityPatch: read the 1.19h data files (u9revival\patch-1.19h) in place of the
-  // installed 1.19F originals (community_patch.cpp).
-  bool community_patch = true;
   // [Debug] InterpShow: -1 off; 0..100 = show the replay at that interpolation percent between the
   // previous and the current tick instead of the engine-drawn scene (one frame per tick).
   int interp_show = -1;
@@ -328,6 +325,11 @@ struct Config {
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   int crash_dump = 1;  // [Debug] CrashDump: minidump on a fatal exception (0 off, 1 small, 2 full memory).
   int dump_key = 0x113;  // [Debug] DumpKey: full-memory snapshot of the live process (Shift+Pause); 0 = off.
+  int collision_debug_key = 0;  // [Debug] CollisionDebugKey: engine collision log for the NPC nearest the Avatar (actor_height.cpp).
+  // [Game] NpcPlacementFix: NPC moves to a destination accept ground only up to their walking step above it (npc_placement.cpp).
+  bool npc_placement_fix = true;
+  int collision_debug_rise = 0;  // [Debug] CollisionDebugRise: first NPC rising >= N units becomes the collision debug actor.
+  int trace_actor_height = 0;  // [Debug] TraceActorHeight: minimum NPC rise (world units) to log (actor_height.cpp); 0 = off.
   int actor_check_s = 0;  // [Debug] ActorCheck: seconds between actor consistency scans (actor_check.cpp); 0 = off.
   bool memory_map = false;  // [Debug] MemoryMap: address space by owner with each memory line (memory_log.cpp).
   int memory_log_s = 60;  // [Debug] MemoryLog: seconds between memory lines (memory_log.cpp); 0 = off.

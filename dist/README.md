@@ -43,7 +43,8 @@ No game file is modified on disk.
   revisited, Dermot keeps his pub/cemetery schedule and Vasagralem appears at the first Yew trial. The
   game reads the patched files from `u9revival\patch-1.19h` only where the installed file is the
   unmodified 1.19F one (a hand-installed 1.19h or other data mods are left alone); nothing in the game
-  folder is changed. The rune/sigil and Mariah/Jaana fixes need a new game. Off: launcher or
+  folder is changed (`u9revival_boot.dll`, which the launcher's `u9_laa.exe` loads at start, does the
+  redirect). The rune/sigil and Mariah/Jaana fixes need a new game. Off: launcher or
   `[Game] CommunityPatch=0`.
 
 **Smoothness and stability**
@@ -100,8 +101,8 @@ No game file is modified on disk.
 1. Open the game folder (Steam: `Steam\steamapps\common\Ultima IX`).
 2. Rename the game's `glide2x.dll` (nGlide) to `glide2x_nglide.dll`. Keep it: `[Glide] Renderer=passthrough`
    uses it, and it is your way back.
-3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9revival.ini` and the
-   `u9revival` folder from this package into the game folder.
+3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9revival_boot.dll`,
+   `u9revival.ini` and the `u9revival` folder from this package into the game folder.
 4. Run `U9Revival.exe`: pick the options and press Play. It also sets `Game Rasterizer=3` (Glide) in
    the game's `Options.ini`.
 5. Always start the game through the launcher. Play starts `u9_laa.exe`, a copy of `u9.exe` that the
@@ -112,7 +113,7 @@ No game file is modified on disk.
    path to your game folder). Steam then starts the launcher, which stays running until the game
    exits, so play time is still counted.
 
-Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9_laa.exe`, `u9revival.ini` and the `u9revival` folder, and rename
+Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9revival_boot.dll`, `u9_laa.exe`, `u9revival.ini` and the `u9revival` folder, and rename
 `glide2x_nglide.dll` back to `glide2x.dll`. Saved games are compatible both ways.
 
 Upgrading from U9Remaster (the earlier name): your `u9remaster.ini` is renamed to `u9revival.ini` on the

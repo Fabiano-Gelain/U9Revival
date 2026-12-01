@@ -11,6 +11,7 @@
 #include "core/crash_log.h"
 #include "core/log.h"
 #include "glide2x/actor_check.h"
+#include "glide2x/actor_height.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/memory_log.h"
@@ -180,6 +181,7 @@ void __stdcall buffer_swap_hook(int swap_interval) {
   strafe::frame();
   draw_distance::log_guards(false);
   actor_check::frame();
+  actor_height::frame();
   memory_log::frame();
   strafe::trace_conversation();
   camera::trace_cursor();

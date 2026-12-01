@@ -196,7 +196,6 @@ Config load() {
   c.trace_post = GetPrivateProfileIntW(L"Debug", L"TracePost", c.trace_post, path) != 0;
   c.animation_rate_fix = GetPrivateProfileIntW(L"Graphics", L"AnimationRateFix", c.animation_rate_fix, path) != 0;
   c.trace_anim = GetPrivateProfileIntW(L"Debug", L"TraceAnim", c.trace_anim, path) != 0;
-  c.community_patch = GetPrivateProfileIntW(L"Game", L"CommunityPatch", c.community_patch, path) != 0;
   c.interp_verify = GetPrivateProfileIntW(L"Debug", L"InterpVerify", c.interp_verify, path);
   c.interp_show = std::clamp(int(GetPrivateProfileIntW(L"Debug", L"InterpShow", c.interp_show, path)), -1, 100);
   c.interp_probe = GetPrivateProfileIntW(L"Debug", L"InterpProbe", c.interp_probe, path) != 0;
@@ -257,6 +256,10 @@ Config load() {
   c.resource_spin_us = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"ResourceSpinUs", c.resource_spin_us, path)));
   c.crash_dump = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"CrashDump", c.crash_dump, path), 0, 2);
   c.dump_key = read_key(L"Debug", L"DumpKey", c.dump_key, path);
+  c.collision_debug_key = GetPrivateProfileIntW(L"Debug", L"CollisionDebugKey", c.collision_debug_key, path) & 0x7ff;
+  c.npc_placement_fix = GetPrivateProfileIntW(L"Game", L"NpcPlacementFix", c.npc_placement_fix, path) != 0;
+  c.collision_debug_rise = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"CollisionDebugRise", c.collision_debug_rise, path), 0, 100000);
+  c.trace_actor_height = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"TraceActorHeight", c.trace_actor_height, path), 0, 100000);
   c.actor_check_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"ActorCheck", c.actor_check_s, path), 0, 3600);
   c.memory_map = GetPrivateProfileIntW(L"Debug", L"MemoryMap", c.memory_map, path) != 0;
   c.memory_log_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"MemoryLog", c.memory_log_s, path), 0, 3600);

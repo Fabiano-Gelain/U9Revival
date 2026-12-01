@@ -1,0 +1,3 @@
+LIBRARY u9revival_boot
+EXPORTS
+  u9r_boot @1 NONAME

@@ -1,4 +1,4 @@
-#include "glide2x/community_patch.h"
+#include "boot/boot.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -9,17 +9,14 @@
 #include <string>
 #include <unordered_map>
 
-#include "core/config.h"
 #include "core/iat.h"
-#include "core/log.h"
 
-namespace u9r::community_patch {
+namespace u9r::boot::community_patch {
 namespace {
 
 // md5 of the 1.19F originals (= the Steam/GOG install, U9Patch-1.19H.zip "originals") and of 1.19h.
-// The game builds every data path as <base>\<dir>\<name> (0x5dfec0) and opens it, also when copying
-// runtime\nonfixed.* into savegame\ for a new game, through its only file API import, CreateFileA
-// (no CopyFile/OpenFile imports); runtime\ is never written.
+// The game builds every data path as <base>\<dir>\<name> (0x5dfec0) and opens it through its only
+// file API import, CreateFileA (no CopyFile/OpenFile imports).
 struct PatchedFile {
   const char* suffix;  // Matched case-insensitively against the end of the full path.
   const char* md5_119f;
@@ -34,12 +31,14 @@ constexpr PatchedFile kFiles[] = {
 };
 
 decltype(&CreateFileA) next_create;
+bool g_trace = false;  // [Debug] TraceFileOpens: every CreateFileA of the game in u9revival_boot.log.
 std::string g_data_dir;  // <our DLL's folder>\u9revival\patch-1.19h
 std::mutex g_mutex;
 std::unordered_map<std::string, bool> g_redirect;  // Lowercase full path -> redirect (decided once).
 
 std::string lower(std::string s) {
-  for (char& c : s) c = char(CharLowerA(reinterpret_cast<LPSTR>(uintptr_t(uint8_t(c)))));
+  for (char& c : s)
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
   return s;
 }
 
@@ -84,23 +83,28 @@ const PatchedFile* match(const std::string& full_lower) {
 bool decide(const std::string& full, const PatchedFile& f) {
   const std::string installed = md5_of(full);
   if (installed != f.md5_119f) {
-    log::write("community patch: %s left as installed (md5 %s is not the 1.19F original)", full.c_str(),
+    log("community patch: %s left as installed (md5 %s is not the 1.19F original)", full.c_str(),
                installed.empty() ? "unreadable" : installed.c_str());
     return false;
   }
   const std::string ours = g_data_dir + f.suffix;
   if (md5_of(ours) != f.md5_119h) {
-    log::write("community patch: %s missing or not the 1.19h file, %s not patched", ours.c_str(), full.c_str());
+    log("community patch: %s missing or not the 1.19h file, %s not patched", ours.c_str(), full.c_str());
     return false;
   }
-  log::write("community patch: %s -> 1.19h", f.suffix + 1);
+  log("community patch: %s -> 1.19h", f.suffix + 1);
   return true;
 }
 
 HANDLE WINAPI hk_create(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disposition,
                         DWORD flags, HANDLE tmpl) {
-  // Only plain reads of an existing file; the game never writes these, but a write must reach the real one.
-  if (name && disposition == OPEN_EXISTING && !(access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA))) {
+  if (g_trace && name)
+    log("open: %s access %08lx share %lx disposition %lu flags %08lx", name, access, share, disposition, flags);
+  // The game opens these with OPEN_ALWAYS, highway.dat and RUNTIME\nonfixed.* also with write access (file-open
+  // trace 2026-11-30), but never writes them (dates unchanged since install). A manual 1.19h install
+  // replaces the same files, so the redirect takes every access; if our copy ever changed, its md5 check
+  // falls back to the installed file on the next start.
+  if (name && (disposition == OPEN_EXISTING || disposition == OPEN_ALWAYS)) {
     char full[MAX_PATH];
     const DWORD n = GetFullPathNameA(name, MAX_PATH, full, nullptr);
     if (n && n < MAX_PATH) {
@@ -122,23 +126,15 @@ HANDLE WINAPI hk_create(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRI
 
 }  // namespace
 
-void install() {
-  if (!config().community_patch) return;
-  HMODULE self = nullptr;
-  char dir[MAX_PATH];
-  if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                          reinterpret_cast<LPCSTR>(&install), &self) ||
-      !GetModuleFileNameA(self, dir, MAX_PATH))
-    return;
-  if (char* slash = std::strrchr(dir, '\\')) *slash = 0;
-  g_data_dir = std::string(dir) + "\\u9revival\\patch-1.19h";
+void install(const char* game_dir, bool trace) {
+  g_trace = trace;
+  g_data_dir = std::string(game_dir) + "\\u9revival\\patch-1.19h";
   next_create = reinterpret_cast<decltype(&CreateFileA)>(
       patch_iat(GetModuleHandleW(nullptr), "kernel32.dll", "CreateFileA", reinterpret_cast<void*>(&hk_create)));
   if (!next_create) {
-    log::write("community patch: u9.exe does not import CreateFileA, off");
+    log("community patch: the game does not import CreateFileA, off");
     return;
   }
-  log::write("community patch: on (data %s)", g_data_dir.c_str());
+  log("community patch: on (data %s)", g_data_dir.c_str());
 }
-
-}  // namespace u9r::community_patch
+}  // namespace u9r::boot::community_patch

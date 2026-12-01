@@ -981,14 +981,75 @@ bool read_file(const std::wstring& path, std::vector<uint8_t>& out) {
 // after its first use, and on top of the renderer a movie's primary surface then fails and dshow.dll
 // crashes on the null surface (RE_NOTES "Movie crash cause"). The original stays untouched (Steam file
 // checks); the copy differs only in the LAA flag and the PE checksum, and is rebuilt when u9.exe changes.
-bool make_laa_copy(const std::wstring& src, const std::wstring& dst) {
+// Appends a section holding a copy of the import directory plus an import of u9revival_boot.dll
+// (ordinal 1), so the loader maps that DLL before the game's code runs: the game reads static\*.flx
+// in world init 0x496300, before it loads glide2x.dll (RE_NOTES "Data file paths"). The old
+// descriptors keep pointing at their own thunks. Raw data goes after everything in the file (u9.exe
+// ends with an overlay and a certificate, both left in place).
+bool add_boot_import(std::vector<uint8_t>& exe, DWORD pe) {
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(&exe[pe]);
+  IMAGE_OPTIONAL_HEADER32& opt = nt->OptionalHeader;
+  auto* sections = IMAGE_FIRST_SECTION(nt);
+  const WORD count = nt->FileHeader.NumberOfSections;
+  const size_t table_end = size_t(reinterpret_cast<uint8_t*>(sections + count + 1) - exe.data());
+  if (table_end > opt.SizeOfHeaders || opt.FileAlignment == 0 || opt.SectionAlignment == 0) return false;
+  IMAGE_DATA_DIRECTORY& imports = opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (opt.DataDirectory[IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT].VirtualAddress) return false;
+  // Old descriptors, located through the section that contains them.
+  const IMAGE_IMPORT_DESCRIPTOR* old = nullptr;
+  for (WORD i = 0; i < count; ++i) {
+    const auto& s = sections[i];
+    if (imports.VirtualAddress >= s.VirtualAddress && imports.VirtualAddress < s.VirtualAddress + s.SizeOfRawData) {
+      const size_t off = s.PointerToRawData + imports.VirtualAddress - s.VirtualAddress;
+      if (off + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= exe.size())
+        old = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(&exe[off]);
+    }
+  }
+  if (!old) return false;
+  size_t n_old = 0;
+  while (old[n_old].Name) ++n_old;
+  constexpr char kDll[] = "u9revival_boot.dll";
+  const DWORD rva = (opt.SizeOfImage + opt.SectionAlignment - 1) & ~(opt.SectionAlignment - 1);
+  const DWORD desc_size = DWORD((n_old + 2) * sizeof(IMAGE_IMPORT_DESCRIPTOR));
+  const DWORD ilt = desc_size, iat = ilt + 8, name = iat + 8, used = name + sizeof(kDll);
+  std::vector<uint8_t> data((used + opt.FileAlignment - 1) & ~(opt.FileAlignment - 1), 0);
+  std::memcpy(data.data(), old, n_old * sizeof(IMAGE_IMPORT_DESCRIPTOR));
+  auto* ours = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(&data[n_old * sizeof(IMAGE_IMPORT_DESCRIPTOR)]);
+  ours->OriginalFirstThunk = rva + ilt;
+  ours->Name = rva + name;
+  ours->FirstThunk = rva + iat;
+  *reinterpret_cast<DWORD*>(&data[ilt]) = IMAGE_ORDINAL_FLAG32 | 1;
+  *reinterpret_cast<DWORD*>(&data[iat]) = IMAGE_ORDINAL_FLAG32 | 1;
+  std::memcpy(&data[name], kDll, sizeof(kDll));
+  const size_t raw = (exe.size() + opt.FileAlignment - 1) & ~size_t(opt.FileAlignment - 1);
+  IMAGE_SECTION_HEADER& s = sections[count];
+  std::memset(&s, 0, sizeof(s));
+  std::memcpy(s.Name, ".u9rboot", 8);
+  s.Misc.VirtualSize = used;
+  s.VirtualAddress = rva;
+  s.SizeOfRawData = DWORD(data.size());
+  s.PointerToRawData = DWORD(raw);
+  // Writable: the loader fills our IAT entry.
+  s.Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
+  nt->FileHeader.NumberOfSections = count + 1;
+  opt.SizeOfImage = rva + ((used + opt.SectionAlignment - 1) & ~(opt.SectionAlignment - 1));
+  opt.SizeOfInitializedData += DWORD(data.size());
+  imports.VirtualAddress = rva;
+  imports.Size = desc_size;
+  exe.resize(raw, 0);  // Invalidates nt: write the section data last.
+  exe.insert(exe.end(), data.begin(), data.end());
+  return true;
+}
+
+bool make_laa_copy(const std::wstring& src, const std::wstring& dst, bool boot) {
   std::vector<uint8_t> exe;
   if (!read_file(src, exe) || exe.size() < 0x400) return false;
   const DWORD pe = *reinterpret_cast<const DWORD*>(&exe[0x3c]);
   if (pe + sizeof(IMAGE_NT_HEADERS32) > exe.size() || *reinterpret_cast<const DWORD*>(&exe[pe]) != IMAGE_NT_SIGNATURE)
     return false;
+  reinterpret_cast<IMAGE_NT_HEADERS32*>(&exe[pe])->FileHeader.Characteristics |= IMAGE_FILE_LARGE_ADDRESS_AWARE;
+  if (boot && !add_boot_import(exe, pe)) return false;
   auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(&exe[pe]);
-  nt->FileHeader.Characteristics |= IMAGE_FILE_LARGE_ADDRESS_AWARE;
   // Standard PE checksum: 16-bit one's-complement sum of the file with the checksum field as zero, plus the size.
   nt->OptionalHeader.CheckSum = 0;
   uint64_t sum = 0;
@@ -1013,6 +1074,14 @@ bool make_laa_copy(const std::wstring& src, const std::wstring& dst) {
   return true;
 }
 
+// u9_laa.exe, with the boot DLL import when u9revival_boot.dll is next to the game (without the DLL
+// the import would stop u9_laa.exe from starting at all).
+bool make_game_copy() {
+  const std::wstring src = g_dir + L"u9.exe", dst = g_dir + L"u9_laa.exe";
+  const bool boot = GetFileAttributesW((g_dir + L"u9revival_boot.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+  return make_laa_copy(src, dst, boot) || (boot && make_laa_copy(src, dst, false));
+}
+
 HANDLE start_game() {
   save(g_ini);
   if (!keys::save())
@@ -1021,7 +1090,7 @@ HANDLE start_game() {
   // Options.ini [Game] Game Rasterizer: 2 = Direct3D, 3 = Glide (the renderer U9 Revival replaces).
   WritePrivateProfileStringW(L"Game", L"Game Rasterizer", L"3", g_options.c_str());
   std::wstring exe = g_dir + L"u9_laa.exe";
-  if (!make_laa_copy(g_dir + L"u9.exe", exe)) {
+  if (!make_game_copy()) {
     MessageBoxW(g_hwnd,
                 L"Could not create u9_laa.exe (the large-address-aware copy of u9.exe). Starting u9.exe instead: "
                 L"movies may crash after long sessions.",
@@ -1036,7 +1105,40 @@ HANDLE start_game() {
     return nullptr;
   }
   CloseHandle(pi.hThread);
+  AllowSetForegroundWindow(pi.dwProcessId);
   return pi.hProcess;
+}
+
+struct FindWindowOf {
+  DWORD pid;
+  HWND found;
+};
+
+// Hiding the launcher before the game has a window hands the foreground to whatever window is behind
+// it, and the game's window then opens unfocused (Windows' foreground lock). Stay visible until the
+// game's first visible top-level window exists and give it the foreground while we still hold it.
+void focus_game(HANDLE game) {
+  const DWORD pid = GetProcessId(game);
+  for (int i = 0; i < 600 && WaitForSingleObject(game, 0) == WAIT_TIMEOUT; ++i) {
+    FindWindowOf f{pid, nullptr};
+    EnumWindows(
+        [](HWND w, LPARAM lp) -> BOOL {
+          auto* f = reinterpret_cast<FindWindowOf*>(lp);
+          DWORD owner = 0;
+          GetWindowThreadProcessId(w, &owner);
+          if (owner != f->pid || !IsWindowVisible(w) || GetWindow(w, GW_OWNER)) return TRUE;
+          f->found = w;
+          return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&f));
+    if (f.found) {
+      SetForegroundWindow(f.found);
+      return;
+    }
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    Sleep(100);
+  }
 }
 
 LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1084,6 +1186,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
                 MB_OK | MB_ICONERROR);
     return 1;
   }
+  // --make-laa: only write u9_laa.exe (tools check the generated executable without starting the game).
+  if (wcsstr(cmdline, L"--make-laa")) return make_game_copy() ? 0 : 1;
   // One-time migration from the pre-rename name (U9Remaster); fails harmlessly once done.
   MoveFileW((g_dir + L"u9remaster.ini").c_str(), g_ini.c_str());
   load(g_ini);
@@ -1177,6 +1281,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   if (game) {
     // Stay alive (hidden, GPU resources released) until the game exits: Steam counts play time and
     // keeps "playing" while the process it started runs.
+    focus_game(game);
     ShowWindow(g_hwnd, SW_HIDE);
     WaitForSingleObject(game, INFINITE);
     CloseHandle(game);
