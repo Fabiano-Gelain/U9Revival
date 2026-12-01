@@ -37,6 +37,14 @@ No game file is modified on disk.
 - Texture-frame animations (fire, spells, water) at their intended 15 fps instead of 12.5.
 - The open journal shows the live world behind the book, blurred, instead of a frozen picture.
 - The cursor, backpack and other panels work across the whole widescreen width.
+- Community patch 1.19h by the Forgotten World team, included: the towns' positive music after shrine
+  cleansings (Minoc/Cove, Valoria, Skara Brae), the rune and sigil appear near the top of the shrine
+  instead of floating out of reach, Mariah and Jaana in Moonglow and Yew, the Moonglow Catacombs can be
+  revisited, Dermot keeps his pub/cemetery schedule and Vasagralem appears at the first Yew trial. The
+  game reads the patched files from `u9revival\patch-1.19h` only where the installed file is the
+  unmodified 1.19F one (a hand-installed 1.19h or other data mods are left alone); nothing in the game
+  folder is changed. The rune/sigil and Mariah/Jaana fixes need a new game. Off: launcher or
+  `[Game] CommunityPatch=0`.
 
 **Smoothness and stability**
 - A steady 60 fps at the maximum draw distance: geometry, water and textures are kept on the GPU, and
@@ -92,8 +100,8 @@ No game file is modified on disk.
 1. Open the game folder (Steam: `Steam\steamapps\common\Ultima IX`).
 2. Rename the game's `glide2x.dll` (nGlide) to `glide2x_nglide.dll`. Keep it: `[Glide] Renderer=passthrough`
    uses it, and it is your way back.
-3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe` and `u9revival.ini` from this
-   package into the game folder.
+3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9revival.ini` and the
+   `u9revival` folder from this package into the game folder.
 4. Run `U9Revival.exe`: pick the options and press Play. It also sets `Game Rasterizer=3` (Glide) in
    the game's `Options.ini`.
 5. Always start the game through the launcher. Play starts `u9_laa.exe`, a copy of `u9.exe` that the
@@ -104,7 +112,7 @@ No game file is modified on disk.
    path to your game folder). Steam then starts the launcher, which stays running until the game
    exits, so play time is still counted.
 
-Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9_laa.exe` and `u9revival.ini`, and rename
+Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9_laa.exe`, `u9revival.ini` and the `u9revival` folder, and rename
 `glide2x_nglide.dll` back to `glide2x.dll`. Saved games are compatible both ways.
 
 Upgrading from U9Remaster (the earlier name): your `u9remaster.ini` is renamed to `u9revival.ini` on the
@@ -151,6 +159,8 @@ setting with a comment; the main keys:
 - Intel XeGTAO (shader code compiled into `glide2x.dll`): MIT license, `licenses\XeGTAO_LICENSE.txt`.
 - MinHook (linked into `glide2x.dll`): BSD 2-clause license, `licenses\MinHook_LICENSE.txt`.
 - Dear ImGui (linked into `U9Revival.exe`): MIT license, `licenses\DearImGui_LICENSE.txt`.
+- Ultima IX patch 1.19h (`u9revival\patch-1.19h`) by the Forgotten World team (http://www.forgottenworld.de),
+  shipped unchanged with its original readme, `u9revival\patch-1.19h\U9Patch-1.19H-readme.TXT`. Thank you!
 
 Ultima IX: Ascension is a trademark of Electronic Arts. nGlide is by Zeus Software and is not part of
 this package.

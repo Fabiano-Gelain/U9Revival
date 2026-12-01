@@ -27,6 +27,10 @@ foreach ($f in $files) {
 Copy-Item "$root\third_party\hbaoplus\GFSDK_SSAO_D3D11.win32.dll" "$GameDir\GFSDK_SSAO_D3D11.win32.dll" -Force
 Copy-Item "$root\third_party\hbaoplus\LICENSE.txt" "$GameDir\GFSDK_SSAO_LICENSE.txt" -Force
 "deployed GFSDK_SSAO_D3D11.win32.dll"
+# Community patch 1.19h data, read in place of the 1.19F originals ([Game] CommunityPatch).
+New-Item -ItemType Directory -Force "$GameDir\u9revival\patch-1.19h" | Out-Null
+Copy-Item "$root\third_party\u9patch-1.19h\*" "$GameDir\u9revival\patch-1.19h" -Recurse -Force
+"deployed u9revival\patch-1.19h"
 # Our own file (no original to back up); it creates and starts u9_laa.exe.
 Copy-Item "$root\build\bin\$Config\U9Revival.exe" "$GameDir\U9Revival.exe" -Force
 "deployed U9Revival.exe"

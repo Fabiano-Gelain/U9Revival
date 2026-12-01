@@ -71,6 +71,9 @@ std::vector<Option> g_options = {
      K::Toggle, L"300"},
     {kWorld, L"Post", L"JournalLive", "Live world in books",
      "Open books and the map show the live world behind them, softly blurred, instead of a frozen picture.", K::Toggle, L"1"},
+    {kWorld, L"Game", L"CommunityPatch", "Community patch 1.19h",
+     "Forgotten World's quest and music fixes. Some (runes and sigils, Mariah and Jaana) need a new game.",
+     K::Toggle, L"1"},
 
     // Not shown: set by the preset and written so a later Custom continues from it.
     {kHidden, L"Post", L"SsaoHalfRes", "", "", K::Toggle, L"0", {}, 0, 1, true},

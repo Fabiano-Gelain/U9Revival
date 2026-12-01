@@ -196,6 +196,9 @@ struct Config {
   // [Graphics] AnimationRateFix: texture-frame animations (spells, fire, water) at their nominal
   // 15 fps instead of 12.5 (anim.cpp).
   bool animation_rate_fix = true;
+  // [Game] CommunityPatch: read the 1.19h data files (u9revival\patch-1.19h) in place of the
+  // installed 1.19F originals (community_patch.cpp).
+  bool community_patch = true;
   // [Debug] InterpShow: -1 off; 0..100 = show the replay at that interpolation percent between the
   // previous and the current tick instead of the engine-drawn scene (one frame per tick).
   int interp_show = -1;

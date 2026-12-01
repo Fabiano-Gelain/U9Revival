@@ -6,6 +6,7 @@
 #include "glide2x/activation_budget.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/collision_fast.h"
+#include "glide2x/community_patch.h"
 #include "glide2x/cpu_patches.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/frame_trace.h"
@@ -45,6 +46,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         U9R_LOG("U9 Revival glide2x loaded (build %08lx, trace=%d)", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp),
                 u9r::config().trace_glide);
       }
+      u9r::community_patch::install();
       u9r::camera::install();
       u9r::draw_distance::install();
       u9r::texture_slots::install();

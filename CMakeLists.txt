@@ -84,6 +84,7 @@ add_library(glide2x SHARED
   src/glide2x/mesh_path.cpp
   src/glide2x/lighting_budget.cpp
   src/glide2x/night_lights.cpp
+  src/glide2x/community_patch.cpp
   src/glide2x/bench.cpp
   src/glide2x/collision_fast.cpp
   src/glide2x/sound_pump.cpp
@@ -97,7 +98,7 @@ add_library(glide2x SHARED
   src/glide2x/camera_shake.cpp
   src/glide2x/glide2x.def
 )
-target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm shlwapi)
+target_link_libraries(glide2x PRIVATE u9r_core d3d11 dxgi d3dcompiler winmm shlwapi bcrypt)
 # NVIDIA HBAO+ (SsaoMode=hbao): header only at build time, GFSDK_SSAO_D3D11.win32.dll loaded at run time.
 target_include_directories(glide2x PRIVATE third_party/hbaoplus third_party/xegtao)
 # [Debug] RenderDoc captures go to <repo>/re/captures (dev builds only).

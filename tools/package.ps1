@@ -14,6 +14,8 @@ Copy-Item "$root\build\bin\Release\U9Revival.exe" $out
 Copy-Item "$root\third_party\hbaoplus\GFSDK_SSAO_D3D11.win32.dll" $out
 Copy-Item "$root\dist\u9revival.ini" $out
 Copy-Item "$root\dist\README.md" $out
+New-Item -ItemType Directory -Force "$out\u9revival\patch-1.19h" | Out-Null
+Copy-Item "$root\third_party\u9patch-1.19h\*" "$out\u9revival\patch-1.19h" -Recurse
 Copy-Item "$root\third_party\hbaoplus\LICENSE.txt" "$out\licenses\HBAO+_LICENSE.txt"
 Copy-Item "$root\third_party\xegtao\LICENSE.txt" "$out\licenses\XeGTAO_LICENSE.txt"
 Copy-Item "$root\third_party\minhook\LICENSE.txt" "$out\licenses\MinHook_LICENSE.txt"
