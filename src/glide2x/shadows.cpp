@@ -7,6 +7,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/shader_cache.h"
 #include "glide2x/gpu_mesh.h"
 #include "glide2x/renderer.h"
 #include "glide2x/shaders.h"
@@ -81,7 +82,7 @@ bool Renderer::shadow_ready() {
   if (shadow_failed_ || !device_ || !res_ok_) return false;
   shadow_failed_ = true;
   Com<ID3DBlob> code, errors;
-  if (FAILED(D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_shadow", nullptr, nullptr, "vs_shadow", "vs_5_0",
+  if (FAILED(u9r::shader_cache::compile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_shadow", nullptr, nullptr, "vs_shadow", "vs_5_0",
                         D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
     U9R_LOG("shadows: vs_shadow failed: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
     return false;

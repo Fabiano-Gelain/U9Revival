@@ -241,6 +241,10 @@ struct Config {
   // they leave the visible set; the rest stay active a few frames longer and go in later frames
   // (cell_cache.cpp). 0 = stock (all at once: 140-230 cells, 15-60 ms on a camera cut).
   int cell_unload_budget = 16;
+  // [Performance] CellKeepSeconds / CellKeepMax: leaving cells stay active this long out of view, at most
+  // CellKeepMax of them (cell_cache.cpp); 0 = deactivate as soon as the budget allows.
+  int cell_keep_seconds = 20;  // User 2026-12-01: no magenta, dialog spikes gone (RE_NOTES §17).
+  int cell_keep_max = 48;
   // [Performance] Replace the CRT __ftol (0x710e40, two fldcw per call, ~18% of render time at long
   // draw distances) with SSE3 fisttp. Same truncation and result.
   bool fast_ftol = true;
@@ -339,6 +343,7 @@ struct Config {
   bool verify_collision = false;  // [Debug] VerifyCollision: CollisionShortcut checked against the stock swap (collision_fast.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
+  int trace_startup_s = 0;  // [Debug] TraceStartup: sample the main thread for the first N s (frame_trace.cpp).
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.
 };
 

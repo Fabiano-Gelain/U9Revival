@@ -1,3 +1,4 @@
+#include "glide2x/shader_cache.h"
 #include "glide2x/renderer.h"
 
 #include <d3dcompiler.h>
@@ -65,7 +66,7 @@ struct PostConstants {
 
 Microsoft::WRL::ComPtr<ID3DBlob> compile_post(const char* entry, const D3D_SHADER_MACRO* defines) {
   Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-  HRESULT hr = D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_post", defines, nullptr, entry, "ps_5_0",
+  HRESULT hr = u9r::shader_cache::compile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_post", defines, nullptr, entry, "ps_5_0",
                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
   if (FAILED(hr)) {
     U9R_LOG("post: shader %s failed: %s", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");

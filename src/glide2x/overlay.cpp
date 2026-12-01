@@ -1,3 +1,4 @@
+#include "glide2x/shader_cache.h"
 #include "glide2x/overlay.h"
 
 #include <d3dcompiler.h>
@@ -55,9 +56,9 @@ constexpr float kText[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 
 bool Overlay::init(ID3D11Device* device) {
   Microsoft::WRL::ComPtr<ID3DBlob> vs, ps, err;
-  if (FAILED(D3DCompile(kOverlayShader, sizeof(kOverlayShader) - 1, "overlay", nullptr, nullptr, "vs_main", "vs_5_0",
+  if (FAILED(u9r::shader_cache::compile(kOverlayShader, sizeof(kOverlayShader) - 1, "overlay", nullptr, nullptr, "vs_main", "vs_5_0",
                         0, 0, &vs, &err)) ||
-      FAILED(D3DCompile(kOverlayShader, sizeof(kOverlayShader) - 1, "overlay", nullptr, nullptr, "ps_main", "ps_5_0",
+      FAILED(u9r::shader_cache::compile(kOverlayShader, sizeof(kOverlayShader) - 1, "overlay", nullptr, nullptr, "ps_main", "ps_5_0",
                         0, 0, &ps, &err))) {
     U9R_LOG("overlay: shader compile failed: %s", err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
     return false;

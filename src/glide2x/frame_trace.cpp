@@ -540,6 +540,10 @@ constexpr double kSampleAfterMs = 4.0;
 constexpr int kStackDepth = 32;
 std::atomic<int64_t> g_logic_start{0};
 std::atomic<int64_t> g_frame_start{0};
+// [Debug] TraceStartup = seconds: every 1 ms sample of the main thread from DllMain on, whatever it is
+// doing (startup has no timed frames); frame_ms = ms since glide2x.dll loaded.
+std::atomic<int64_t> g_startup_t0{0};
+int64_t g_startup_end = 0;
 std::atomic<bool> g_sampler_run{false};
 std::mutex g_samples_mutex;
 std::string g_samples;
@@ -586,7 +590,10 @@ DWORD WINAPI sampler(void*) {
     Sleep(1);
     int64_t start = g_logic_start;
     std::atomic<int64_t>* source = &g_logic_start;
-    if (!start || ms(now() - start) < kSampleAfterMs) {
+    if (g_startup_end && now() < g_startup_end) {
+      start = g_startup_t0;
+      source = &g_startup_t0;
+    } else if (!start || ms(now() - start) < kSampleAfterMs) {
       start = g_frame_start;
       source = &g_frame_start;
       if (!start || ms(now() - start) < config().trace_sample_after_ms) continue;
@@ -836,6 +843,13 @@ void install() {
   QueryPerformanceFrequency(&f);
   g_ms_per_tick = 1000.0 / double(f.QuadPart);
   g_main_tid = GetCurrentThreadId();
+  if (config().trace_startup_s > 0) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    g_startup_t0 = now();
+    g_startup_end = g_startup_t0 + int64_t(config().trace_startup_s) * f.QuadPart;
+    U9R_LOG("frame trace: sampling the main thread for the first %d s", config().trace_startup_s);
+  }
 
   // Prologue bytes guard against other u9.exe builds; see docs/RE_NOTES.md (M4 frame loop).
   static const uint8_t k_update[] = {0x6a, 0xff, 0x68, 0x91, 0xad, 0x72, 0x00};

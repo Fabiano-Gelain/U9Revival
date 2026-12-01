@@ -1,3 +1,4 @@
+#include "glide2x/shader_cache.h"
 #include "glide2x/renderer.h"
 
 #include <d3dcompiler.h>
@@ -76,7 +77,7 @@ bool plausible(const GrVertex& v) {
 Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* src, size_t len, const char* entry, const char* target,
                                          const D3D_SHADER_MACRO* defines = nullptr) {
   Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-  HRESULT hr = D3DCompile(src, len, "u9r", defines, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+  HRESULT hr = u9r::shader_cache::compile(src, len, "u9r", defines, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
                           &code, &errors);
   if (FAILED(hr)) {
     U9R_LOG("d3d11: shader %s failed: %s", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");

@@ -4,8 +4,10 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/config.h"
@@ -21,6 +23,9 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 bool g_key_down = false;
+// One capture at a time; the hotkey's runs on its own thread (it used to stall the game 80-280 ms:
+// factory, second device, DuplicateOutput, frame waits of up to 200 ms, an 11 MB BMP; RE_NOTES §17).
+std::atomic<bool> g_busy{false};
 
 std::wstring shots_dir() {
   wchar_t path[MAX_PATH];
@@ -61,8 +66,8 @@ bool write_bmp(const std::wstring& file, const uint8_t* bgra, UINT pitch, UINT w
   return true;
 }
 
-void capture() {
-  HWND hwnd = GetForegroundWindow();
+// The renderer's state is read on the game thread when the key is pressed; "details" ends the log line.
+void capture(HWND hwnd, const std::string& details) {
   HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
 
   ComPtr<IDXGIFactory1> factory;
@@ -131,7 +136,7 @@ void capture() {
 
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
-  static int counter = 0;
+  static int counter = 0;  // Only touched by the single capture in flight.
   std::wstring dir = shots_dir();
   const wchar_t* mode = config().use_d3d11 ? L"d3d11" : L"nglide";
   std::wstring file;
@@ -143,15 +148,35 @@ void capture() {
   bool ok = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
             write_bmp(file, static_cast<const uint8_t*>(m.pData), m.RowPitch, desc.Width, desc.Height);
   ctx->Unmap(staging.Get(), 0);
-  const float* l = renderer().shot_light_;
-  U9R_LOG("screenshot: %s %ls (%ux%u, format %d, camera %.0f below the water), time %02d:%02d, storm %.2f, sky light %.3f "
-          "%.3f %.3f, engine ambient %.2f %.2f %.2f, deferred water %d, water cells lit %d bright %d textured %d",
-          ok ? "saved" : "FAILED", file.c_str(), desc.Width, desc.Height, desc.Format, renderer().camera_water_depth(),
-          int(l[0]) / 3600, int(l[0]) % 3600 / 60, l[1], l[2], l[3], l[4], l[5], l[6], l[7],
-          int(renderer().shot_water_deferred_), gpu_water::last_mode_counts()[0], gpu_water::last_mode_counts()[1],
-          gpu_water::last_mode_counts()[2]);
-  renderer().uw_probe_log();
+  U9R_LOG("screenshot: %s %ls (%ux%u, format %d, %s", ok ? "saved" : "FAILED", file.c_str(), desc.Width, desc.Height,
+          desc.Format, details.c_str());
   if (ok) MessageBeep(MB_OK);
+}
+
+std::string state_details() {
+  const float* l = renderer().shot_light_;
+  char s[320];
+  std::snprintf(s, sizeof(s), "camera %.0f below the water), time %02d:%02d, storm %.2f, sky light %.3f %.3f %.3f, engine ambient "
+                "%.2f %.2f %.2f, deferred water %d, water cells lit %d bright %d textured %d",
+                renderer().camera_water_depth(), int(l[0]) / 3600, int(l[0]) % 3600 / 60, l[1], l[2], l[3], l[4], l[5],
+                l[6], l[7], int(renderer().shot_water_deferred_), gpu_water::last_mode_counts()[0],
+                gpu_water::last_mode_counts()[1], gpu_water::last_mode_counts()[2]);
+  renderer().uw_probe_log();
+  return s;
+}
+
+void capture_now() {
+  if (g_busy.exchange(true)) return;
+  capture(GetForegroundWindow(), state_details());
+  g_busy = false;
+}
+
+void capture_async() {
+  if (g_busy.exchange(true)) return;
+  std::thread([hwnd = GetForegroundWindow(), details = state_details()] {
+    capture(hwnd, details);
+    g_busy = false;
+  }).detach();
 }
 
 }  // namespace
@@ -160,11 +185,11 @@ void screenshot_poll() {
   bool key = hotkey_held(config().screenshot_key);
   if (key && !g_key_down) {
     renderdoc_capture();  // [Debug] RenderDoc: the next frame goes to re/captures.
-    capture();
+    capture_async();
   }
   g_key_down = key;
 }
 
-void screenshot_capture() { capture(); }
+void screenshot_capture() { capture_now(); }
 
 }  // namespace u9r::glide

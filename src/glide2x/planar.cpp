@@ -7,6 +7,7 @@
 
 #include "core/config.h"
 #include "core/log.h"
+#include "glide2x/shader_cache.h"
 #include "glide2x/renderer.h"
 #include "glide2x/shaders.h"
 
@@ -69,7 +70,7 @@ bool Renderer::planar_render(float out[4]) {
   if (!vs_res_mirror_ && !planar_failed_) {
     planar_failed_ = true;
     Com<ID3DBlob> code, errors;
-    if (FAILED(D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_planar", nullptr, nullptr, "vs_res_mirror",
+    if (FAILED(u9r::shader_cache::compile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_planar", nullptr, nullptr, "vs_res_mirror",
                           "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)) ||
         FAILED(device_->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs_res_mirror_))) {
       U9R_LOG("planar: vs_res_mirror failed: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");

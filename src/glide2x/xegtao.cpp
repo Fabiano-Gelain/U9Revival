@@ -2,6 +2,7 @@
 // view-depth MIPs, the main pass (normals generated in place from the FP32 depth), then 1-3 spatial
 // denoise passes; the final R8_UINT term is resolved into ao_[0].ao, which the composite reads at full
 // resolution (p_info.z == 2). The noise index follows the frame only with TAA on.
+#include "glide2x/shader_cache.h"
 #include "glide2x/renderer.h"
 
 #include <d3dcompiler.h>
@@ -21,7 +22,7 @@ namespace {
 
 Microsoft::WRL::ComPtr<ID3D11ComputeShader> compile_cs(ID3D11Device* dev, const char* entry, const D3D_SHADER_MACRO* defines) {
   Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-  const HRESULT hr = D3DCompile(kXeGtaoSource, sizeof(kXeGtaoSource) - 1, "xegtao", defines, nullptr, entry, "cs_5_0",
+  const HRESULT hr = u9r::shader_cache::compile(kXeGtaoSource, sizeof(kXeGtaoSource) - 1, "xegtao", defines, nullptr, entry, "cs_5_0",
                                 D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> cs;
   if (FAILED(hr) || FAILED(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs))) {

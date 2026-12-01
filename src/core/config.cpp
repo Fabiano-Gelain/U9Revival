@@ -202,6 +202,7 @@ Config load() {
   c.trace_lighting = GetPrivateProfileIntW(L"Debug", L"TraceLighting", c.trace_lighting, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
+  c.trace_startup_s = std::clamp(int(GetPrivateProfileIntW(L"Debug", L"TraceStartup", 0, path)), 0, 300);
   c.trace_sample_after_ms = std::max(0, int(GetPrivateProfileIntW(L"Debug", L"TraceSampleAfterMs", 20, path)));
 
   wchar_t buf[MAX_PATH];
@@ -248,6 +249,8 @@ Config load() {
   c.gpu_meshes = GetPrivateProfileIntW(L"Performance", L"GpuMeshes", c.gpu_meshes, path) != 0;
   c.texture_arrays = GetPrivateProfileIntW(L"Performance", L"TextureArrays", c.texture_arrays, path) != 0;
   c.cell_unload_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"CellUnloadBudget", c.cell_unload_budget, path)));
+  c.cell_keep_seconds = std::clamp(int(GetPrivateProfileIntW(L"Performance", L"CellKeepSeconds", c.cell_keep_seconds, path)), 0, 300);
+  c.cell_keep_max = std::clamp(int(GetPrivateProfileIntW(L"Performance", L"CellKeepMax", c.cell_keep_max, path)), 0, 1000);
   c.lighting_budget = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"LightingBudget", c.lighting_budget, path)));
   c.collision_shortcut = GetPrivateProfileIntW(L"Performance", L"CollisionShortcut", c.collision_shortcut, path) != 0;
   c.sound_pump_ms = std::max(0, int(GetPrivateProfileIntW(L"Performance", L"SoundPumpMs", c.sound_pump_ms, path)));

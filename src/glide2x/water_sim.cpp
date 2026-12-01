@@ -4,6 +4,7 @@
 // gravity and capillary waves (RE_NOTES: Python prototypes 2026-11-29). Per frame: source -> forward
 // FFT, evolve, two inverse FFTs -> ws_slope_ (dh/dx, dh/dy) and ws_aux_ (laplacian, height), read by
 // the post shaders' ripple_slope / ripple_div (t42, t43).
+#include "glide2x/shader_cache.h"
 #include "glide2x/renderer.h"
 
 #include <d3dcompiler.h>
@@ -39,7 +40,7 @@ struct WsConstants {
 Microsoft::WRL::ComPtr<ID3D11ComputeShader> compile_ws(ID3D11Device* dev, const char* entry,
                                                        const D3D_SHADER_MACRO* defines) {
   Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-  const HRESULT hr = D3DCompile(kWaterSimSource, sizeof(kWaterSimSource) - 1, "water_sim", defines, nullptr, entry,
+  const HRESULT hr = u9r::shader_cache::compile(kWaterSimSource, sizeof(kWaterSimSource) - 1, "water_sim", defines, nullptr, entry,
                                 "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> cs;
   if (FAILED(hr) || FAILED(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs))) {

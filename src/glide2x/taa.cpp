@@ -1,3 +1,4 @@
+#include "glide2x/shader_cache.h"
 #include "glide2x/renderer.h"
 
 #include <d3dcompiler.h>
@@ -64,7 +65,7 @@ bool Renderer::taa_init() {
   for (int ms = 0; ms < 2; ++ms) {
     const D3D_SHADER_MACRO defs[] = {{"POST_MS", "1"}, {nullptr, nullptr}};
     Com<ID3DBlob> code, errors;
-    HRESULT hr = D3DCompile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_taa", ms ? defs : nullptr, nullptr, "ps_taa",
+    HRESULT hr = u9r::shader_cache::compile(kShaderSource, sizeof(kShaderSource) - 1, "u9r_taa", ms ? defs : nullptr, nullptr, "ps_taa",
                             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
     if (FAILED(hr)) {
       U9R_LOG("taa: shader failed: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
