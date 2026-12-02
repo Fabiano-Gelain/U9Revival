@@ -51,9 +51,27 @@ def main():
         print(f"{'OK  ' if ok else 'FAIL'} {entry} {profile} {define}".rstrip() + (f"\n{msg}" if msg and not ok else ''))
     if not sys.argv[1:]:
         failed += check_xegtao(d3d, Macro)
+        failed += check_present(d3d, Macro)
         failed += check_water_sim(d3d, Macro)
         failed += check_piece_sizes()
     sys.exit(1 if failed else 0)
+
+
+def check_present(d3d, Macro):
+    # The present pass (kPresentSource, compiled by renderer.cpp): copy, SSAA resolve, sharpen, RenderScale upscale.
+    src = open(SRC, encoding='utf-8').read()
+    body = src[src.index('kPresentSource[]'):]
+    code = re.search(r'R"hlsl\((.*?)\)hlsl"', body, re.S).group(1).encode()
+    failed = 0
+    for entry in ('vs_present', 'ps_present', 'ps_lfb', 'ps_downsample', 'ps_copy', 'ps_sharpen', 'ps_upscale', 'ps_lfb_pick'):
+        profile = b'vs_5_0' if entry.startswith('vs_') else b'ps_5_0'
+        blob, err = ctypes.c_void_p(), ctypes.c_void_p()
+        hr = d3d.D3DCompile(code, len(code), b'present', None, None, entry.encode(), profile, 1 << 15, 0,
+                            ctypes.byref(blob), ctypes.byref(err))
+        msg = blob_text(err).strip() if err.value else ''
+        failed += hr != 0
+        print(f"{'OK  ' if hr == 0 else 'FAIL'} {entry} (present)" + (f"\n{msg}" if msg and hr else ''))
+    return failed
 
 
 def check_piece_sizes():

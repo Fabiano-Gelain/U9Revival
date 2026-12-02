@@ -3040,6 +3040,32 @@ float4 ps_downsample(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Targe
   return float4(c / float(s * s), 1);
 }
 
+// RenderScale < 100: the smaller scene up to output size with a 9-tap Catmull-Rom (bicubic built from
+// bilinear fetches; sharper than bilinear, no ringing worth clamping at these ratios).
+float4 ps_upscale(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  uint w, h;
+  scene.GetDimensions(w, h);
+  float2 size = float2(w, h), inv = 1.0 / size;
+  float2 p = uv * size - 0.5, t1 = floor(p) + 0.5, f = p - floor(p);
+  float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  float2 w3 = f * f * (-0.5 + 0.5 * f);
+  float2 w12 = w1 + w2;
+  float2 t0 = (t1 - 1.0) * inv, t3 = (t1 + 2.0) * inv, t12 = (t1 + w2 / w12) * inv;
+  float3 c = 0;
+  c += scene.SampleLevel(linear_smp, float2(t0.x, t0.y), 0).rgb * w0.x * w0.y;
+  c += scene.SampleLevel(linear_smp, float2(t12.x, t0.y), 0).rgb * w12.x * w0.y;
+  c += scene.SampleLevel(linear_smp, float2(t3.x, t0.y), 0).rgb * w3.x * w0.y;
+  c += scene.SampleLevel(linear_smp, float2(t0.x, t12.y), 0).rgb * w0.x * w12.y;
+  c += scene.SampleLevel(linear_smp, float2(t12.x, t12.y), 0).rgb * w12.x * w12.y;
+  c += scene.SampleLevel(linear_smp, float2(t3.x, t12.y), 0).rgb * w3.x * w12.y;
+  c += scene.SampleLevel(linear_smp, float2(t0.x, t3.y), 0).rgb * w0.x * w3.y;
+  c += scene.SampleLevel(linear_smp, float2(t12.x, t3.y), 0).rgb * w12.x * w3.y;
+  c += scene.SampleLevel(linear_smp, float2(t3.x, t3.y), 0).rgb * w3.x * w3.y;
+  return float4(saturate(c), 1);
+}
+
 float4 ps_copy(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   return scene.Load(int3(pos.xy, 0));
 }

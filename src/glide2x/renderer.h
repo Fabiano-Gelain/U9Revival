@@ -480,6 +480,7 @@ class Renderer {
   bool tex_arrays_on_ = true, tex_array_key_down_ = false;
   bool snap_array_ = false, snap_for_res_ = false;  // snap_ uses TEX_ARRAY; snapshot() is for res_push.
   uint32_t cur_slice_ = 0;  // bound_* above match the context.
+  Com<ID3D11PixelShader> ps_upscale_;  // RenderScale < 100: Catmull-Rom from the smaller scene to output size
   Com<ID3D11PixelShader> ps_, ps_backdrop_, ps_sample_, ps_present_, ps_lfb_, ps_downsample_, ps_copy_, ps_lfb_pick_,
       ps_sharpen_;
   Com<ID3D11InputLayout> layout_;

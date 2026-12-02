@@ -28,6 +28,9 @@ struct Config {
   enum class Filter { Game, Nearest, Sharp, Bilinear, Anisotropic };
   int msaa = 4;            // Samples per pixel for the 3D scene: 1, 2, 4 or 8.
   int internal_scale = 1;  // SSAA: the 3D scene renders at N x the output size (1..4) and is box-filtered down.
+  // [Graphics] RenderScale: 3D scene at this percent of the output size (50..100), scaled up with a
+  // Catmull-Rom filter; the UI layer stays at output size. Ignored with InternalScale > 1.
+  int render_scale = 100;
   // [Graphics] Taa: temporal anti-aliasing (taa.cpp), sub-pixel jitter + reprojected history. Meant
   // to replace MSAA / InternalScale (MSAA=1, InternalScale=1); needs SeparateUI so the HUD is not jittered.
   bool taa = true;

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cstdio>
 #include <cwchar>
 
 namespace u9r::launcher {
@@ -12,9 +13,14 @@ using K = Kind;
 // Effects are on/off only: switching one on writes its release strength (or the hand-set one it had).
 std::vector<Option> g_options = {
     // Display tab.
-    {kScreen, L"Graphics", L"InternalScale", "Internal resolution",
-     "Renders at a multiple of your screen resolution: the cleanest image, for fast GPUs.", K::Choice, L"1",
-     {{"Native", L"1"}, {"2x", L"2"}, {"3x", L"3"}}},
+    // Labels filled with the monitor's resolution at startup (set_screen_size).
+    {kScreen, L"Graphics", L"RenderScale", "Resolution",
+     "The 3D world drawn at a lower resolution and scaled up to your screen: faster on slow GPUs. The HUD and text "
+     "stay sharp. Not used with supersampling.",
+     K::List, L"100", {{"Native", L"100"}, {"75 %", L"75"}, {"67 %", L"67"}, {"50 %", L"50"}}},
+    {kScreen, L"Graphics", L"InternalScale", "Supersampling",
+     "Renders at 2 or 3 times your screen resolution and scales down: the cleanest image, for fast GPUs.", K::Choice,
+     L"1", {{"Off", L"1"}, {"2x", L"2"}, {"3x", L"3"}}},
     {kScreen, L"Display", L"VSync", "Vertical sync", "Turn on if you see tearing; leave off on G-Sync / FreeSync.",
      K::Toggle, L"0"},
     // Options.ini sliders stop at Far 8000 / Middle 4000 (RE_NOTES "Options screen detail sliders"):
@@ -106,6 +112,19 @@ void migrate_preset(const std::wstring& ini) {
 }  // namespace
 
 std::vector<Option>& options() { return g_options; }
+
+void set_screen_size(int w, int h) {
+  static std::string labels[4];
+  Option* o = find(L"RenderScale");
+  if (!o || w <= 0 || h <= 0) return;
+  for (size_t i = 0; i < o->choices.size() && i < 4; ++i) {
+    const int pct = _wtoi(o->choices[i].value);
+    char b[48];
+    std::snprintf(b, sizeof(b), pct == 100 ? "%d x %d (native)" : "%d x %d", (w * pct + 50) / 100, (h * pct + 50) / 100);
+    labels[i] = b;
+    o->choices[i].label = labels[i].c_str();
+  }
+}
 
 Option* find(const wchar_t* key) {
   for (Option& o : g_options)

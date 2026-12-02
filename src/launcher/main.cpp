@@ -85,8 +85,13 @@ double g_key_status_at = -10.0;
 // Project page (footer and About tab).
 const std::wstring kProjectUrl = L"https://github.com/Fabiano-Gelain/U9Revival";
 
-// Installation check shown in the footer: the files U9 Revival needs next to u9.exe (empty = all there).
-std::string g_missing;
+// Installation check shown in the footer: the files U9 Revival needs next to u9.exe and what to do about each.
+struct Missing {
+  std::wstring file;
+  const char* fix;
+};
+std::vector<Missing> g_missing;
+bool g_key_ok = false;  // the footer message is a confirmation, not a warning
 
 std::string utf8(const std::wstring& w) {
   std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
@@ -97,13 +102,31 @@ std::string utf8(const std::wstring& w) {
 
 float px(float v) { return v * g_scale; }
 
+bool exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
 void check_install() {
-  const wchar_t* files[] = {L"glide2x.dll", L"glide2x_nglide.dll", L"u9revival_boot.dll",
-                            L"GFSDK_SSAO_D3D11.win32.dll", L"u9revival\\patch-1.19h\\static\\triggers.flx"};
+  struct File {
+    const wchar_t* path;
+    const char* fix;
+  };
+  const File files[] = {
+      {L"glide2x.dll", "Copy glide2x.dll from the U9 Revival package."},
+      {L"glide2x_nglide.dll",
+       "The game's own glide2x.dll (nGlide), renamed. Rename it before copying U9 Revival's glide2x.dll; if it "
+       "was overwritten, Steam > Properties > Installed Files > Verify brings it back (rename it, then copy U9 "
+       "Revival's glide2x.dll again)."},
+      {L"u9revival_boot.dll", "Copy u9revival_boot.dll from the U9 Revival package."},
+      {L"GFSDK_SSAO_D3D11.win32.dll", "Copy GFSDK_SSAO_D3D11.win32.dll from the U9 Revival package."},
+      {L"u9revival\\patch-1.19h\\static\\triggers.flx", "Copy the u9revival folder from the U9 Revival package."},
+  };
   g_missing.clear();
-  for (const wchar_t* f : files)
-    if (GetFileAttributesW((g_dir + f).c_str()) == INVALID_FILE_ATTRIBUTES)
-      g_missing += (g_missing.empty() ? "" : ", ") + utf8(f);
+  for (const File& f : files)
+    if (!exists(g_dir + f.path)) g_missing.push_back({f.path, f.fix});
+}
+
+// The only problem the launcher can repair: nGlide missing while tools\deploy.ps1's backup of it exists.
+bool nglide_restorable() {
+  return !exists(g_dir + L"glide2x_nglide.dll") && exists(g_dir + L"u9r_backup\\glide2x.dll");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -437,6 +460,7 @@ float control_width(const Option& o) {
     case Kind::Toggle: return px(48);
     case Kind::Slider: return px(200);
     case Kind::Choice: return choice_index(o) >= 0 ? segmented_width(o.choices) : px(180);
+    case Kind::List: return px(230);
   }
   return 0;
 }
@@ -451,6 +475,19 @@ void control(Option& o, float width) {
     case Kind::Slider: {
       float v = float(_wtof(o.value.c_str()));
       if (slider("##s", &v, o.min, o.max, width)) o.value = number(v);
+      break;
+    }
+    case Kind::List: {
+      const int cur = choice_index(o);
+      const std::string custom = "Custom: " + utf8(o.value);
+      ImGui::SetNextItemWidth(width);
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(px(12), px(8)));
+      if (ImGui::BeginCombo("##l", cur >= 0 ? o.choices[size_t(cur)].label : custom.c_str())) {
+        for (size_t i = 0; i < o.choices.size(); ++i)
+          if (ImGui::Selectable(o.choices[i].label, int(i) == cur)) o.value = o.choices[i].value;
+        ImGui::EndCombo();
+      }
+      ImGui::PopStyleVar();
       break;
     }
     case Kind::Choice: {
@@ -656,9 +693,65 @@ void view_effects() {
   ImGui::PopFont();
 }
 
-void key_status(std::string text) {
+void key_status(std::string text, bool ok = false) {
   g_key_status = std::move(text);
   g_key_status_at = ImGui::GetTime();
+  g_key_ok = ok;
+}
+
+// Zip of what a bug report needs (log, boot log, INIs, keymap, the newest crash dump; never the large
+// memory snapshots), made with the tar.exe that ships with Windows 10/11, next to u9.exe.
+void problem_report() {
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  wchar_t name[64];
+  swprintf_s(name, L"u9revival_report_%04u%02u%02u_%02u%02u%02u.zip", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+             st.wSecond);
+  std::wstring args = L"tar.exe -a -c -f \"" + std::wstring(name) + L"\"";
+  int n = 0;
+  for (const wchar_t* f : {L"u9revival.log", L"u9revival_boot.log", L"u9revival.ini", L"Options.ini", L"u9revival.kmp"})
+    if (exists(g_dir + f)) args += L" \"" + std::wstring(f) + L"\"", ++n;
+  // Newest crash minidump (u9revival_YYYYMMDD_HHMMSS.dmp; snapshots are u9revival_snap_*).
+  WIN32_FIND_DATAW fd;
+  std::wstring newest;
+  FILETIME newest_t{};
+  if (HANDLE h = FindFirstFileW((g_dir + L"u9revival_2*.dmp").c_str(), &fd); h != INVALID_HANDLE_VALUE) {
+    do {
+      if (CompareFileTime(&fd.ftLastWriteTime, &newest_t) > 0 && fd.nFileSizeHigh == 0 && fd.nFileSizeLow < (64u << 20))
+        newest = fd.cFileName, newest_t = fd.ftLastWriteTime;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  if (!newest.empty()) args += L" \"" + newest + L"\"", ++n;
+  STARTUPINFOW si{sizeof(si)};
+  PROCESS_INFORMATION pi{};
+  DWORD code = 1;
+  if (n && CreateProcessW(nullptr, args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, g_dir.c_str(), &si,
+                         &pi)) {
+    if (WaitForSingleObject(pi.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  const std::wstring zip = g_dir + name;
+  if (code != 0 || !exists(zip)) {
+    key_status("Could not create the problem report.");
+    return;
+  }
+  key_status(utf8(name) + " created in the game folder.", true);
+  ShellExecuteW(g_hwnd, L"open", L"explorer.exe", (L"/select,\"" + zip + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+// u9revival\shader_cache holds compiled shaders (glide2x shader_cache.cpp); the next start rebuilds them.
+void clear_shader_cache() {
+  const std::wstring dir = g_dir + L"u9revival\\shader_cache\\";
+  WIN32_FIND_DATAW fd;
+  int n = 0;
+  if (HANDLE h = FindFirstFileW((dir + L"*.cso").c_str(), &fd); h != INVALID_HANDLE_VALUE) {
+    do n += DeleteFileW((dir + fd.cFileName).c_str()) ? 1 : 0;
+    while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  key_status(std::to_string(n) + " cached shaders deleted; the next start compiles them again.", true);
 }
 
 void key_captured(UINT vk, bool extended) {
@@ -809,6 +902,12 @@ void view_about() {
   if (button("Open last log", ImVec2(px(180), px(36)), false)) open(g_dir + L"u9revival.log");
   ImGui::SameLine();
   if (button("Reset to defaults", ImVec2(px(180), px(36)), false)) reset_to_release();
+  if (button("Problem report", ImVec2(px(180), px(36)), false)) problem_report();
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Zips the log, settings and the newest crash dump in the game folder, to attach to a bug report.");
+  ImGui::SameLine();
+  if (button("Clear shader cache", ImVec2(px(180), px(36)), false)) clear_shader_cache();
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Only needed if graphics look wrong after an update.");
   ImGui::Dummy(ImVec2(0, px(10)));
 
   ImGui::PushFont(g_font.note);
@@ -891,8 +990,25 @@ Action frame() {
   if (g_missing.empty()) {
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kOk), "Installation OK");
   } else {
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kWarn), "Missing files");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Not found next to u9.exe: %s", g_missing.c_str());
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kWarn), "Missing files (hover)");
+    if (ImGui::IsItemHovered()) {
+      ImGui::BeginTooltip();
+      ImGui::PushTextWrapPos(px(460));
+      for (const Missing& m : g_missing) {
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s", utf8(m.file).c_str());
+        ImGui::TextUnformatted(m.fix);
+      }
+      ImGui::PopTextWrapPos();
+      ImGui::EndTooltip();
+    }
+    if (nglide_restorable()) {
+      ImGui::SameLine(0, px(10));
+      if (button("Fix", ImVec2(px(60), ImGui::GetFontSize() + px(8)), false)) {
+        const bool ok = CopyFileW((g_dir + L"u9r_backup\\glide2x.dll").c_str(), (g_dir + L"glide2x_nglide.dll").c_str(), TRUE);
+        check_install();
+        key_status(ok ? "glide2x_nglide.dll restored from u9r_backup." : "Could not copy glide2x_nglide.dll.", ok);
+      }
+    }
   }
   ImGui::SameLine(0, px(18));
   const std::string url = utf8(kProjectUrl).substr(8);
@@ -900,7 +1016,7 @@ Action frame() {
   ImGui::SameLine(0, px(18));
   // Key messages show here, not on the page, so they stay visible with the page scrolled.
   if (!g_key_status.empty() && ImGui::GetTime() - g_key_status_at < 6.0)
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kWarn), "%s", g_key_status.c_str());
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g_key_ok ? kOk : kWarn), "%s", g_key_status.c_str());
   else if (dirty() || keys::dirty())
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "Unsaved changes");
   else if (ImGui::GetTime() - g_saved_at < 2.5)
@@ -1151,6 +1267,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   // One-time migration from the pre-rename name (U9Remaster); fails harmlessly once done.
   MoveFileW((g_dir + L"u9remaster.ini").c_str(), g_ini.c_str());
   load(g_ini);
+  {  // The game window goes borderless on the primary monitor (renderer.cpp create_targets).
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+    set_screen_size(int(mi.rcMonitor.right - mi.rcMonitor.left), int(mi.rcMonitor.bottom - mi.rcMonitor.top));
+  }
   check_install();
   keys::load(g_dir, g_options, g_ini);
 

@@ -173,6 +173,8 @@ bool Renderer::init_device() {
   auto psd = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_downsample", "ps_5_0");
   auto psc = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_copy", "ps_5_0");
   auto psk = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_lfb_pick", "ps_5_0");
+  if (auto psu = compile(kPresentSource, sizeof(kPresentSource) - 1, "ps_upscale", "ps_5_0"))
+    device_->CreatePixelShader(psu->GetBufferPointer(), psu->GetBufferSize(), nullptr, &ps_upscale_);
   if (!vs || !ps || !pss || !psb || !vsp || !psp || !psl || !psd || !psc || !psk) return false;
   device_->CreatePixelShader(psk->GetBufferPointer(), psk->GetBufferSize(), nullptr, &ps_lfb_pick_);
   device_->CreatePixelShader(pss->GetBufferPointer(), pss->GetBufferSize(), nullptr, &ps_sample_);
@@ -329,6 +331,10 @@ bool Renderer::create_targets(HWND hwnd) {
   scale_ = config().internal_scale;
   rt_w_ = scene_w_ * scale_;
   rt_h_ = scene_h_ * scale_;
+  if (scale_ == 1 && config().render_scale < 100) {  // below native: compose() scales the scene up
+    rt_w_ = std::max<UINT>(UINT(std::lround(scene_w_ * config().render_scale / 100.0)), 1);
+    rt_h_ = std::max<UINT>(UINT(std::lround(scene_h_ * config().render_scale / 100.0)), 1);
+  }
   msaa_ = config().msaa;
   for (; msaa_ > 1; msaa_ /= 2) {
     UINT qc = 0, qd = 0;
@@ -1980,13 +1986,17 @@ void Renderer::compose() {
   if (journal_live_ || (config().separate_ui && map_open())) color = journal_dof(color);
   ID3D11ShaderResourceView* scene = taa_resolve(color);
   last_world_srv_ = scene;
-  // Sharpening only on the TAA result at output size (InternalScale 1).
-  const bool sharpen = scene != color && scale_ == 1 && ps_sharpen_ && config().taa_sharpen > 0.0f;
+  // Sharpening only on the TAA result at output size (InternalScale 1, RenderScale 100).
+  const bool upscale = rt_w_ < scene_w_ && ps_upscale_;
+  const bool sharpen = scene != color && scale_ == 1 && !upscale && ps_sharpen_ && config().taa_sharpen > 0.0f;
   D3D11_VIEWPORT vp{0, 0, float(scene_w_), float(scene_h_), 0, 1};
   ctx_->OMSetRenderTargets(1, final_rtv_.GetAddressOf(), nullptr);
   ctx_->RSSetViewports(1, &vp);
-  draw_fullscreen(scene, scale_ > 1 ? ps_downsample_.Get() : sharpen ? ps_sharpen_.Get() : ps_copy_.Get(),
-                  point_clamp_.Get());
+  if (upscale)
+    draw_fullscreen(scene, ps_upscale_.Get(), linear_clamp_.Get());
+  else
+    draw_fullscreen(scene, scale_ > 1 ? ps_downsample_.Get() : sharpen ? ps_sharpen_.Get() : ps_copy_.Get(),
+                    point_clamp_.Get());
   if (ui_used_) draw_fullscreen(ui_srv_.Get(), ps_copy_.Get(), point_clamp_.Get(), premultiplied_.Get());
 }
 

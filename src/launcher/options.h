@@ -6,7 +6,7 @@
 
 namespace u9r::launcher {
 
-enum class Kind { Choice, Toggle, Slider };
+enum class Kind { Choice, Toggle, Slider, List };  // List: a drop-down of choices
 
 // The card an option is shown in: Display tab (Screen, Draw distance, Anti-aliasing, Textures), Effects
 // tab (Lighting, Water, Books and map).
@@ -33,6 +33,8 @@ struct Option {
 };
 
 std::vector<Option>& options();
+// Resolution choice labels from the monitor's pixel size (the game uses the monitor the launcher is on).
+void set_screen_size(int w, int h);
 Option* find(const wchar_t* key);
 
 void load(const std::wstring& ini);

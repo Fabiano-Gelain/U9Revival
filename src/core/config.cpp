@@ -225,6 +225,7 @@ Config load() {
   c.msaa = GetPrivateProfileIntW(L"Graphics", L"MSAA", c.msaa, path);
   if (c.msaa != 1 && c.msaa != 2 && c.msaa != 4 && c.msaa != 8) c.msaa = 1;
   c.internal_scale = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"InternalScale", c.internal_scale, path), 1, 4);
+  c.render_scale = std::clamp<int>(GetPrivateProfileIntW(L"Graphics", L"RenderScale", c.render_scale, path), 50, 100);
   c.taa = GetPrivateProfileIntW(L"Graphics", L"Taa", c.taa, path) != 0;
   GetPrivateProfileStringW(L"Graphics", L"TaaHistory", L"0.94", buf, MAX_PATH, path);
   c.taa_history = std::clamp(float(_wtof(buf)), 0.5f, 0.97f);
