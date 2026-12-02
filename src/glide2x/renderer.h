@@ -99,6 +99,14 @@ class Renderer {
     ui_bg_ = on;
     dirty_ = true;
   }
+  // UI-plane draws while set go to the sharp UI layer even without depth write (the HUD belt behind an
+  // open book, journal_live.cpp).
+  void set_ui_sharp(bool on) {
+    if (ui_sharp_ == on) return;
+    flush();
+    ui_sharp_ = on;
+    dirty_ = true;
+  }
   // Draws while set carry the NO_FX depth mark: visible, but no screen effect sees them (target cursor).
   void set_no_fx(bool on) {
     if (no_fx_ != on) no_fx_ = on, dirty_ = true;
@@ -928,7 +936,7 @@ class Renderer {
   View taa_prev_view_{};
   Com<ID3D11Buffer> cb_sky_id_;
   bool journal_live_ = false;  // This frame drew the live world behind the journal (see journal_world_end).
-  bool ui_bg_ = false, ui_bg_used_ = false;
+  bool ui_bg_ = false, ui_bg_used_ = false, ui_sharp_ = false;
   int open_log_frames_ = 0;  // Frames after a journal capture whose timing is logged.
   Com<ID3D11Texture2D> ui_bg_tex_;
   Com<ID3D11RenderTargetView> ui_bg_rtv_;

@@ -799,6 +799,9 @@ void Renderer::snapshot() {
   if (cfg.separate_ui && cur_ui_ && map_open() && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
       st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
     s.ui = true;
+  if (cfg.separate_ui && cur_ui_ && ui_sharp_ && st_.blend_rgb_src == GR_BLEND_SRC_ALPHA &&
+      st_.blend_rgb_dst == GR_BLEND_ONE_MINUS_SRC_ALPHA)
+    s.ui = true;
 
   s.blend = uint32_t(st_.blend_rgb_src) | (st_.blend_rgb_dst << 8) | (st_.blend_a_src << 16) | (st_.blend_a_dst << 24);
   if (st_.depth_mode == GR_DEPTHBUFFER_DISABLE) {

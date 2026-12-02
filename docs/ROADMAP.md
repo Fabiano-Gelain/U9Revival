@@ -55,7 +55,7 @@ M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw
 
 ## Books and map
 
-- [x] Live world behind open books and the world map (`JournalLive`), uniform depth of field behind them (`JournalBlur`, launcher option), HUD blurred, pages and map sharp; save pictures still captured
+- [x] Live world behind open books and the world map (`JournalLive`), uniform depth of field behind them (`JournalBlur`, launcher option), HUD blurred except the belt (spell drag target), pages and map sharp; save pictures still captured
 
 ## Draw distance and world streaming
 

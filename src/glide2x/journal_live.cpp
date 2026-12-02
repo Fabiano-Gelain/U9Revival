@@ -9,6 +9,7 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/camera_patch.h"
 #include "glide2x/renderer.h"
 
 // Camera render 0x561d90 has two branches on camera +0x13c (set by the journal's frame render
@@ -42,12 +43,21 @@ void* vfn(void* obj, int offset) { return (*static_cast<void***>(obj))[offset / 
 constexpr uintptr_t kLayerDraw = 0x508ed0;
 
 using LayerFn = void(__fastcall*)(void* self, void* edx, void* cam, int layer);
+// The belt is the exception: spell icons are dragged from the spellbook onto it (user 2026-12-02:
+// a blurred belt gives no drop target), so its node stays sharp (layer_node).
+bool g_journal_layer0 = false;
+int g_belt_nodes = 0;
+int g_since_open = 0;
+
 void __fastcall layer_draw(void* self, void* edx, void* cam, int layer) {
   auto& r = glide::renderer();
   if (r.dump_active()) r.dump_note("journal UI layer %d", layer);
-  r.set_ui_background(layer == 0 && r.journal_live());
+  g_journal_layer0 = layer == 0 && r.journal_live();
+  r.set_ui_background(g_journal_layer0);
   reinterpret_cast<LayerFn>(kLayerDraw)(self, edx, cam, layer);
+  g_journal_layer0 = false;
   r.set_ui_background(false);
+  r.set_ui_sharp(false);
 }
 
 // World map (normal camera branch, layer calls 0x561e9f / 0x561ead): the node holding the map's own
@@ -69,6 +79,17 @@ void __fastcall world_layer_draw(void* self, void* edx, void* cam, int layer) {
 }
 
 void __cdecl layer_node(const uint8_t* node) {
+  if (g_journal_layer0) {
+    const auto* belt = static_cast<const uint8_t*>(camera::belt_gump());
+    const void* belt_sprite = belt ? *reinterpret_cast<void* const*>(belt + 0x60) : nullptr;
+    const bool is_belt = belt_sprite && *reinterpret_cast<void* const*>(node + 8) == belt_sprite;
+    g_belt_nodes += is_belt;
+    // Layer 0 sprites have no depth write, so without set_ui_sharp the belt would fall back into the
+    // scene and still be blurred (user 2026-12-02: no change with set_ui_background(false) alone).
+    glide::renderer().set_ui_background(!is_belt);
+    glide::renderer().set_ui_sharp(is_belt);
+    return;
+  }
   if (!g_map_layer0) return;
   const auto* modal = *reinterpret_cast<const uint8_t* const*>(uintptr_t(0x1325a58));
   const void* map_node = modal ? *reinterpret_cast<void* const*>(modal + 0x60) : nullptr;
@@ -132,12 +153,19 @@ void __cdecl journal_world(uint8_t* cam) {
     U9R_LOG("journal live: opened, world list %d objects, camera (%.0f %.0f %.0f), live %d (%llu frames, %llu "
             "skipped so far)",
             n, pos[0], pos[1], pos[2], r.journal_world_begin() ? 1 : 0, g_frames, g_skipped);
+    g_belt_nodes = 0;
+    g_since_open = 0;
   }
   if (!rast || !world_list || !r.journal_world_begin()) {
     ++g_skipped;
     return;
   }
   ++g_frames;
+  if (++g_since_open == 30) {
+    const auto* belt = static_cast<const uint8_t*>(camera::belt_gump());
+    U9R_LOG("journal live: belt %p sprite %p, sharp belt nodes in 30 frames %d", belt,
+            belt ? *reinterpret_cast<void* const*>(belt + 0x60) : nullptr, g_belt_nodes);
+  }
   if (r.dump_active()) r.dump_note("journal live: world begin");
   const uint8_t mode = cam[0x13c];
   void* const book_lighting = *reinterpret_cast<void**>(kLighting);

@@ -325,7 +325,8 @@ DispatchFn orig_dispatch;
 int __fastcall dispatch_trace(void* gump, void* edx, uint32_t* ev, int modal) {
   void* top = *reinterpret_cast<void* const*>(uintptr_t(0x1325a58));
   const uint32_t type = ev ? ev[0] : 0;
-  const bool button = type == 2 || type == 4 || type == 0x40 || type == 0x80 || type == 0x800 || type == 0x1000;
+  const bool button = type == 2 || type == 4 || type == 0x40 || type == 0x80 || type == 0x800 || type == 0x1000 ||
+                      type == 0x20;  // 0x20: drag start (spellbook page widgets capture on it)
   const bool key_down = type == 0x20000 && (ev[5] & 0x20) && !(ev[5] & 0x10000);
   const uintptr_t vt = gump ? *reinterpret_cast<const uintptr_t*>(gump) : 0;
   if (!(button || key_down) || !(gump == top || (!top && vt == 0x745b18))) return orig_dispatch(gump, edx, ev, modal);
@@ -343,6 +344,70 @@ int __fastcall dispatch_trace(void* gump, void* edx, uint32_t* ev, int modal) {
     U9R_LOG("journal trace: %s vt %x key vk %02x state %x -> ret %d", gump == top ? "modal" : "view", unsigned(vt),
             ev[3] & 0xff, ev[5], ret);
   return ret;
+}
+
+// Spell icon drag from the spellbook to the belt (stock feature, string 0x7caf8c). Page widget
+// handler 0x421590 thiscall(ev, page x, page y) ret 0xc: type 0x20 inside its rect (+0x10) with +0x34
+// set captures it (journal +0x174 = widget, journal = widget +0xc); while captured, mouse move
+// (0x10000) and left up (2) call 0x421780 thiscall(ev x, ev y) ret 8, which sets +0x30 = 1 when
+// PtInRect(belt +0x2c) and belt vtbl +0x70 and !belt vtbl +0x44(local x, y, -1); left up with +0x30
+// drops it via belt vtbl +0x7c. Belt = gump table [[[0x13259c4] slot] +0xd8] + 0x20 + 9 * 4.
+
+using SpellWidgetFn = int(__fastcall*)(void* w, void* edx, const int* ev, int px, int py);
+SpellWidgetFn orig_spell_widget;
+int __fastcall spell_widget_trace(void* w, void* edx, const int* ev, int px, int py) {
+  auto* journal = field<uint8_t*>(w, 0xc);
+  const bool captured = journal && field<void*>(journal, 0x174) == w;
+  const int drop_before = field<int>(w, 0x30);
+  const int ret = orig_spell_widget(w, edx, ev, px, py);
+  const bool captured_after = journal && field<void*>(journal, 0x174) == w;
+  static int moves = 0;
+  const bool log = ev[0] != 0x10000 || captured != captured_after || (captured && (++moves % 15) == 0);
+  if (log) {
+    const RECT r = field<RECT>(w, 0x10);
+    U9R_LOG("journal trace: spell widget %p ev %x at %d,%d page %d,%d rect %ld,%ld,%ld,%ld drag %d captured %d->%d "
+            "drop %d->%d -> ret %d",
+            w, unsigned(ev[0]), ev[1], ev[2], px, py, r.left, r.top, r.right, r.bottom, field<int>(w, 0x34), captured,
+            captured_after, drop_before, field<int>(w, 0x30), ret);
+  }
+  return ret;
+}
+
+using SpellBeltTestFn = void(__fastcall*)(void* w, void* edx, int x, int y);
+SpellBeltTestFn orig_spell_belt_test;
+void __fastcall spell_belt_test_trace(void* w, void* edx, int x, int y) {
+  const int before = field<int>(w, 0x30);
+  orig_spell_belt_test(w, edx, x, y);
+  void* belt = belt_gump();
+  const RECT r = belt ? field<RECT>(belt, 0x2c) : RECT{};
+  const bool in = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  static bool last_in = false;
+  static int calls = 0;
+  if (in != last_in || before != field<int>(w, 0x30) || (++calls % 30) == 0) {
+    // Belt (vtable 0x753590) checks, all read-only: +0x70 = 0x5c9560 (first empty slot of +0x98 x +0x9c
+    // entries at +0xb8, 0x1c bytes, byte +0x18 = used) != 0; +0x44 = 0x5cb7e0: 1 when hidden (+0x3c bit
+    // 0 clear), else 0x5e5a50 = pixel of its shape bitmap +0xc0 transparent.
+    int flags = -1, free_slot = -1, transparent = -1, slots = -1;
+    uint32_t used = 0;
+    if (belt) {
+      // Slot table (0x5cbdd0 uses slot i only when byte +0x18 of entry i is set: occupied).
+      slots = field<int>(belt, 0x98) * field<int>(belt, 0x9c);
+      const auto* entries = field<const uint8_t*>(belt, 0xb8);
+      for (int i = 0; entries && i < slots && i < 32; ++i) used |= uint32_t(entries[i * 0x1c + 0x18] != 0) << i;
+    }
+    if (belt && in) {
+      const auto vt = *static_cast<uintptr_t* const*>(belt);
+      flags = field<uint8_t>(belt, 0x3c);
+      free_slot = reinterpret_cast<bool(__fastcall*)(void*, void*)>(vt[0x70 / 4])(belt, nullptr);
+      transparent = reinterpret_cast<bool(__fastcall*)(void*, void*, int, int, int)>(vt[0x44 / 4])(
+          belt, nullptr, x - r.left, y - r.top, -1);
+    }
+    U9R_LOG("journal trace: spell belt test at %d,%d belt %p vt %x rect %ld,%ld,%ld,%ld in %d flags %x free %d "
+            "transparent %d slots %d used %x drop %d->%d",
+            x, y, belt, belt ? unsigned(*static_cast<uintptr_t*>(belt)) : 0u, r.left, r.top, r.right, r.bottom, in,
+            flags, free_slot, transparent, slots, used, before, field<int>(w, 0x30));
+  }
+  last_in = in;
 }
 
 void journal_poll() {
@@ -385,6 +450,12 @@ void install_ui_clip_hooks() {
   if (config().trace_journal) {
     static const uint8_t k_dispatch[] = {0x8b, 0x44, 0x24, 0x08, 0x83, 0xec, 0x20, 0x85};
     hook::install(0x5c4a30, k_dispatch, &dispatch_trace, &orig_dispatch, "Gump dispatch (TraceJournal)");
+    static const uint8_t k_spell_widget[] = {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff};
+    hook::install(0x421590, k_spell_widget, &spell_widget_trace, &orig_spell_widget,
+                  "Spellbook page widget (TraceJournal)");
+    static const uint8_t k_spell_belt[] = {0x53, 0x8b, 0x5c, 0x24, 0x0c, 0x55, 0x56, 0x57};
+    hook::install(0x421780, k_spell_belt, &spell_belt_test_trace, &orig_spell_belt_test,
+                  "Spell drag belt test (TraceJournal)");
   }
   static const uint8_t k_outcode[] = {0x83, 0xec, 0x18, 0x8a, 0x44, 0x24, 0x28, 0x53};
   static const uint8_t k_clip[] = {0x83, 0xec, 0x4c, 0x8b, 0x44, 0x24, 0x5c, 0x53};
@@ -617,6 +688,19 @@ void install() {
   static const uint8_t k_load[] = {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff};
   hook::install(0x5630b0, k_load, &load, &orig_load, "Camera::Load");
   hook::install(0x59f620, k_set_resolution, &set_resolution, &orig_set_resolution, "GlideRasterizer::SetResolution");
+}
+
+// HUD belt gump (vtable 0x753590): 0x5ae920(9) = gump table [ui + 0x20 + 9 * 4], ui = [[[0x13259c4] +0x3c]
+// [[0x13259c4] +0x60]] + 0xd8 (0x5c3fa0 getter).
+void* belt_gump() {
+  auto* disp = *reinterpret_cast<uint8_t* const*>(uintptr_t(0x13259c4));
+  if (!disp) return nullptr;
+  const int slot = *reinterpret_cast<const int*>(disp + 0x60);
+  if (slot < 0) return nullptr;
+  auto* owner = (*reinterpret_cast<uint8_t** const*>(disp + 0x3c))[slot];
+  if (!owner) return nullptr;
+  auto* ui = *reinterpret_cast<uint8_t* const*>(owner + 0xd8);
+  return ui ? *reinterpret_cast<void* const*>(ui + 0x20 + 9 * 4) : nullptr;
 }
 
 }  // namespace u9r::camera
