@@ -56,3 +56,4 @@ through the menu. `logcheck` clean; memory line at close: largest free block abo
 
 | Date | Build | Result |
 |---|---|---|
+| 2026-12-01 | 0.8 beta (6b0f7aa0) | Package install on a stock game folder (user): install message, Installation OK, About version, short play; logcheck clean. Session 1-2 not run for this tag. |
