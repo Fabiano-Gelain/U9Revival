@@ -495,8 +495,8 @@ class Renderer {
   TextureMemory texmem_;
   Overlay overlay_;
   bool overlay_ready_ = false;
-  int overlay_mode_ = 0;  // 0 off, 1 frame stats, 2 stats + graphics preset (Home / End change it).
-  bool overlay_key_down_ = false, preset_prev_down_ = false, preset_next_down_ = false;
+  int overlay_mode_ = 0;  // 0 off, 1 frame stats.
+  bool overlay_key_down_ = false;
   int64_t last_present_qpc_ = 0;
   GlideState st_;
   Snapshot snap_{};

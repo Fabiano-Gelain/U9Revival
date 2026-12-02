@@ -58,9 +58,11 @@ No game file is modified on disk.
 - A log, crash minidumps and a lost-device message make problems reportable.
 
 **Launcher** (`U9Revival.exe`)
-- Graphics preset (Low / Medium / High), draw distance, anti-aliasing, internal resolution, textures,
-  sharpness, vertical sync, and every effect on or off. Everything else is in the commented
-  `u9revival.ini`.
+- Display (internal resolution, vertical sync, draw distance, anti-aliasing, texture filtering,
+  sharpness) and Effects (lighting, water and the depth of field behind books, each on or off) tabs.
+  The game fixes (community patch, NPC placement, interiors), object fade-in and the live world behind
+  books are always on. Everything
+  else is in the commented `u9revival.ini`.
 - Controls tab: new keys for the main commands (movement, actions, combat, books, camera), an extra
   key for each belt slot (F1-F12 keep working) and U9 Revival's own hotkeys. Game keys are saved to
   `u9revival.kmp`, which the launcher selects in `Options.ini`; the game's own `Default.kmp` is not
@@ -125,8 +127,7 @@ Defaults; change them on the launcher's Controls tab.
 
 | Key | Action |
 |---|---|
-| Shift+Insert | Overlay: off -> frame statistics -> statistics + graphics preset |
-| Shift+Home / Shift+End | Change the graphics preset (while the preset overlay is shown) |
+| Shift+Insert | Frame statistics overlay on / off |
 | Shift+Scroll Lock | Screenshot to `u9r_shots\` |
 | Shift+Pause | Full memory snapshot for bug reports (`u9revival_snap_*.dmp`, large) |
 
@@ -137,10 +138,9 @@ All keys are virtual-key codes in `u9revival.ini` and can be changed or set to 0
 
 ## Settings
 
-The launcher covers the usual choices. `u9revival.ini` (About & keys > Advanced settings) holds every
+The launcher covers the usual choices. `u9revival.ini` (About tab > Advanced settings) holds every
 setting with a comment; the main keys:
 
-- `[Post] Preset`: `Low`, `Medium`, `High` (the release look) or `Custom` (every key below as written).
 - `[Graphics]`: `MSAA`, `Taa`, `InternalScale` (supersampling), `WorldFilter` / `UIFilter`
   (`sharp` keeps the original pixel-art texture look).
 - `[World]`: `DrawDistance`, `ObjectDistance`, LOD scales and fade-in time.

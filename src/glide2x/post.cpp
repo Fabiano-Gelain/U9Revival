@@ -374,7 +374,7 @@ void Renderer::post_targets() {
   if (FAILED(device_->CreateTexture2D(&td, nullptr, &post_))) return;
   device_->CreateRenderTargetView(post_.Get(), nullptr, &post_rtv_);
   device_->CreateShaderResourceView(post_.Get(), nullptr, &post_srv_);
-  {  // All targets, whatever the current values: the preset can switch effects on in game.
+  {  // All targets, whatever the current values: a post reload can switch effects on in game.
     for (int i = 0; i < 2; ++i) {
       AoTargets& t = ao_[i];
       t = AoTargets{};

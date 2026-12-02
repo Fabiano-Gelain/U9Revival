@@ -91,12 +91,8 @@ std::vector<Command> g_commands = {
    false, kBeltSlot, L"Input", L"BeltKey" #n}
     BELT(1), BELT(2), BELT(3), BELT(4), BELT(5), BELT(6), BELT(7), BELT(8), BELT(9), BELT(10), BELT(11), BELT(12),
 #undef BELT
-    {"u9r_overlay", nullptr, kRevival, "Overlay", "Frame statistics overlay: off, statistics, statistics and graphics preset.",
-     false, false, kHotkey, L"Overlay", L"ToggleKey", 0x2d | E | kShift},
-    {"u9r_preset_prev", nullptr, kRevival, "Previous preset", "Previous graphics preset, while the overlay shows it.", false,
-     false, kHotkey, L"Overlay", L"PresetPrevKey", 0x24 | E | kShift},
-    {"u9r_preset_next", nullptr, kRevival, "Next preset", "Next graphics preset, while the overlay shows it.", false, false,
-     kHotkey, L"Overlay", L"PresetNextKey", 0x23 | E | kShift},
+    {"u9r_overlay", nullptr, kRevival, "Overlay", "Frame statistics overlay on / off.", false, false, kHotkey, L"Overlay",
+     L"ToggleKey", 0x2d | E | kShift},
     {"u9r_screenshot", nullptr, kRevival, "Screenshot", "Picture of the screen in the u9r_shots folder.", false, false,
      kHotkey, L"Debug", L"ScreenshotKey", 0x91 | kShift},
     {"u9r_snapshot", nullptr, kRevival, "Memory snapshot", "Full memory snapshot for bug reports (large file).", false,

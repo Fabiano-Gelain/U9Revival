@@ -21,18 +21,28 @@ void ini_path(wchar_t (&path)[MAX_PATH]) {
   MoveFileW(old_path, path);
 }
 
-// Effect switches per preset; Custom keeps the individual INI values. High is the release look (M14:
-// GI 1.5, full-resolution AO), tuned with the
-// user (M8); Medium halves SSAO and drops GI; Low keeps only the cheap passes (fog, rays, bloom, tone).
-void apply_preset(Config& c) {
-  if (c.preset <= 0) return;
-  const bool low = c.preset == 1, high = c.preset >= 3;
-  c.ssao = !low;
-  c.ssao_half_res = !high;
-  c.gi = high ? 1.5f : 0.0f;
-  c.reflections = low ? 0.0f : 1.0f;
-  c.underwater_caustics = low ? 0.0f : 1.0f;
-  c.underwater_shafts = low ? 0.0f : 1.0f;
+// Graphics presets were removed (M22): every effect reads its own key. An INI still naming one (`[Post]
+// Preset` Low / Medium / High, or 1-3) gets that preset's values written into the keys it controlled
+// and the key deleted, so the image does not change. The launcher does the same (options.cpp).
+void migrate_preset(const wchar_t* path) {
+  wchar_t buf[32];
+  GetPrivateProfileStringW(L"Post", L"Preset", L"", buf, 32, path);
+  if (!buf[0]) return;
+  int p = 0;
+  const wchar_t* names[] = {L"Custom", L"Low", L"Medium", L"High"};
+  for (int i = 0; i < 4; ++i)
+    if (_wcsicmp(buf, names[i]) == 0) p = i;
+  if (buf[0] >= L'0' && buf[0] <= L'3' && !buf[1]) p = buf[0] - L'0';
+  if (p > 0) {
+    const bool low = p == 1, high = p == 3;
+    WritePrivateProfileStringW(L"Post", L"SSAO", low ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"SsaoHalfRes", high ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"GlobalIllumination", high ? L"1.5" : L"0", path);
+    WritePrivateProfileStringW(L"Post", L"Reflections", low ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"UnderwaterCaustics", low ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"UnderwaterShafts", low ? L"0" : L"1", path);
+  }
+  WritePrivateProfileStringW(L"Post", L"Preset", nullptr, path);
 }
 
 // [Post] tuning values, re-read in game by reload_post_config.
@@ -55,12 +65,6 @@ void load_post(Config& c, const wchar_t* path) {
   c.journal_blur = std::clamp(float(_wtof(buf)), 0.0f, 32.0f);
   GetPrivateProfileStringW(L"Post", L"JournalDim", L"0.15", buf, MAX_PATH, path);
   c.journal_dim = std::clamp(float(_wtof(buf)), 0.0f, 1.0f);
-  GetPrivateProfileStringW(L"Post", L"Preset", L"Custom", buf, MAX_PATH, path);
-  c.preset = 0;
-  const wchar_t* names[] = {L"Custom", L"Low", L"Medium", L"High"};
-  for (int i = 0; i < 4; ++i)
-    if (_wcsicmp(buf, names[i]) == 0) c.preset = i;
-  if (buf[0] >= L'0' && buf[0] <= L'3') c.preset = buf[0] - L'0';
   GetPrivateProfileStringW(L"Post", L"FogHeight", L"3000", buf, MAX_PATH, path);
   c.fog_height = std::max(float(_wtof(buf)), 0.0f);
   GetPrivateProfileStringW(L"Post", L"FogEdge", L"0.85", buf, MAX_PATH, path);
@@ -180,12 +184,12 @@ void load_post(Config& c, const wchar_t* path) {
   GetPrivateProfileStringW(L"Post", L"UnderwaterVisibility", L"3500", buf, MAX_PATH, path);
   c.underwater_visibility = std::clamp(float(_wtof(buf)), 0.0f, 20000.0f);
   c.underwater_surface = std::clamp(int(GetPrivateProfileIntW(L"Post", L"UnderwaterSurface", 2, path)), 0, 2);
-  apply_preset(c);
 }
 
 Config load() {
   wchar_t path[MAX_PATH];
   ini_path(path);
+  migrate_preset(path);
 
   Config c;
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
@@ -298,8 +302,6 @@ Config load() {
   c.post_key = read_key(L"Post", L"ToggleKey", c.post_key, path);
   c.overlay = GetPrivateProfileIntW(L"Overlay", L"Visible", c.overlay, path) != 0;
   c.overlay_key = read_key(L"Overlay", L"ToggleKey", c.overlay_key, path);
-  c.preset_prev_key = read_key(L"Overlay", L"PresetPrevKey", c.preset_prev_key, path);
-  c.preset_next_key = read_key(L"Overlay", L"PresetNextKey", c.preset_next_key, path);
   c.screenshot_key = read_key(L"Debug", L"ScreenshotKey", c.screenshot_key, path);
   c.frame_dump_key = read_key(L"Debug", L"FrameDumpKey", c.frame_dump_key, path);
   GetPrivateProfileStringW(L"Debug", L"MeshFastPathKey", L"0", buf, MAX_PATH, path);
@@ -341,21 +343,8 @@ void reload_post_config() {
   wchar_t path[MAX_PATH];
   ini_path(path);
   Config& c = mutable_config();
-  c.ssao = GetPrivateProfileIntW(L"Post", L"SSAO", 1, path) != 0;  // Restored before a preset overrides it.
+  c.ssao = GetPrivateProfileIntW(L"Post", L"SSAO", 1, path) != 0;
   load_post(c, path);
-}
-
-const char* preset_name(int preset) {
-  static const char* const names[] = {"CUSTOM", "LOW", "MEDIUM", "HIGH"};
-  return names[preset >= 0 && preset < 4 ? preset : 0];
-}
-
-void set_post_preset(int preset) {
-  wchar_t path[MAX_PATH];
-  ini_path(path);
-  static const wchar_t* const names[] = {L"Custom", L"Low", L"Medium", L"High"};
-  WritePrivateProfileStringW(L"Post", L"Preset", names[preset >= 0 && preset < 4 ? preset : 0], path);
-  reload_post_config();
 }
 
 } // namespace u9r

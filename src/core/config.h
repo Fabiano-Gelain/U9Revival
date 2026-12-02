@@ -185,9 +185,6 @@ struct Config {
   // window and Fresnel, 2 = also what stands above the water inside the window.
   int underwater_surface = 2;
   float underwater_visibility = 3500.0f;  // 2500 read as too murky (user 2026-11-19).
-  // [Post] Preset: 0 Custom (the individual values above), 1 Low, 2 Medium, 3 High; overrides the
-  // effect switches when not Custom (apply_preset). Changed in game from the overlay (Home / End).
-  int preset = 0;
   bool trace_post = false;  // [Debug] TracePost: GPU time of the post passes in the log.
   // [Debug] InterpVerify (M17): 1 = replay the tick's world draws at its own camera and diff with the
   // engine's scene; 2 = replay at the previous tick's camera and diff with the previous engine scene.
@@ -286,15 +283,13 @@ struct Config {
   int resource_spin_us = 200;
 
   bool overlay = false;       // Frame-time overlay visible at start.
-  // Hotkey codes (overlay, preset, post toggle, screenshot, dump): VK | Shift 0x100 | Alt 0x200 |
+  // Hotkey codes (overlay, post toggle, screenshot, dump): VK | Shift 0x100 | Alt 0x200 |
   // Ctrl 0x400, the game's keymap form; held with exactly those modifiers (core/hotkey.h). Set by the
   // launcher's Controls tab, which keeps them off the game's bindings.
-  // [Overlay] ToggleKey (Insert): off -> frame stats -> stats + graphics preset.
+  // [Overlay] ToggleKey (Shift+Insert): frame stats on / off.
   // Defaults use Shift (user 2026-11-30): Shift+Insert/Home/End/Scroll Lock/Pause are bound in
   // neither game keymap, while Ctrl+Insert/Home/End are the game's zoom_reset/camera_in/camera_out.
   int overlay_key = 0x12d;  // Shift+Insert
-  int preset_prev_key = 0x124;  // [Overlay] PresetPrevKey (Shift+Home), while the preset line is shown.
-  int preset_next_key = 0x123;  // [Overlay] PresetNextKey (Shift+End).
   int screenshot_key = 0x191;  // [Debug] ScreenshotKey (Shift+Scroll Lock): full-monitor capture to u9r_shots.
   int frame_dump_key = 0;  // [Debug] FrameDumpKey: log every draw batch of the next frame (0x6D = keypad -); off.
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
@@ -352,8 +347,6 @@ struct Config {
 
 // Loads u9revival.ini from the game directory; missing keys keep defaults.
 const Config& config();
-void set_post_preset(int preset);  // Writes [Post] Preset to the INI and reloads the [Post] values.
-const char* preset_name(int preset);
 void reload_post_config();  // Re-reads the [Post] tuning values (fog/SSAO numbers) from the INI.
 
 } // namespace u9r

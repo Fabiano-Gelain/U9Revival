@@ -2097,22 +2097,9 @@ void Renderer::swap() {
   }
   post_poll_key();
   bool key = key_down_in_game(config().overlay_key);
-  if (key && !overlay_key_down_) overlay_mode_ = (overlay_mode_ + 1) % 3;
+  if (key && !overlay_key_down_) overlay_mode_ = (overlay_mode_ + 1) % 2;
   overlay_key_down_ = key;
-  if (overlay_mode_ == 2) {
-    const bool prev = key_down_in_game(config().preset_prev_key), next = key_down_in_game(config().preset_next_key);
-    const int step = (prev && !preset_prev_down_) ? -1 : (next && !preset_next_down_) ? 1 : 0;
-    if (step) {
-      set_post_preset((config().preset + step + 4) % 4);
-      post_sync_fog();
-      U9R_LOG("post: preset %s (hotkey)", preset_name(config().preset));
-    }
-    preset_prev_down_ = prev;
-    preset_next_down_ = next;
-  }
   const bool overlay_on = overlay_mode_ != 0;
-  char preset_line[48] = {};
-  if (overlay_mode_ == 2) std::snprintf(preset_line, sizeof(preset_line), "GRAPHICS %s  HOME-END", preset_name(config().preset));
   // TracePops stamps the number of the frame just drawn (the one pop_trace rows carry).
   const int64_t stamp = pop_trace::enabled() ? int64_t(frame_index_) - 1 : -1;
   if ((overlay_on || stamp >= 0) && overlay_ready_) {
@@ -2120,7 +2107,7 @@ void Renderer::swap() {
     Com<ID3D11Texture2D> bb;
     if (SUCCEEDED(swapchain_->GetBuffer(0, IID_PPV_ARGS(&bb))) && bb) {
       bb->GetDesc(&bd);
-      overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on, stamp, preset_line);
+      overlay_.draw(ctx_.Get(), bd.Width, bd.Height, overlay_on, stamp, nullptr);
     }
     pipeline_bound_ = false;  // The overlay sets its own blend state, so cached bindings are stale.
   }

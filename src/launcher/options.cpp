@@ -5,48 +5,42 @@
 #include <cwchar>
 
 namespace u9r::launcher {
-
-const wchar_t* const kPresetNames[4] = {L"Custom", L"Low", L"Medium", L"High"};
-
 namespace {
 
 using K = Kind;
 
 // Effects are on/off only: switching one on writes its release strength (or the hand-set one it had).
 std::vector<Option> g_options = {
-    {kGraphics, L"Post", L"Preset", "Graphics preset", "", K::Choice, L"High",
-     {{"Custom", L"Custom"}, {"Low", L"Low"}, {"Medium", L"Medium"}, {"High", L"High"}}},
-    // Options.ini sliders stop at Far 8000 / Middle 4000 (RE_NOTES "Options screen detail sliders"):
-    // beyond that the engine streams and simulates a world it was not designed for.
-    {kGraphics, L"World", L"DrawDistance", "Draw distance",
-     "How far the landscape is drawn. Original uses the game's own setting. Extreme is the maximum the engine "
-     "supports without changing how the game behaves.",
-     K::Choice, L"8000", {{"Original", L"0"}, {"Long", L"5000"}, {"Extreme", L"8000"}}},
-
-    {kImage, L"Graphics", L"MSAA", "Anti-aliasing", "Smooths jagged edges. 4x is a good balance.", K::Choice, L"4",
-     {{"Off", L"1"}, {"2x", L"2"}, {"4x", L"4"}, {"8x", L"8"}}},
-    {kImage, L"Graphics", L"Taa", "Temporal anti-aliasing",
-     "Calms the shimmer of foliage, fences and thin detail that MSAA cannot reach.", K::Toggle, L"1"},
-    {kImage, L"Graphics", L"InternalScale", "Internal resolution",
+    // Display tab.
+    {kScreen, L"Graphics", L"InternalScale", "Internal resolution",
      "Renders at a multiple of your screen resolution: the cleanest image, for fast GPUs.", K::Choice, L"1",
      {{"Native", L"1"}, {"2x", L"2"}, {"3x", L"3"}}},
-    {kImage, L"Graphics", L"TaaSharpen", "Sharpness", "Restores the detail temporal anti-aliasing softens. 0 = off.",
-     K::Slider, L"0.5", {}, 0.0f, 1.0f},
-    {kImage, L"Graphics", L"WorldFilter", "Textures",
-     "Sharp: crisp original pixels. Smooth: filtered. Original: the game's blurry look.", K::Choice,
-     L"sharp", {{"Sharp", L"sharp"}, {"Smooth", L"anisotropic"}, {"Original", L"game"}}},
-    {kImage, L"Display", L"VSync", "Vertical sync", "Turn on if you see tearing; leave off on G-Sync / FreeSync.",
+    {kScreen, L"Display", L"VSync", "Vertical sync", "Turn on if you see tearing; leave off on G-Sync / FreeSync.",
      K::Toggle, L"0"},
+    // Options.ini sliders stop at Far 8000 / Middle 4000 (RE_NOTES "Options screen detail sliders"):
+    // beyond that the engine streams and simulates a world it was not designed for.
+    {kDistance, L"World", L"DrawDistance", "Draw distance",
+     "How far the landscape is drawn, in world units. 8000 is the most the engine supports without changing how "
+     "the game plays.",
+     K::Choice, L"8000", {{"Original (game)", L"0"}, {"Long (5000)", L"5000"}, {"Extreme (8000)", L"8000"}}},
+    {kAntiAliasing, L"Graphics", L"MSAA", "Multisampling", "Smooths jagged edges. 4x is a good balance.", K::Choice,
+     L"4", {{"Off", L"1"}, {"2x", L"2"}, {"4x", L"4"}, {"8x", L"8"}}},
+    {kAntiAliasing, L"Graphics", L"Taa", "Temporal anti-aliasing",
+     "Calms the shimmer of foliage, fences and thin detail that multisampling cannot reach.", K::Toggle, L"1"},
+    {kTextures, L"Graphics", L"WorldFilter", "Texture filtering",
+     "Sharp: crisp original pixels. Smooth: filtered. Original: the game's blurry look.", K::Choice, L"sharp",
+     {{"Sharp", L"sharp"}, {"Smooth", L"anisotropic"}, {"Original", L"game"}}},
+    {kTextures, L"Graphics", L"TaaSharpen", "Sharpness", "Restores the detail temporal anti-aliasing softens. 0 = off.",
+     K::Slider, L"0.5", {}, 0.0f, 1.0f},
 
-    // SSAO + SsaoMode are shown as one control (Off / method).
-    {kLighting, L"Post", L"SSAO", "Ambient occlusion", "", K::Toggle, L"1", {}, 0, 1, true},
+    // Effects tab. SSAO + SsaoMode are shown as one control (Off / method).
+    {kLighting, L"Post", L"SSAO", "Ambient occlusion", "", K::Toggle, L"1"},
     {kLighting, L"Post", L"SsaoMode", "Ambient occlusion", "", K::Choice, L"xegtao",
      {{"XeGTAO", L"xegtao"}, {"HBAO+", L"hbao"}, {"GTAO", L"gtao"}}},
     {kLighting, L"Post", L"GlobalIllumination", "Global illumination",
-     "Light bounces off nearby surfaces: sunlit ground warms the walls beside it.", K::Toggle, L"1.5", {}, 0, 3, true},
+     "Light bounces off nearby surfaces: sunlit ground warms the walls beside it.", K::Toggle, L"1.5", {}, 0, 3},
     {kLighting, L"Post", L"ActorShadows", "Character shadows",
      "Real sun shadows for characters instead of the round blob.", K::Toggle, L"0.7"},
-
     {kLighting, L"Post", L"Fog", "Height fog", "Fog settles in valleys and hides the edge of the world.", K::Toggle,
      L"1"},
     {kLighting, L"Post", L"Scattering", "Distance haze", "Sunlit haze over the far landscape.", K::Toggle, L"0.4"},
@@ -54,45 +48,25 @@ std::vector<Option> g_options = {
      L"0.6"},
     {kLighting, L"Post", L"Bloom", "Bloom", "A soft glow around bright lights and sky.", K::Toggle, L"0.6"},
 
-    {kWater, L"Post", L"Reflections", "Reflections", "Water reflects the landscape and sky around it.", K::Toggle, L"1",
-     {}, 0, 1, true},
+    {kWater, L"Post", L"Reflections", "Reflections", "Water reflects the landscape and sky around it.", K::Toggle, L"1"},
     {kWater, L"Post", L"PlanarReflections", "Mirror reflections",
      "The nearest water also reflects what is off screen, like an exact mirror.", K::Toggle, L"1"},
     {kWater, L"Post", L"UnderwaterCaustics", "Caustics", "Rippling sunlight patterns on the ground under water.",
-     K::Toggle, L"1", {}, 0, 1, true},
+     K::Toggle, L"1"},
     {kWater, L"Post", L"UnderwaterShafts", "Underwater light", "Beams of sunlight through the surface while diving.",
-     K::Toggle, L"1", {}, 0, 1, true},
+     K::Toggle, L"1"},
     {kWater, L"Post", L"WaterRipples", "Wading ripples", "Rings on the water where characters wade or swim.",
      K::Toggle, L"1"},
     {kWater, L"Post", L"RainRipples", "Rain on water", "Raindrop rings while it rains, rougher waves in storms.",
      K::Toggle, L"1"},
 
-    {kWorld, L"World", L"FadeInMs", "Object fade-in", "Objects coming into view fade in instead of popping up.",
-     K::Toggle, L"300"},
-    {kWorld, L"Post", L"JournalLive", "Live world in books",
-     "Open books and the map show the live world behind them, softly blurred, instead of a frozen picture.", K::Toggle, L"1"},
-    {kWorld, L"Game", L"CommunityPatch", "Community patch 1.19h",
-     "Forgotten World's quest and music fixes. Some (runes and sigils, Mariah and Jaana) need a new game.",
-     K::Toggle, L"1"},
+    // The blur behind open books and the map (0 = no blur, the slight darkening stays).
+    {kBooks, L"Post", L"JournalBlur", "Depth of field",
+     "Open books and the map blur the world behind them, like a camera focused on the page.", K::Toggle, L"5"},
 
-    // Not shown: set by the preset and written so a later Custom continues from it.
-    {kHidden, L"Post", L"SsaoHalfRes", "", "", K::Toggle, L"0", {}, 0, 1, true},
-};
-
-// Mirrors apply_preset in src/core/config.cpp (the DLL applies it again at startup).
-struct PresetValue {
-  const wchar_t* key;
-  const wchar_t* low;
-  const wchar_t* medium;
-  const wchar_t* high;
-};
-const PresetValue kPresetValues[] = {
-    {L"SSAO", L"0", L"1", L"1"},
-    {L"SsaoHalfRes", L"1", L"1", L"0"},
-    {L"GlobalIllumination", L"0", L"0", L"1.5"},
-    {L"Reflections", L"0", L"1", L"1"},
-    {L"UnderwaterCaustics", L"0", L"1", L"1"},
-    {L"UnderwaterShafts", L"0", L"1", L"1"},
+    // Not shown, always on by default in the INI (user 2026-12-01): the game and engine fixes (community
+    // patch 1.19h, NpcPlacementFix, InteriorFollowsAvatar; switching one off can break quests or the
+    // game), object fade-in (FadeInMs) and the live world behind books (JournalLive).
 };
 
 bool same(const std::wstring& a, const std::wstring& b) {
@@ -102,6 +76,31 @@ bool same(const std::wstring& a, const std::wstring& b) {
   wchar_t* eb = nullptr;
   const double da = wcstod(a.c_str(), &ea), db = wcstod(b.c_str(), &eb);
   return ea != a.c_str() && eb != b.c_str() && *ea == 0 && *eb == 0 && da == db;
+}
+
+// Graphics presets were removed (M22). An INI still naming one gets that preset's values written into
+// the keys it controlled and the key deleted, as the DLL does at startup (config.cpp migrate_preset),
+// so the image does not change.
+void migrate_preset(const std::wstring& ini) {
+  wchar_t buf[32];
+  GetPrivateProfileStringW(L"Post", L"Preset", L"", buf, 32, ini.c_str());
+  if (!buf[0]) return;
+  int p = 0;
+  const wchar_t* names[] = {L"Custom", L"Low", L"Medium", L"High"};
+  for (int i = 0; i < 4; ++i)
+    if (_wcsicmp(buf, names[i]) == 0) p = i;
+  if (buf[0] >= L'0' && buf[0] <= L'3' && !buf[1]) p = buf[0] - L'0';
+  if (p > 0) {
+    const bool low = p == 1, high = p == 3;
+    const wchar_t* path = ini.c_str();
+    WritePrivateProfileStringW(L"Post", L"SSAO", low ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"SsaoHalfRes", high ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"GlobalIllumination", high ? L"1.5" : L"0", path);
+    WritePrivateProfileStringW(L"Post", L"Reflections", low ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"UnderwaterCaustics", low ? L"0" : L"1", path);
+    WritePrivateProfileStringW(L"Post", L"UnderwaterShafts", low ? L"0" : L"1", path);
+  }
+  WritePrivateProfileStringW(L"Post", L"Preset", nullptr, ini.c_str());
 }
 
 }  // namespace
@@ -114,39 +113,15 @@ Option* find(const wchar_t* key) {
   return nullptr;
 }
 
-int preset_index() {
-  const std::wstring& v = find(L"Preset")->value;
-  for (int i = 0; i < 4; ++i)
-    if (_wcsicmp(v.c_str(), kPresetNames[i]) == 0) return i;
-  if (v.size() == 1 && v[0] >= L'0' && v[0] <= L'3') return v[0] - L'0';
-  return 0;
-}
-
-void set_preset(int index) {
-  find(L"Preset")->value = kPresetNames[index];
-  if (index == 0) return;
-  for (const PresetValue& p : kPresetValues) {
-    Option* o = find(p.key);
-    o->value = index == 1 ? p.low : index == 2 ? p.medium : p.high;
-    if (o->kind == Kind::Toggle && o->value != L"0") o->on_value = o->value;
-  }
-}
-
-void on_edited(const Option& o) {
-  if (o.preset && preset_index() != 0) find(L"Preset")->value = kPresetNames[0];
-}
-
 void load(const std::wstring& ini) {
+  migrate_preset(ini);
   for (Option& o : g_options) {
     wchar_t buf[256];
     GetPrivateProfileStringW(o.ini_section, o.key, o.release, buf, 256, ini.c_str());
-    o.value = o.ini = buf;
+    o.value = o.ini = o.loaded = buf;
     // A strength switched on keeps its hand-set amount; off -> on restores the release amount.
     o.on_value = o.value != L"0" ? o.value : (wcscmp(o.release, L"0") != 0 ? o.release : L"1");
   }
-  // Show what the game will actually use: a named preset overrides its keys at startup.
-  if (const int p = preset_index(); p != 0) set_preset(p);
-  for (Option& o : g_options) o.loaded = o.value;
 }
 
 void save(const std::wstring& ini) {
@@ -169,7 +144,6 @@ void reset_to_release() {
     o.value = o.release;
     if (o.kind == Kind::Toggle && o.value != L"0") o.on_value = o.value;
   }
-  set_preset(preset_index());
 }
 
 bool dirty() {
