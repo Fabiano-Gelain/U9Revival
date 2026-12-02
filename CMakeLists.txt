@@ -87,6 +87,8 @@ add_library(glide2x SHARED
   src/glide2x/actor_height.cpp
   src/glide2x/npc_placement.cpp
   src/glide2x/shader_cache.cpp
+  src/glide2x/space_trace.cpp
+  src/glide2x/interior_view.cpp
   src/glide2x/bench.cpp
   src/glide2x/collision_fast.cpp
   src/glide2x/sound_pump.cpp

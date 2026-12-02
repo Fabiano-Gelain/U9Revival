@@ -343,6 +343,9 @@ struct Config {
   bool verify_collision = false;  // [Debug] VerifyCollision: CollisionShortcut checked against the stock swap (collision_fast.cpp).
   bool verify_mesh_path = false;  // Draw meshes the original way and log how the fast path would differ.
   double trace_interval_s = 5.0;
+  // [World] InteriorFollowsAvatar: the Avatar's room is drawn while the camera is near him (interior_view.cpp).
+  bool interior_follows_avatar = true;
+  bool trace_spaces = false;  // [Debug] TraceSpaces: interior objects near the camera culled by the portal test (space_trace.cpp).
   int trace_startup_s = 0;  // [Debug] TraceStartup: sample the main thread for the first N s (frame_trace.cpp).
   int trace_sample_after_ms = 20;  // TraceFrames stack samples once a frame is this old; 0 = every frame.
 };

@@ -202,6 +202,8 @@ Config load() {
   c.trace_lighting = GetPrivateProfileIntW(L"Debug", L"TraceLighting", c.trace_lighting, path) != 0;
   c.trace_interval_s = GetPrivateProfileIntW(L"Debug", L"TraceIntervalSeconds", 5, path);
   if (c.trace_interval_s < 1) c.trace_interval_s = 1;
+  c.interior_follows_avatar = GetPrivateProfileIntW(L"World", L"InteriorFollowsAvatar", c.interior_follows_avatar, path) != 0;
+  c.trace_spaces = GetPrivateProfileIntW(L"Debug", L"TraceSpaces", 0, path) != 0;
   c.trace_startup_s = std::clamp(int(GetPrivateProfileIntW(L"Debug", L"TraceStartup", 0, path)), 0, 300);
   c.trace_sample_after_ms = std::max(0, int(GetPrivateProfileIntW(L"Debug", L"TraceSampleAfterMs", 20, path)));
 

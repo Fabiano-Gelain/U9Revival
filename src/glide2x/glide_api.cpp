@@ -16,6 +16,7 @@
 #include "glide2x/frame_trace.h"
 #include "glide2x/actor_check.h"
 #include "glide2x/actor_height.h"
+#include "glide2x/space_trace.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/memory_log.h"
 #include "glide2x/renderer.h"
@@ -140,6 +141,7 @@ static void __stdcall impl_grBufferSwap(int) {
   u9r::draw_distance::log_guards(false);
   u9r::actor_check::frame();
   u9r::actor_height::frame();
+  u9r::space_trace::frame();
   u9r::memory_log::frame();
   u9r::strafe::trace_conversation();
   u9r::camera::trace_cursor();

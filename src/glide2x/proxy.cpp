@@ -1,4 +1,4 @@
-﻿#include "glide2x/proxy.h"
+#include "glide2x/proxy.h"
 
 #include <windows.h>
 
@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "glide2x/actor_check.h"
 #include "glide2x/actor_height.h"
+#include "glide2x/space_trace.h"
 #include "glide2x/camera_patch.h"
 #include "glide2x/draw_distance.h"
 #include "glide2x/memory_log.h"
@@ -182,6 +183,7 @@ void __stdcall buffer_swap_hook(int swap_interval) {
   draw_distance::log_guards(false);
   actor_check::frame();
   actor_height::frame();
+  space_trace::frame();
   memory_log::frame();
   strafe::trace_conversation();
   camera::trace_cursor();

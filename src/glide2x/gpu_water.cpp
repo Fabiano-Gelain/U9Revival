@@ -98,21 +98,10 @@ uint64_t g_stat_gpu = 0, g_stat_engine = 0, g_stat_uploads = 0, g_stat_lost = 0;
 uint64_t g_why[8] = {};
 // Engine-path water time per reason (QPC ticks) in the 5 s window, and the worst frame's total.
 int64_t g_why_q[8] = {}, g_frame_engine_q = 0, g_max_frame_engine_q = 0;
-// Portal test 0x53c7c0 thiscall(spaces, obj): objects in an interior space (obj +0x1c != -1) that
-// pass it, and all tested, per 5 s; worst frame's interior count.
-using PortalFn = int(__fastcall*)(void* spaces, void*, const uint8_t* obj);
-PortalFn orig_portal;
+// Portal test 0x53c7c0 (hooked by interior_view.cpp, which reports here): objects in an interior space
+// (obj +0x1c != -1) that pass it, and all tested, per 5 s; worst frame's interior count.
 uint64_t g_portal_tested = 0, g_portal_interior = 0, g_portal_interior_drawn = 0;
 uint32_t g_frame_interior = 0, g_max_frame_interior = 0;
-int __fastcall hk_portal(void* spaces, void* edx, const uint8_t* obj) {
-  const int r = orig_portal(spaces, edx, obj);
-  ++g_portal_tested;
-  if (at<int32_t>(obj, 0x1c) != -1) {
-    ++g_portal_interior;
-    if (r) ++g_portal_interior_drawn, ++g_frame_interior;
-  }
-  return r;
-}
 DWORD g_last_log = 0;
 
 void poll_toggle_key() {
@@ -780,6 +769,14 @@ uint64_t __fastcall draw_objects(void* cam, void* edx) {
 
 }  // namespace
 
+void note_portal(const uint8_t* obj, int drawn) {
+  ++g_portal_tested;
+  if (at<int32_t>(obj, 0x1c) != -1) {
+    ++g_portal_interior;
+    if (drawn) ++g_portal_interior_drawn, ++g_frame_interior;
+  }
+}
+
 void install() {
   const Config& cfg = config();
   if ((!cfg.gpu_water && !cfg.gpu_water_key && !cfg.trace_world_gpu) || !cfg.use_d3d11) return;
@@ -787,8 +784,6 @@ void install() {
   g_slots.resize(kSlots);
   static const uint8_t k_water[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x20, 0x02, 0x00, 0x00};
   if (!hook::install(0x560680, k_water, &hk_water, &orig_water, "water pass (0x560680)")) return;
-  static const uint8_t k_portal[] = {0x8a, 0x91, 0x0c, 0x00, 0x01, 0x00};
-  hook::install(0x53c7c0, k_portal, &hk_portal, &orig_portal, "portal test (0x53c7c0)");
   // Chains whatever is in the camera vtable's DrawObjects slot: 0x55fb40 or object_fade's wrapper
   // (inside this DLL); anything else means another u9.exe build.
   g_prev_draw_objects = *reinterpret_cast<DrawObjectsFn*>(uintptr_t(kDrawObjectsSlot));
