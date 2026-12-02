@@ -3,6 +3,7 @@
 #include "core/config.h"
 #include "core/crash_log.h"
 #include "core/log.h"
+#include "core/version.h"
 #include "glide2x/activation_budget.h"
 #include "glide2x/actor_height.h"
 #include "glide2x/camera_patch.h"
@@ -45,7 +46,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         // PE timestamp: tools/logcheck.py symbolizes faults only when it matches the build's PDB.
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(module) + dos->e_lfanew);
-        U9R_LOG("U9 Revival glide2x loaded (build %08lx, trace=%d)", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp),
+        U9R_LOG("U9 Revival " U9R_VERSION " glide2x loaded (build %08lx, trace=%d)", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp),
                 u9r::config().trace_glide);
       }
       u9r::actor_height::install();

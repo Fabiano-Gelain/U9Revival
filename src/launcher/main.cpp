@@ -23,6 +23,7 @@
 #include "launcher/art.h"
 #include "launcher/keymap.h"
 #include "launcher/options.h"
+#include "core/version.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -110,11 +111,13 @@ void check_install() {
     const char* fix;
   };
   const File files[] = {
-      {L"glide2x.dll", "Copy glide2x.dll from the U9 Revival package."},
+      {L"glide2x.dll",
+       "Extract the whole U9 Revival package into the game folder and start U9Revival.exe again: it installs "
+       "u9revival\\glide2x.dll as glide2x.dll."},
       {L"glide2x_nglide.dll",
-       "The game's own glide2x.dll (nGlide), renamed. Rename it before copying U9 Revival's glide2x.dll; if it "
-       "was overwritten, Steam > Properties > Installed Files > Verify brings it back (rename it, then copy U9 "
-       "Revival's glide2x.dll again)."},
+       "The game's own glide2x.dll (nGlide), which the launcher keeps under this name. If it is gone, restore the "
+       "game's files (Steam: Properties > Installed Files > Verify; GOG Galaxy: Manage installation > Verify / "
+       "Repair), then start U9Revival.exe again."},
       {L"u9revival_boot.dll", "Copy u9revival_boot.dll from the U9 Revival package."},
       {L"GFSDK_SSAO_D3D11.win32.dll", "Copy GFSDK_SSAO_D3D11.win32.dll from the U9 Revival package."},
       {L"u9revival\\patch-1.19h\\static\\triggers.flx", "Copy the u9revival folder from the U9 Revival package."},
@@ -122,6 +125,63 @@ void check_install() {
   g_missing.clear();
   for (const File& f : files)
     if (!exists(g_dir + f.path)) g_missing.push_back({f.path, f.fix});
+}
+
+std::vector<char> read_file(const std::wstring& path) {
+  std::vector<char> data;
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return data;
+  LARGE_INTEGER size{};
+  DWORD got = 0;
+  if (GetFileSizeEx(f, &size) && size.QuadPart < (64 << 20)) {
+    data.resize(size_t(size.QuadPart));
+    if (!ReadFile(f, data.data(), DWORD(data.size()), &got, nullptr) || got != data.size()) data.clear();
+  }
+  CloseHandle(f);
+  return data;
+}
+
+bool contains(const std::vector<char>& data, const char* text) {
+  return std::search(data.begin(), data.end(), text, text + strlen(text)) != data.end();
+}
+
+ULONGLONG write_time(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA a{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return 0;
+  return (ULONGLONG(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
+}
+
+// The package ships the renderer as u9revival\glide2x.dll, so extracting the zip into the game folder
+// can never overwrite the game's nGlide. The launcher puts it in place and keeps nGlide as
+// glide2x_nglide.dll (the renderer's passthrough, [Glide] RealDll). A glide2x.dll is ours when it holds
+// the "U9 Revival" log text (dllmain.cpp; "U9 Remaster" before the rename); an unknown one is renamed,
+// never deleted. Ours is replaced only by a newer file, so a build from tools\deploy.ps1 stays.
+std::string install_renderer() {
+  const std::wstring src = g_dir + L"u9revival\\glide2x.dll", dst = g_dir + L"glide2x.dll",
+                     nglide = g_dir + L"glide2x_nglide.dll";
+  if (!exists(src)) return {};
+  const std::vector<char> ours = read_file(src);
+  std::string done = "U9 Revival renderer installed.";
+  if (exists(dst)) {
+    const std::vector<char> cur = read_file(dst);
+    if (cur == ours) return {};
+    if (contains(cur, "U9 Revival") || contains(cur, "U9 Remaster")) {
+      if (write_time(dst) >= write_time(src)) return {};
+      done = "U9 Revival renderer updated.";
+    } else if (!exists(nglide)) {
+      if (!MoveFileW(dst.c_str(), nglide.c_str())) return "!Could not rename the game's glide2x.dll to glide2x_nglide.dll.";
+      done = "U9 Revival renderer installed; the game's nGlide is kept as glide2x_nglide.dll.";
+    } else if (cur != read_file(nglide)) {
+      // Not ours and not the nGlide already kept (another wrapper): keep it under a name of its own.
+      if (!MoveFileW(dst.c_str(), (g_dir + L"glide2x_replaced.dll").c_str()))
+        return "!glide2x.dll is not U9 Revival's or nGlide, and glide2x_replaced.dll already exists. Move one "
+               "of them out of the game folder.";
+      done = "U9 Revival renderer installed; the previous glide2x.dll is kept as glide2x_replaced.dll.";
+    }
+    // else: the game's file check put nGlide back over ours; its renamed copy already exists.
+  }
+  if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) return "!Could not copy u9revival\\glide2x.dll to glide2x.dll.";
+  return done;
 }
 
 // The only problem the launcher can repair: nGlide missing while tools\deploy.ps1's backup of it exists.
@@ -866,6 +926,8 @@ void view_about() {
             "removing the files restores the original game.",
             kText);
   ImGui::Dummy(ImVec2(0, px(4)));
+  ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kDim), "Version " U9R_VERSION);
+  ImGui::SameLine(0, px(18));
   const std::string url = utf8(kProjectUrl).substr(8);  // shown without "https://"
   link(url.c_str(), kProjectUrl, g_font.body);
 
@@ -1266,11 +1328,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   if (wcsstr(cmdline, L"--make-laa")) return make_game_copy() ? 0 : 1;
   // One-time migration from the pre-rename name (U9Remaster); fails harmlessly once done.
   MoveFileW((g_dir + L"u9remaster.ini").c_str(), g_ini.c_str());
+  // The commented default INI ships inside u9revival\ so that extracting an update never overwrites the
+  // user's settings; it is copied only when there is no u9revival.ini yet.
+  CopyFileW((g_dir + L"u9revival\\u9revival.default.ini").c_str(), g_ini.c_str(), TRUE);
   load(g_ini);
   {  // The game window goes borderless on the primary monitor (renderer.cpp create_targets).
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
     set_screen_size(int(mi.rcMonitor.right - mi.rcMonitor.left), int(mi.rcMonitor.bottom - mi.rcMonitor.top));
+  }
+  const std::string installed = install_renderer();
+  if (!installed.empty() && installed[0] == '!') {
+    const std::wstring text = std::wstring(installed.begin() + 1, installed.end());
+    MessageBoxW(nullptr, text.c_str(), L"U9 Revival", MB_OK | MB_ICONWARNING);
+  } else if (!installed.empty()) {
+    g_key_status = installed;  // footer message; ImGui's clock starts at 0 when the window opens
+    g_key_status_at = 0.0;
+    g_key_ok = true;
   }
   check_install();
   keys::load(g_dir, g_options, g_ini);

@@ -17,6 +17,7 @@ M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw
 - [x] No graphics presets: every effect has its own key; an old INI's `Preset` is converted once into the individual keys (DLL and launcher) so the image does not change
 - [x] Key remapping: 24 main game commands in `u9revival.kmp` (selected in `Options.ini`, the game's keymaps untouched), an extra key per belt slot, U9 Revival hotkeys with modifiers, conflict checks
 - [x] Play: sets Glide in `Options.ini`, builds and starts `u9_laa.exe` (large-address-aware copy of u9.exe, importing `u9revival_boot.dll`), gives the game the focus and waits so Steam counts play time
+- [x] Install by extracting the zip: renderer and default INI ship in `u9revival\`, the launcher installs the renderer (keeps nGlide as `glide2x_nglide.dll`) and creates the INI only when missing; version `U9R_VERSION` (0.8 beta) in About, log and zip name
 - [x] Project renamed U9 Revival (one-time migration of the old `u9remaster.ini`)
 
 ## Renderer and presentation

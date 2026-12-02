@@ -100,14 +100,15 @@ No game file is modified on disk.
 
 ## Install
 
-1. Open the game folder (Steam: `Steam\steamapps\common\Ultima IX`).
-2. Rename the game's `glide2x.dll` (nGlide) to `glide2x_nglide.dll`. Keep it: `[Glide] Renderer=passthrough`
-   uses it, and it is your way back.
-3. Copy `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9revival_boot.dll`,
-   `u9revival.ini` and the `u9revival` folder from this package into the game folder.
-4. Run `U9Revival.exe`: pick the options and press Play. It also sets `Game Rasterizer=3` (Glide) in
-   the game's `Options.ini`.
-5. Always start the game through the launcher. Play starts `u9_laa.exe`, a copy of `u9.exe` that the
+1. Open the game folder (Steam: `Steam\steamapps\common\Ultima IX`; GOG: the folder you installed to).
+2. Extract the whole zip into it (the zip's top level goes next to `u9.exe`). Nothing in it replaces a
+   game file: the renderer and the default settings wait inside the `u9revival` folder.
+3. Run `U9Revival.exe`. On its first start it installs the renderer: the game's `glide2x.dll` (nGlide) is
+   kept as `glide2x_nglide.dll` (`[Glide] Renderer=passthrough` uses it, and it is your way back) and
+   `u9revival\glide2x.dll` takes its place; `u9revival.ini` is created from
+   `u9revival\u9revival.default.ini`. The footer then says "Installation OK". Pick the options and press
+   Play; it also sets `Game Rasterizer=3` (Glide) in the game's `Options.ini`.
+4. Always start the game through the launcher. Play starts `u9_laa.exe`, a copy of `u9.exe` that the
    launcher creates with the large-address-aware flag set (4 GB of address space instead of 2 GB; the
    original `u9.exe` is never modified). Started directly, `u9.exe` can run out of address space and
    crash when a movie starts. Steam: Library > Ultima IX > Properties > Launch Options:
@@ -115,8 +116,14 @@ No game file is modified on disk.
    path to your game folder). Steam then starts the launcher, which stays running until the game
    exits, so play time is still counted.
 
-Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `u9revival_boot.dll`, `u9_laa.exe`, `u9revival.ini` and the `u9revival` folder, and rename
-`glide2x_nglide.dll` back to `glide2x.dll`. Saved games are compatible both ways.
+Update: extract the new zip over the old files and run `U9Revival.exe`; it installs the newer renderer
+and keeps your `u9revival.ini`.
+
+Uninstall: delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`, `U9Revival_README.md`,
+`u9revival_boot.dll`, `u9_laa.exe`, `u9revival.ini`, the `licenses` and `u9revival` folders, and rename
+`glide2x_nglide.dll` back to `glide2x.dll`. Saved games are compatible both ways. If `glide2x_nglide.dll`
+was lost, the game's file check brings nGlide back (Steam: Properties > Installed Files > Verify; GOG
+Galaxy: Manage installation > Verify / Repair).
 
 Upgrading from U9Remaster (the earlier name): your `u9remaster.ini` is renamed to `u9revival.ini` on the
 first start. Delete the old `U9Launcher.exe` and point the Steam launch option at `U9Revival.exe`.

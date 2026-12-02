@@ -9,6 +9,14 @@ every run at the end of this file.
 1. `tools\check.ps1 -Deploy` passes (build, shaders, static checks).
 2. Set `[Debug] VerifyCollision=1` and `VerifyMeshPath=1` for the first session only.
 
+## Package install (clean game folder)
+
+1. `tools\package.ps1`; the zip name carries `U9R_VERSION` (`src/core/version.h`), updated for the release.
+2. Restore the game folder to stock first (`tools\deploy.ps1 -Restore`, then delete U9 Revival's files),
+   extract the zip into it and start `U9Revival.exe`: footer "U9 Revival renderer installed; the game's
+   nGlide is kept as glide2x_nglide.dll", then "Installation OK"; `u9revival.ini` created; About shows the
+   version; the log's first line names it.
+
 ## Session 1: verification (about 20 min)
 
 | Place / action | Check |

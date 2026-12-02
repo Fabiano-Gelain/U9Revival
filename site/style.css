@@ -184,3 +184,4 @@ footer .ok { color: var(--ok); }
   h2 { font-size: 25px; }
   main section { padding-top: 48px; }
 }
+.gallery.three { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
