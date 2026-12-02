@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U9 Revival</title>
+<meta name="description" content="A drop-in modernization of Ultima IX: Ascension that preserves the original game: Direct3D 11 renderer, widescreen, new lighting and water, a steady 60 fps and engine fixes. No game file is modified.">
+<meta property="og:title" content="U9 Revival — Ultima IX: Ascension, preserved">
+<meta property="og:description" content="Direct3D 11 renderer, widescreen, new lighting and water, a steady 60 fps and engine fixes for the Steam and GOG releases. No game file is modified.">
+<meta property="og:image" content="img/hero.jpg">
+<link rel="icon" href="img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="in">
+    <a class="logo" href="#top" aria-label="U9 Revival"><img src="img/title.png" alt="U9 Revival" width="1220" height="220"></a>
+    <nav>
+      <a href="#idea">The idea</a>
+      <a href="#visuals">Visuals</a>
+      <a href="#play">Gameplay</a>
+      <a href="#fixes">Fixes</a>
+      <a href="#launcher">Launcher</a>
+      <a href="#install">Install</a>
+      <a href="#next">Roadmap</a>
+      <a href="#credits">Credits</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero" id="top">
+  <img src="img/hero.jpg" alt="The Avatar on a sunny beach by a boardwalk and wooden houses, under a cloudy sky" width="2000" height="945">
+  <div class="copy">
+    <img class="title" src="img/title.png" alt="U9 Revival" width="1220" height="220">
+    <p class="tag">Ultima IX: Ascension, preserved and gently restored. A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases, with the game left exactly as it was made. <span class="badge">Beta 0.8</span></p>
+    <div class="buttons">
+      <a class="btn gold" href="https://github.com/Fabiano-Gelain/U9Revival/releases">Download beta 0.8</a>
+      <a class="btn" href="https://github.com/Fabiano-Gelain/U9Revival">Source on GitHub</a>
+    </div>
+  </div>
+</div>
+
+<main>
+
+<section id="idea">
+  <h2>Preserve first, improve with care</h2>
+  <p class="lead">Ultima IX has a world worth seeing again, but on a modern PC it runs through a Glide wrapper at 4:3, stutters, and carries bugs it shipped with in 1999. U9 Revival is a drop-in layer that fixes that without turning it into a different game.</p>
+  <div class="principles">
+    <div>
+      <h3>Nothing on disk changes</h3>
+      <p>U9 Revival is a replacement <code>glide2x.dll</code> and a launcher. No game file is modified or distributed; patches are applied in memory. Remove the files and the original game is back. Saved games work in both directions.</p>
+    </div>
+    <div>
+      <h3>The game's look, not a new one</h3>
+      <p>The original textures stay crisp, the art direction and the baked lighting stay. Effects add what the 1999 hardware could not draw (light that bounces, water you can see into, shadows under characters) and every one of them can be switched off.</p>
+    </div>
+    <div>
+      <h3>The engine's world, untouched</h3>
+      <p>The engine still decides which world cells exist and when they load. U9 Revival only keeps recently seen cells a little longer and spreads unloads over several frames. Changes that would alter the fundamental cell streaming were left out on purpose, so the world behaves as it always has.</p>
+    </div>
+  </div>
+  <div class="note"><b>Why the draw distance stops at 8000.</b> That is the game's own maximum. Beyond it the engine streams and simulates a world it was never built for: at 20000, characters outside the loaded world crashed the game. U9 Revival goes as far as the engine was designed to go, with full detail and no popping, and no further.</div>
+  <p>Every replacement of an engine routine is exact: it was checked against the original code, result for result, before it shipped. Every engine patch first verifies the original bytes of the 1.19 <code>u9.exe</code> and switches itself off on any other build.</p>
+</section>
+
+<section id="visuals">
+  <h2>What it looks like now</h2>
+  <p class="lead">All screenshots are from the current beta at 2560x1440, taken in the game with U9 Revival's capture key. The HUD and art are the original game's.</p>
+
+  <div class="feature">
+    <figure><img src="img/town.jpg" alt="The Avatar on the grass beside a flowerbed and a house in daylight, casting a soft shadow" loading="lazy" width="1600" height="756"><figcaption>Daylight in town: ambient occlusion, sky light and the Avatar's sun shadow.</figcaption></figure>
+    <div>
+      <h3>Lighting and atmosphere</h3>
+      <ul class="list">
+        <li><b>Ambient occlusion</b> <span>Intel XeGTAO by default, NVIDIA HBAO+ or a built-in GTAO: contact darkening in corners, under eaves and around objects.</span></li>
+        <li><b>Global illumination</b> <span>one bounce of light, sky light, and light from spells and flames, in screen space.</span></li>
+        <li><b>Character sun shadows</b> <span>soft, contact-hardening shadows at the real sun size instead of the round blob (the blob stays at night and under water).</span></li>
+        <li><b>Height fog, distance haze, light shafts, bloom</b> <span>fog that hides the edge of the world, sunlit haze over the far landscape, and a soft glow around bright light.</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="feature flip">
+    <figure><img src="img/beach.jpg" alt="The Avatar on a beach at noon, a pier and clear shallow water on the left" loading="lazy" width="1600" height="756"><figcaption>Clear shallow water over the sand at noon.</figcaption></figure>
+    <div>
+      <h3>Water</h3>
+      <ul class="list">
+        <li><b>A surface you can see into</b> <span>the bed through the water with depth absorption and refraction, Fresnel, mirror and screen-space reflections, and sun glints.</span></li>
+        <li><b>Waves that react</b> <span>a wave simulation around the camera: ripples and wakes where characters wade or swim, raindrops and rougher water in storms.</span></li>
+        <li><b>Under water</b> <span>light absorbed with depth, caustics and light from the rippled surface, the sky window seen from below, bubbles, and characters no longer turned black by the engine.</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="feature">
+    <figure><img src="img/journal.jpg" alt="The Avatar's journal open, with the world still moving behind the book, softly blurred" loading="lazy" width="1600" height="756"><figcaption>The journal over the live world, softly out of focus.</figcaption></figure>
+    <div>
+      <h3>Image and world</h3>
+      <ul class="list">
+        <li><b>Native resolution and widescreen</b> <span>borderless fullscreen, Hor+ (the view widens, the original vertical field of view stays).</span></li>
+        <li><b>Anti-aliasing</b> <span>MSAA up to 8x, temporal AA with sharpening, supersampling, or a lower 3D resolution scaled up with the HUD kept sharp.</span></li>
+        <li><b>Sharp textures</b> <span>the crisp pixels of the original art without shimmering in the distance; smooth or original filtering if preferred.</span></li>
+        <li><b>The engine's full draw distance</b> <span>8000 units with full detail (no LOD switches); objects fade in instead of popping up.</span></li>
+        <li><b>Books and the map over the live world</b> <span>instead of a frozen picture, with an even depth-of-field blur.</span></li>
+        <li><b>Animations at their intended rate</b> <span>fire, spells and water texture animations at 15 fps instead of 12.5.</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Gallery</h3>
+  <div class="gallery">
+    <figure><img src="img/church.jpg" alt="The Avatar on a red carpet before a carved stone church entrance" loading="lazy" width="1600" height="756"><figcaption>A church entrance.</figcaption></figure>
+    <figure><img src="img/museum.jpg" alt="A bright tiled hall with statues, display cases and a large painting" loading="lazy" width="1600" height="756"><figcaption>A hall in Britain.</figcaption></figure>
+    <figure><img src="img/shop.jpg" alt="Inside a wooden shop with banners and an armor display" loading="lazy" width="1600" height="756"><figcaption>An interior keeps its baked lighting.</figcaption></figure>
+    <figure><img src="img/shopkeeper.jpg" alt="The Avatar talking to a shopkeeper in a green robe at a counter" loading="lazy" width="1600" height="756"><figcaption>Talking to a shopkeeper.</figcaption></figure>
+    <figure><img src="img/dialog.jpg" alt="A woman in a blue dress beside a dark stone in a tiled hall" loading="lazy" width="1600" height="756"><figcaption>Dialog camera cuts no longer reload the area.</figcaption></figure>
+    <figure><img src="img/map.jpg" alt="The map of Britain open over the blurred live world" loading="lazy" width="1600" height="756"><figcaption>The map over the live world.</figcaption></figure>
+    <figure><img src="img/path.jpg" alt="A dirt path past a rock and trees toward a gazebo and a stone wall" loading="lazy" width="1600" height="756"><figcaption>Outside the walls of Britain.</figcaption></figure>
+    <figure><img src="img/wall.jpg" alt="A stone wall with an arch over a grassy bank" loading="lazy" width="1600" height="756"><figcaption>Stone, grass and shadow.</figcaption></figure>
+    <figure><img src="img/pass.jpg" alt="The Avatar in a narrow mountain pass under a blue sky with clouds" loading="lazy" width="1600" height="756"><figcaption>A mountain pass.</figcaption></figure>
+    <figure><img src="img/statue.jpg" alt="A statue between carved stones on a cliff over the sea" loading="lazy" width="1600" height="756"><figcaption>A statue over the sea at dusk.</figcaption></figure>
+  </div>
+  <div class="note"><b>Side-by-side comparisons are coming.</b> Before/after pairs from the same place and time of day (the original Glide look against U9 Revival) are being captured from fixed saves for every effect and fix.</div>
+</section>
+
+<section id="play">
+  <h2>Smoother to play</h2>
+  <p class="lead">The same game, the same rules: it just responds and runs the way it should on today's hardware.</p>
+  <div class="cols">
+    <ul class="list">
+      <li><b>A steady 60 fps</b> <span>at the maximum draw distance (99 % of frames under 16.8 ms in the test town): geometry, water and textures live on the GPU and slow engine routines are replaced by exact faster versions.</span></li>
+      <li><b>Fewer hitches</b> <span>world cells unload over several frames, and cells seen in the last 20 seconds are kept, so dialog camera cuts no longer reload the same area (long frames in a church dialog: 17 down to 1).</span></li>
+      <li><b>Fast start</b> <span>a shader cache on disk takes the start to a running world from 18.7 s to 3.7 s after the first launch.</span></li>
+      <li><b>Precise frame timing</b> <span>and smooth mouse look, without the stepping of the original timer.</span></li>
+    </ul>
+    <ul class="list">
+      <li><b>Diagonal movement</b> <span>forward and sidestep together, which the original did not allow.</span></li>
+      <li><b>The whole widescreen works</b> <span>the cursor, the backpack and other panels can be used across the full width; books close from clicks in the side bars.</span></li>
+      <li><b>Key remapping</b> <span>24 main commands, an extra key per belt slot and conflict checks, in the launcher; the game's own keymaps stay untouched.</span></li>
+      <li><b>Interiors in doorways</b> <span>the room the Avatar is in stays drawn while the camera sits in the doorway.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section id="fixes">
+  <h2>Fixes for the game itself</h2>
+  <p class="lead">Long-standing bugs of the 1.19 release, fixed in memory and on by default.</p>
+  <div class="cols">
+    <div>
+      <h3>Community patch 1.19h</h3>
+      <p>The Forgotten World team's unofficial patch is included unchanged and read in place of the original files, only where the installed file is the unmodified 1.19F one (a hand-installed 1.19h or other data mods are left alone):</p>
+      <ul class="list">
+        <li><span>The towns' positive music after shrine cleansings (Minoc/Cove, Valoria, Skara Brae).</span></li>
+        <li><span>The rune and sigil appear near the top of the shrine instead of floating out of reach.</span></li>
+        <li><span>Mariah and Jaana in Moonglow and Yew.</span></li>
+        <li><span>The Moonglow Catacombs can be revisited.</span></li>
+        <li><span>Dermot keeps his pub and cemetery schedule; Vasagralem appears at the first Yew trial.</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Engine fixes</h3>
+      <ul class="list">
+        <li><b>NPC placement</b> <span>characters moved by their daily schedule land on the floor instead of on counters and tables.</span></li>
+        <li><b>Camera shake</b> <span>the random shake caused by far-away creatures is gone.</span></li>
+        <li><b>Crashes</b> <span>from characters without a world object, and the movie crash after long sessions (the launcher starts a large-address-aware copy of <code>u9.exe</code>; the original is untouched).</span></li>
+        <li><b>Characters under water</b> <span>are lit instead of turned black.</span></li>
+        <li><b>Swamp mud</b> <span>stays opaque at every distance.</span></li>
+        <li><b>Problem reports</b> <span>a log, crash minidumps and a lost-device message, and a one-click report zip in the launcher.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="launcher">
+  <h2>The launcher</h2>
+  <p class="lead">Every option in one place, in the colors of the old Ultima leather. It sets up the game correctly (Glide selected, the large-address-aware copy) and stays open so Steam counts play time.</p>
+  <div class="seg" role="tablist">
+    <button role="tab" aria-selected="true" data-shot="0">Display</button>
+    <button role="tab" aria-selected="false" data-shot="1">Effects</button>
+    <button role="tab" aria-selected="false" data-shot="2">Controls</button>
+  </div>
+  <figure class="launcher-shot">
+    <img class="shot" src="img/launcher-display.png" alt="Launcher Display tab: resolution, vertical sync, draw distance, anti-aliasing and texture options" width="1096" height="759">
+    <img class="shot" src="img/launcher-effects.png" alt="Launcher Effects tab: ambient occlusion, global illumination, shadows, fog, haze, light shafts, bloom, water effects and depth of field" width="1096" height="759" hidden>
+    <img class="shot" src="img/launcher-controls.png" alt="Launcher Controls tab: key bindings for the game's commands and belt slots" width="1096" height="759" hidden>
+  </figure>
+</section>
+
+<section id="install">
+  <h2>Install</h2>
+  <p class="lead">Requires the Steam or GOG release of Ultima IX (1.19), Windows 10 or 11 and a Direct3D 11 GPU.</p>
+  <ol class="steps">
+    <li>Download the <a href="https://github.com/Fabiano-Gelain/U9Revival/releases">latest release</a> and extract the zip.</li>
+    <li>In the game folder (Steam: <code>Steam\steamapps\common\Ultima IX</code>), rename the game's <code>glide2x.dll</code> to <code>glide2x_nglide.dll</code>. It stays as the way back.</li>
+    <li>Copy the release files into the game folder.</li>
+    <li>Start <code>U9Revival.exe</code>. On Steam, set it as the launch option so play time is counted. Always start through the launcher.</li>
+  </ol>
+  <p>To uninstall, delete the U9 Revival files and rename <code>glide2x_nglide.dll</code> back to <code>glide2x.dll</code>. The release's <code>README.md</code> has the details and every setting.</p>
+  <div class="note"><b>Beta.</b> Ultrawide screens are untested, menus, HUD and movies keep their 4:3 layout (centered), and a long soak session is still to come. Please report problems with the launcher's <i>Problem report</i> button on the <a href="https://github.com/Fabiano-Gelain/U9Revival/issues">issue tracker</a>.</div>
+</section>
+
+<section id="next">
+  <h2>What comes next</h2>
+  <div class="cols">
+    <div>
+      <h3>Planned</h3>
+      <ul class="list todo">
+        <li><b>Above 60 fps</b> <span>the game simulates at 60 Hz; frames in between will be interpolated (camera and moving characters are already interpolated and verified identical to the engine frame).</span></li>
+        <li><b>Smooth flipbook animations</b> <span>fire, spells and water interpolated between their texture frames.</span></li>
+        <li><b>Before/after comparisons</b> <span>for every effect and fix on this page.</span></li>
+        <li><b>A long soak test</b> <span>one to two hours of play checked for memory and frame-time growth.</span></li>
+        <li><b>Leaner memory</b> <span>fixed-size pools and caps on the GPU geometry and texture caches.</span></li>
+        <li><b>Automated image tests</b> <span>fixed places compared by image to catch regressions.</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3>In the code, off for now</h3>
+      <ul class="list off">
+        <li><b>Sun shadows for the whole scene</b> <span>buildings and trees keep the game's baked lighting; scene shadows exist but did not look right yet.</span></li>
+        <li><b>Per-pixel point lights</b> <span>and their shadows, terrain shadows.</span></li>
+      </ul>
+      <h3>Not planned</h3>
+      <ul class="list off">
+        <li><b>A larger world view than the engine's</b> <span>see why the draw distance stops at 8000.</span></li>
+        <li><b>Changes to game content</b> <span>beyond the community patch.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="credits">
+  <h2>Credits</h2>
+  <p class="lead">U9 Revival stands on the work of others. Thank you.</p>
+  <div class="credits">
+    <div><b>Ultima IX: Ascension</b><span>Origin Systems, 1999. Ultima is a trademark of Electronic Arts.</span></div>
+    <div><b>Community patch 1.19h</b><span>The <a href="http://www.forgottenworld.de">Forgotten World</a> team. Shipped unchanged with its original readme.</span></div>
+    <div><b>XeGTAO</b><span>Intel (Filip Strugar), MIT license. The default ambient occlusion.</span></div>
+    <div><b>HBAO+</b><span>NVIDIA GameWorks. The alternative ambient occlusion.</span></div>
+    <div><b>Visibility bitmask GI</b><span>After "Screen Space Indirect Lighting with Visibility Bitmask" by O. Therrien, Y. Levesque and G. Gilet, with Blender EEVEE's cosine weighting.</span></div>
+    <div><b>Contact-hardening shadows</b><span>Percentage-closer soft shadows, after R. Fernando (NVIDIA).</span></div>
+    <div><b>Bloom</b><span>After J. Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare".</span></div>
+    <div><b>Water waves</b><span>Spectral waves after J. Tessendorf, "Simulating Ocean Water".</span></div>
+    <div><b>MinHook</b><span>Tsuda Kageyu, BSD 2-clause license.</span></div>
+    <div><b>Dear ImGui</b><span>Omar Cornut, MIT license. The launcher's UI.</span></div>
+    <div><b>nGlide</b><span>Zeus Software. Shipped with the Steam and GOG releases; not part of this project.</span></div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="in">
+    <span>U9 Revival is a fan project, not affiliated with or endorsed by Electronic Arts. No game files are distributed.</span>
+    <span><span class="ok">Beta 0.8</span> · <a href="https://github.com/Fabiano-Gelain/U9Revival">github.com/Fabiano-Gelain/U9Revival</a></span>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot"><img alt=""></div>
+
+<script>
+  const box = document.getElementById("lightbox");
+  const boxImg = box.querySelector("img");
+  document.querySelectorAll("figure img, img.shot").forEach(img => {
+    img.addEventListener("click", () => {
+      boxImg.src = img.src; boxImg.alt = img.alt; box.classList.add("open");
+    });
+  });
+  box.addEventListener("click", () => box.classList.remove("open"));
+  document.addEventListener("keydown", e => { if (e.key === "Escape") box.classList.remove("open"); });
+
+  const tabs = document.querySelectorAll(".seg button");
+  const shots = document.querySelectorAll(".launcher-shot img");
+  tabs.forEach(tab => tab.addEventListener("click", () => {
+    tabs.forEach(t => t.setAttribute("aria-selected", t === tab));
+    shots.forEach((s, i) => s.hidden = i !== Number(tab.dataset.shot));
+  }));
+</script>
+</body>
+</html>

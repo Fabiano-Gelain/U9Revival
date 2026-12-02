@@ -103,4 +103,5 @@ Stability and memory
 - [ ] Offline image tests (blocked: most drawing no longer goes through Glide calls, so a Glide-stream replay would not reproduce a frame; needs another design, e.g. RenderDoc captures of fixed places compared by image)
 
 Mod page
-- [ ] GitHub Pages site in the launcher's look with a before/after comparison for every effect and fix (same place and time, stock nGlide vs U9 Revival) and the launcher (old vs new); screenshots with the Shift+Scroll Lock capture at fixed saves
+- [x] GitHub Pages site in the launcher's look (`site/`, deployed by `.github/workflows/pages.yml`): idea, visuals, gameplay, fixes, launcher, install, roadmap, credits; beta 0.8
+- [ ] Site screenshots taken for the page (water, under water, GI, light shafts, widescreen UI) and a before/after comparison for every effect and fix (same place and time, stock nGlide vs U9 Revival) and the launcher (old vs new), at fixed saves
