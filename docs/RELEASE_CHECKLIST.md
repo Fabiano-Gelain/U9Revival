@@ -57,4 +57,4 @@ through the menu. `logcheck` clean; memory line at close: largest free block abo
 | Date | Build | Result |
 |---|---|---|
 | 2026-12-01 | 0.8 beta (6b0f7aa0) | Package install on a stock game folder (user): install message, Installation OK, About version, short play; logcheck clean. Session 1-2 not run for this tag. |
-| 2026-12-02 | 0.8.1 beta (6b0f9a3a, tag 12ff601) | Belt fix verified in game with the dev build (user). Release published with the zip; README on master updated; first site deploy failed (artifact lookup, RE_NOTES), workflow actions updated. Package not installed on the game folder for this tag (it still runs the 0.8 dev build). Session 1-2 not run. |
+| 2026-12-02 | 0.8.1 beta (6b0f9a3a, tag 12ff601) | Belt fix verified in game with the dev build (user). Release published with the zip; README on master updated; site deploys failed 3 times (Pages artifact lookup race, RE_NOTES), workflow split into build and deploy jobs with delayed retries. Package not installed on the game folder for this tag (it still runs the 0.8 dev build). Session 1-2 not run. |
