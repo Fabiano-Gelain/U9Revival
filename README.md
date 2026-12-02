@@ -5,7 +5,7 @@ A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases
 exactly as it was made.</p>
 
 <p align="center">
-<a href="https://github.com/Fabiano-Gelain/U9Revival/releases"><b>Download beta 0.8</b></a> ·
+<a href="https://github.com/Fabiano-Gelain/U9Revival/releases"><b>Download beta 0.8.1</b></a> ·
 <a href="https://fabiano-gelain.github.io/U9Revival/">Website and screenshots</a> ·
 <a href="https://github.com/Fabiano-Gelain/U9Revival/issues">Report a problem</a>
 </p>
@@ -70,7 +70,8 @@ More on the [website](https://fabiano-gelain.github.io/U9Revival/#visuals).
   original filtering if preferred.
 - The engine's full draw distance (8000) with full detail (no LOD switches); objects fade in instead of
   popping up.
-- Books and the map over the live world instead of a frozen picture, with an even depth-of-field blur.
+- Books and the map over the live world instead of a frozen picture, with an even depth-of-field blur; the belt
+  stays sharp, so spells can still be dragged onto it.
 - Fire, spells and water texture animations at their intended 15 fps instead of 12.5.
 
 ## Smoother to play
@@ -130,7 +131,7 @@ open so Steam counts play time.
 Requires the Steam or GOG release of Ultima IX (1.19), Windows 10 or 11 and a Direct3D 11 GPU. nGlide,
 which ships with both releases, stays installed: U9 Revival keeps it as the way back.
 
-1. Download `U9Revival-0.8-beta.zip` from the [releases page](https://github.com/Fabiano-Gelain/U9Revival/releases).
+1. Download `U9Revival-0.8.1-beta.zip` from the [releases page](https://github.com/Fabiano-Gelain/U9Revival/releases).
 2. Extract the whole zip into the game folder, next to `u9.exe` (Steam:
    `Steam\steamapps\common\Ultima IX`; GOG: the folder you installed to). Nothing in it replaces a game
    file: the renderer and the default settings wait inside the `u9revival` folder.
@@ -154,7 +155,7 @@ Galaxy: Manage installation > Verify / Repair).
 Every setting and the troubleshooting steps are in the release's `U9Revival_README.md`
 ([dist/README.md](dist/README.md)).
 
-## Beta 0.8: known limitations
+## Beta 0.8.1: known limitations
 
 - **60 fps.** The game simulates at 60 Hz; displaying more frames needs frame interpolation, which is in
   progress.

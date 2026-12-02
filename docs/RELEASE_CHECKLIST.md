@@ -29,7 +29,7 @@ every run at the end of this file.
 | Swamp | Opaque mud surface (SwampLayer), no see-through holes |
 | Under water (dive) | Underwater tint, caustics, no UI-plane artifacts |
 | Dialogue with an NPC | Camera cut without a long hitch; voices play; dialogue camera does not zoom by itself |
-| Journal / book | Opens over a frozen backdrop, page text sharp |
+| Journal / book | Opens over the live world, evenly blurred; pages and belt sharp; a spell drags onto a free belt slot |
 | Loot a corpse, move the cursor into both side bars | No crash (UI hover guard 0x5cd7ea) |
 | Bridge troll toll, with no fight in progress | Dialogue opens; walking diagonally into it does not leave the Avatar turned 45 degrees afterwards |
 | Hold W, Alt+Tab out, release, return | Avatar stands still on return; picture, cursor and mouse look normal |
