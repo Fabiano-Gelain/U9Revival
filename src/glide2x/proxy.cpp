@@ -184,6 +184,7 @@ void __stdcall buffer_swap_hook(int swap_interval) {
   actor_check::frame();
   actor_height::frame();
   space_trace::frame();
+  draw_distance::frame_poll();
   memory_log::frame();
   strafe::trace_conversation();
   camera::trace_cursor();

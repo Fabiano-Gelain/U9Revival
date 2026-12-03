@@ -142,6 +142,7 @@ static void __stdcall impl_grBufferSwap(int) {
   u9r::actor_check::frame();
   u9r::actor_height::frame();
   u9r::space_trace::frame();
+  u9r::draw_distance::frame_poll();
   u9r::memory_log::frame();
   u9r::strafe::trace_conversation();
   u9r::camera::trace_cursor();

@@ -749,7 +749,12 @@ void Renderer::snapshot() {
   // ~60 units from the camera, it draws the distant sea with the water textures; marked, its forced
   // depth write hid all later 3D as a hard sky triangle (F10 dumps 2026-11-14). That sea is a mesh
   // itself, so "a mesh was drawn" (proj_valid_) did not exclude it.
-  if (!cur_ui_ && !underwater_ && world_drawing_ && (water_pass_ || (t0.sourced && water_tex_.count(t0.addr)))) {
+  // Outside the pass a water texture marks only draws without depth write: the translucent near water
+  // the engine draws later from its sorted lists. Mode 0x16 water uses the terrain's own textures
+  // (face +0x6c), so opaque walls and floors sharing them were marked too and the post water shaded
+  // them (Despise altar room: wall see-through to the pool or black, user 2026-12-02).
+  const bool tagged = t0.sourced && !st_.depth_mask && water_tex_.count(t0.addr);
+  if (!cur_ui_ && !underwater_ && world_drawing_ && (water_pass_ || tagged)) {
     c.flags[0] |= 1024;  // WATER in the shader
     if (cfg.trace_post)
       ++water_states_[uint64_t(st_.depth_mode) | uint64_t(st_.depth_func) << 4 | uint64_t(st_.depth_mask ? 1 : 0) << 8 |

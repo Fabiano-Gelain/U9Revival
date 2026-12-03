@@ -16,6 +16,7 @@
 #include "core/config.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "glide2x/draw_distance.h"
 
 namespace u9r::camera {
 namespace {
@@ -569,6 +570,7 @@ using LoadFn = void(__fastcall*)(void* cam);
 LoadFn orig_load;
 void __fastcall load(void* cam) {
   orig_load(cam);
+  draw_distance::after_camera_load(cam);
   apply_hor_plus(cam, true);
   log_camera("Load", cam, _ReturnAddress());
 }

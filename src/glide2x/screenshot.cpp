@@ -15,6 +15,7 @@
 #include "core/hotkey.h"
 #include "glide2x/gpu_water.h"
 #include "glide2x/renderer.h"
+#include "glide2x/space_trace.h"
 
 namespace u9r::glide {
 void renderdoc_capture();  // renderer.cpp
@@ -162,7 +163,7 @@ std::string state_details() {
                 l[6], l[7], int(renderer().shot_water_deferred_), gpu_water::last_mode_counts()[0],
                 gpu_water::last_mode_counts()[1], gpu_water::last_mode_counts()[2]);
   renderer().uw_probe_log();
-  return s;
+  return std::string(s) + ", " + space_trace::location();
 }
 
 void capture_now() {

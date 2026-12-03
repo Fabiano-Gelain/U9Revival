@@ -170,6 +170,117 @@ void apply() {
   if (dd != 0) *dungeon = dd > 0 ? dd : d;
 }
 
+// Camera far/middle setters (SetFar 0x55f450 -> +0x16c, SetMiddle 0x55f4b0 -> +0x170; thiscall(float)
+// ret 4). The Despise dungeon kept far 2000 although DungeonClippingPlaneDistance (0x98f7a8) was
+// 8000 (2026-12-02), so some caller other than camera init 0x49d890 / map setup 0x49ed20 sets it:
+// every call with a new value is logged with its callers, and frame_poll logs direct writes.
+using SetClipFn = void(__fastcall*)(void* cam, void* edx, float v);
+SetClipFn orig_set_far = nullptr, orig_set_middle = nullptr;
+int g_clip_lines = 0;
+
+void log_clip(const char* what, void* cam, float v, const float* field) {
+  if (g_clip_lines >= 80 || *field == v) return;
+  ++g_clip_lines;
+  uintptr_t chain[4] = {};
+  auto* sp = static_cast<const uintptr_t*>(_AddressOfReturnAddress());
+  for (int i = 0, n = 0; i < 64 && n < 4; ++i)
+    if (sp[i] > 0x401000 && sp[i] < 0x730000) chain[n++] = sp[i];
+  U9R_LOG("camera clip: %s %g -> %g cam %p from %x %x %x %x (options far %d middle %d dungeon %d)", what, *field, v, cam,
+          chain[0], chain[1], chain[2], chain[3], *reinterpret_cast<int32_t*>(kFar), *reinterpret_cast<int32_t*>(kMiddle),
+          *reinterpret_cast<int32_t*>(kDungeon));
+}
+
+// WatchCameraClip: debug registers DR0/DR1 on the camera's +0x16c/+0x170 (write, 4 bytes) of the main
+// thread, armed at the first setter call for a camera. Despise 2026-12-02: camera init set 8000 but the
+// first frame read 2000 with no setter call in between, so something writes the fields directly.
+const void* g_watched_cam = nullptr;
+int g_watch_hits = 0;
+PVOID g_veh = nullptr;
+
+LONG CALLBACK watch_handler(EXCEPTION_POINTERS* e) {
+  if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(e->ContextRecord->Dr6 & 3))
+    return EXCEPTION_CONTINUE_SEARCH;
+  CONTEXT* c = e->ContextRecord;
+  const auto* cam = static_cast<const uint8_t*>(g_watched_cam);
+  uintptr_t chain[5] = {};
+  const auto* sp = reinterpret_cast<const uintptr_t*>(c->Esp);
+  for (int i = 0, n = 0; i < 96 && n < 5; ++i)
+    if (!IsBadReadPtr(sp + i, 4) && sp[i] > 0x401000 && sp[i] < 0x730000) chain[n++] = sp[i];
+  U9R_LOG("camera clip: write to %s at eip %x (after the write), far %g middle %g, esi %x edi %x ecx %x, stack %x %x %x %x %x",
+          (c->Dr6 & 1) ? "far +0x16c" : "middle +0x170", unsigned(c->Eip), *reinterpret_cast<const float*>(cam + 0x16c),
+          *reinterpret_cast<const float*>(cam + 0x170), unsigned(c->Esi), unsigned(c->Edi), unsigned(c->Ecx), chain[0],
+          chain[1], chain[2], chain[3], chain[4]);
+  c->Dr6 = 0;
+  if (++g_watch_hits >= 40) c->Dr7 = 0;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+DWORD WINAPI arm_watch(void* param) {
+  const DWORD tid = DWORD(reinterpret_cast<uintptr_t>(param));
+  HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, tid);
+  if (!t) return 0;
+  SuspendThread(t);
+  CONTEXT c{};
+  c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+  if (GetThreadContext(t, &c)) {
+    const auto* cam = static_cast<const uint8_t*>(g_watched_cam);
+    c.Dr0 = reinterpret_cast<DWORD>(cam + 0x16c);
+    c.Dr1 = reinterpret_cast<DWORD>(cam + 0x170);
+    // L0, L1; RW0 = RW1 = 01 (write), LEN0 = LEN1 = 11 (4 bytes).
+    c.Dr7 = 0x1 | 0x4 | (0x1 << 16) | (0x3 << 18) | (0x1 << 20) | (0x3 << 22);
+    SetThreadContext(t, &c);
+  }
+  ResumeThread(t);
+  CloseHandle(t);
+  return 0;
+}
+
+void watch_camera(const void* cam) {
+  if (!config().watch_camera_clip || g_watched_cam == cam) return;
+  g_watched_cam = cam;
+  if (!g_veh) g_veh = AddVectoredExceptionHandler(1, watch_handler);
+  HANDLE h = CreateThread(nullptr, 0, arm_watch, reinterpret_cast<void*>(uintptr_t(GetCurrentThreadId())), 0, nullptr);
+  if (h) WaitForSingleObject(h, 2000), CloseHandle(h);
+  U9R_LOG("camera clip: watching writes to camera %p far/middle", cam);
+}
+
+void __fastcall set_far(void* cam, void* edx, float v) {
+  log_clip("SetFar", cam, v, reinterpret_cast<const float*>(static_cast<uint8_t*>(cam) + 0x16c));
+  orig_set_far(cam, edx, v);
+  watch_camera(cam);
+}
+
+void __fastcall set_middle(void* cam, void* edx, float v) {
+  log_clip("SetMiddle", cam, v, reinterpret_cast<const float*>(static_cast<uint8_t*>(cam) + 0x170));
+  orig_set_middle(cam, edx, v);
+  watch_camera(cam);
+}
+
+// Camera load from a save (0x5630b0 thiscall(camera), called by the save load at 0x51f4de): it reads
+// +0x168/+0x16c/+0x170 from the save stream (0x5221b0 at 0x563410/0x563427/0x56343e), so the far and
+// middle stored when the game was saved replace the options (Despise 2026-12-02: a save made at 2000
+// kept the dungeon at 2000 whatever DungeonClippingPlaneDistance said; WatchCameraClip caught the
+// stream copy). After it, far/middle are set again with camera init's rule (0x49dbd2..0x49dc00): map
+// flags [[0x850228]+0xcc]+0xb8 bit 0 set and bit 1 clear = dungeon (far = middle = 0x98f7a8), else
+// Far 0x98f710 / Middle 0x98f75c. Called from camera_patch.cpp's Camera::Load hook (one hook per address).
+void apply_after_camera_load(void* cam) {
+  const auto* view = *reinterpret_cast<const uint8_t* const*>(0x850228);
+  const auto* map = view ? *reinterpret_cast<const uint8_t* const*>(view + 0xcc) : nullptr;
+  if (!cam || !map) return;
+  const uint32_t flags = *reinterpret_cast<const uint32_t*>(map + 0xb8);
+  const bool dungeon = (flags & 1) && !(flags & 2);
+  const float far_ = float(*reinterpret_cast<int32_t*>(dungeon ? kDungeon : kFar));
+  const float middle = float(*reinterpret_cast<int32_t*>(dungeon ? kDungeon : kMiddle));
+  auto* c = static_cast<uint8_t*>(cam);
+  U9R_LOG("draw distance: camera loaded from the save with far %g middle %g -> %g / %g (map flags %x, %s)",
+          *reinterpret_cast<float*>(c + 0x16c), *reinterpret_cast<float*>(c + 0x170), far_, middle, flags,
+          dungeon ? "dungeon" : "outdoors");
+  reinterpret_cast<SetClipFn>(0x55f450)(cam, nullptr, far_);
+  reinterpret_cast<SetClipFn>(0x55f4b0)(cam, nullptr, middle);
+}
+
+float g_polled_far = -1.0f, g_polled_middle = -1.0f;
+
 // 0x4ff450 (thiscall, no args) parses Options.ini into the option table at 0x78b578. It runs after
 // glide2x.dll loads (at DllMain the values still hold the 0x4fb840 defaults 5000/3500/2000), and
 // everything that sets the camera's far/middle reads the values afterwards.
@@ -382,11 +493,28 @@ __declspec(naked) void pick_cell_stub() {
 
 }  // namespace
 
+void after_camera_load(void* cam) {
+  if (config().draw_distance > 0) apply_after_camera_load(cam);
+}
+
 void log_guards(bool final) {
   const DWORD t = GetTickCount();
   if (!final && t - g_guard_log < 60000) return;
   g_guard_log = t;
   for (GuardStats* g : {&g_guard_pos, &g_guard_init, &g_guard_walk, &g_guard_cell}) log_guard(*g, final);
+}
+
+// The camera 0x53bf50 last ran with (spaces [0xad1340] +0): logs far/middle changes that did not go
+// through the setters (e.g. a camera copy restored by a script or a save).
+void frame_poll() {
+  const auto* spaces = *reinterpret_cast<const uint8_t* const*>(0xad1340);
+  const auto* cam = spaces ? *reinterpret_cast<const uint8_t* const*>(spaces) : nullptr;
+  if (!cam) return;
+  const float f = *reinterpret_cast<const float*>(cam + 0x16c), m = *reinterpret_cast<const float*>(cam + 0x170);
+  if (f != g_polled_far || m != g_polled_middle) {
+    U9R_LOG("camera clip: camera %p now far %g middle %g (was %g / %g)", cam, f, m, g_polled_far, g_polled_middle);
+    g_polled_far = f, g_polled_middle = m;
+  }
 }
 
 void install() {
@@ -425,6 +553,10 @@ void install() {
   if (config().draw_distance <= 0 && !config().lods_from_avatar && config().object_cull_size <= 0 &&
       config().portal_range <= 0)
     return;
+  static const uint8_t k_set_far[] = {0xd9, 0x44, 0x24, 0x04, 0xd8, 0x1d, 0xcc, 0xef};
+  hook::install(0x55f450, k_set_far, &set_far, &orig_set_far, "Camera::SetFar (clip log)");
+  static const uint8_t k_set_middle[] = {0xd9, 0x44, 0x24, 0x04, 0xd8, 0x1d, 0xd0, 0xef};
+  hook::install(0x55f4b0, k_set_middle, &set_middle, &orig_set_middle, "Camera::SetMiddle (clip log)");
   static const uint8_t k_load_options[] = {0x83, 0xec, 0x6c, 0x53, 0x55, 0x56, 0x57, 0x89};
   hook::install(0x4ff450, k_load_options, &load_options, &orig_load_options, "Options.ini load (draw distance)");
   static const uint8_t k_spaces[] = {0x6a, 0xff, 0x68, 0x29, 0x02, 0x73, 0x00, 0x64};

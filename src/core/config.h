@@ -324,6 +324,7 @@ struct Config {
   bool trace_world_gpu = false;  // [Debug] TraceWorldGpu: geometry residency and water/draw cost (world_probe.cpp).
   bool trace_shadows = false;  // [Debug] TraceShadows: actor shadow map state every 2 s (shadows.cpp).
   bool trace_set_group = false;  // [Debug] TraceSetGroup: engine callers of the rasterizer set_group in frame dumps.
+  bool watch_camera_clip = false;  // [Debug] WatchCameraClip: hardware write watch on the camera far/middle (draw_distance.cpp).
   bool trace_pops = false;  // [Debug] TracePops: object visibility/LOD transitions to u9r_pops.csv (pop_trace.cpp).
   int crash_dump = 1;  // [Debug] CrashDump: minidump on a fatal exception (0 off, 1 small, 2 full memory).
   int dump_key = 0x113;  // [Debug] DumpKey: full-memory snapshot of the live process (Shift+Pause); 0 = off.

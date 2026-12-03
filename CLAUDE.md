@@ -17,6 +17,11 @@ Modernization layer for Ultima IX: Ascension (Steam/GOG build). Ships as a drop-
   - Before asking the user to test, state the root cause, the evidence, and what result
     confirms or refutes it. If the evidence is insufficient, gather more instead of shipping.
   - After 2 failed attempts at the same problem, stop and re-investigate from scratch.
+- **One measurement per bug.** Before the first user session on a bug, list every plausible cause,
+  map each to the diagnostic that would confirm or rule it out (`docs/RE_NOTES.md` "Diagnostics and
+  test methods"), add any missing logging, and enable all of them for that one session, plus located
+  screenshots and a save at the spot. Never enable one tool per session to test one hypothesis at a
+  time. Ask for another session only when the data raises a question no enabled tool could answer.
 - **Comments: only relevant ones.** Explain *why* (game quirk, RE finding with address, non-obvious API behavior). No comments that restate the code, no banners, no changelogs in code.
 - **English only** for all code, comments, docs, commit messages and identifiers. (Chat with the user is in Portuguese.)
 - **Never commit.** The user handles all git commits. Instead, tell the user when it's a good moment to commit (a roadmap checkbox done and the build passing, before a risky change, at milestone end), with a one-line suggested commit message in English.

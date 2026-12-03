@@ -167,12 +167,13 @@ float distance(const uint8_t* cam, const uint8_t* obj) {
   return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-// Rows for events that can be seen: frustum side/near changes and objects entering or leaving the
-// list undrawn are only counted.
+// Rows for events that can be seen: frustum side/near changes of small objects and objects entering or
+// leaving the list undrawn are only counted. Large objects (walls, map cells) keep side/near rows: a
+// bad bounding sphere culls a big mesh in plain view (Despise wall, RE_NOTES §15).
 void row(uint32_t frame, uint8_t* cam, uint8_t* obj, const State& s, Event e, Cause c, const Test* t,
          int lod_from, int lod_to, const void* obj_id = nullptr) {
   ++g_counts[e][c];
-  if (c == kSide || c == kNear || g_rows >= kMaxRows) return;
+  if (((c == kSide || c == kNear) && s.radius < 256.0f) || g_rows >= kMaxRows) return;
   ++g_rows;
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);

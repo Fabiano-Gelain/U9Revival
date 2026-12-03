@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -68,9 +69,51 @@ std::string portals(int space) {
   return out;
 }
 
+// Every culled interior object of the frame by space, at any distance, for the screenshot line: tells
+// whether a missing far wall (Despise altar room, 2026-12-02) belongs to a space the portal test culled.
+struct SpaceCulls {
+  int space, count;
+  float nearest;
+};
+constexpr int kMaxSpaces = 8;
+SpaceCulls g_cur[kMaxSpaces], g_last[kMaxSpaces];
+int g_cur_n = 0, g_last_n = 0;
+
+void add_frame_cull(int space, float d) {
+  for (int i = 0; i < g_cur_n; ++i)
+    if (g_cur[i].space == space) {
+      ++g_cur[i].count;
+      if (d < g_cur[i].nearest) g_cur[i].nearest = d;
+      return;
+    }
+  if (g_cur_n < kMaxSpaces) g_cur[g_cur_n++] = {space, 1, d};
+}
+
 }  // namespace
 
 bool enabled() { return config().trace_spaces; }
+
+std::string location() {
+  const auto* spaces = *reinterpret_cast<const uint8_t* const*>(0xad1340);
+  const float* c = camera_pos();
+  const auto* view = *reinterpret_cast<const uint8_t* const*>(0x850228);
+  const auto* area = view ? at<const uint8_t*>(view, 0xcc) : nullptr;
+  char s[128];
+  std::snprintf(s, sizeof(s), "camera at %.0f,%.0f,%.0f space %d region %d", c ? c[0] : 0.0f, c ? c[1] : 0.0f,
+                c ? c[2] : 0.0f, spaces ? at<int32_t>(spaces, 0x10020) : -2, area ? at<int32_t>(area, 0x20) : -1);
+  std::string out = s;
+  if (config().trace_spaces) {
+    out += ", portal-culled last frame:";
+    if (!g_last_n) out += " none";
+    for (int i = 0; i < g_last_n; ++i) {
+      const auto* state = spaces ? at<const uint8_t*>(spaces, 0x8008 + g_last[i].space * 4) : nullptr;
+      std::snprintf(s, sizeof(s), " space %d x%d (nearest %.0f, state %02x)", g_last[i].space, g_last[i].count,
+                    g_last[i].nearest, state ? state[0] : 0xff);
+      out += s;
+    }
+  }
+  return out;
+}
 
 void note(void* spaces, const uint8_t* obj, int drawn) {
   if (drawn || !obj) return;
@@ -80,6 +123,7 @@ void note(void* spaces, const uint8_t* obj, int drawn) {
   if (!c) return;
   const float* p = reinterpret_cast<const float*>(obj + 0x1bc);
   const float d = std::sqrt((p[0] - c[0]) * (p[0] - c[0]) + (p[1] - c[1]) * (p[1] - c[1]) + (p[2] - c[2]) * (p[2] - c[2]));
+  add_frame_cull(space, d);
   if (d > kNear) return;
   g_spaces = static_cast<const uint8_t*>(spaces);
   ++g_frame_culls;
@@ -120,6 +164,9 @@ void frame() {
   }
   g_frame_culls = 0;
   g_best = {nullptr, 0};
+  std::copy(g_cur, g_cur + g_cur_n, g_last);
+  g_last_n = g_cur_n;
+  g_cur_n = 0;
 }
 
 }  // namespace u9r::space_trace

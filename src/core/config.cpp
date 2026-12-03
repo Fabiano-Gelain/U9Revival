@@ -278,6 +278,7 @@ Config load() {
   c.trace_conversation = GetPrivateProfileIntW(L"Debug", L"TraceConversation", c.trace_conversation, path) != 0;
   c.verify_collision = GetPrivateProfileIntW(L"Debug", L"VerifyCollision", c.verify_collision, path) != 0;
   c.verify_mesh_path = GetPrivateProfileIntW(L"Debug", L"VerifyMeshPath", c.verify_mesh_path, path) != 0;
+  c.watch_camera_clip = GetPrivateProfileIntW(L"Debug", L"WatchCameraClip", 0, path) != 0;
   c.trace_pops = GetPrivateProfileIntW(L"Debug", L"TracePops", c.trace_pops, path) != 0;
   c.trace_world_gpu = GetPrivateProfileIntW(L"Debug", L"TraceWorldGpu", c.trace_world_gpu, path) != 0;
   c.trace_shadows = GetPrivateProfileIntW(L"Debug", L"TraceShadows", c.trace_shadows, path) != 0;
