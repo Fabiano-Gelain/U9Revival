@@ -4,6 +4,25 @@ Run before tagging a release, with the release `u9revival.ini` (`dist/`) unless 
 otherwise. Each line names a place or action and what must hold. Record the date and the result of
 every run at the end of this file.
 
+## Release procedure (when the user asks for a new version)
+
+Do all of it in one go, without asking first; only the commit and publishing stay with the user.
+
+1. Version: next number from the last tag (`git tag`): fixes only -> patch (0.8.1 -> 0.8.2), features -> minor.
+   Set `U9R_VERSION` in `src/core/version.h`.
+2. Release notes: `docs/releases/<version>.md`, for players, in English: what changed since the last tag
+   (`git log <last tag>..HEAD`), each item as the player sees it (symptom, place, what to do), then the
+   "Install or update" lines. Same tone and format as the previous notes.
+3. README.md and site/index.html: every version string (download button, zip name, known-limitations
+   heading, badge, footer) and the fix/feature lists for the new player-visible changes, same wording in both.
+4. `tools\check.ps1`, then `tools\package.ps1`; check the zip: version string in glide2x.dll and
+   U9Revival.exe, `u9revival.default.ini` with the release defaults (traces off).
+5. Add a line to "Runs" below.
+6. Give the user, in Portuguese: the version, the release text, the commit message, and numbered steps
+   to publish (commit and push; GitHub > Releases > Draft a new release; tag `v<version>` on master,
+   title `U9 Revival <version>`, notes pasted from the file, the zip from `build\package\` attached;
+   publish). The site redeploys from master by itself (Pages workflow); check it after the push.
+
 ## Before playing
 
 1. `tools\check.ps1 -Deploy` passes (build, shaders, static checks).
@@ -58,3 +77,4 @@ through the menu. `logcheck` clean; memory line at close: largest free block abo
 |---|---|---|
 | 2026-12-01 | 0.8 beta (6b0f7aa0) | Package install on a stock game folder (user): install message, Installation OK, About version, short play; logcheck clean. Session 1-2 not run for this tag. |
 | 2026-12-02 | 0.8.1 beta (6b0f9a3a, tag 12ff601) | Belt fix verified in game with the dev build (user). Release published with the zip; README on master updated; site deploys failed 3 times (Pages artifact lookup race, RE_NOTES), workflow split into build and deploy jobs with delayed retries; site live with 0.8.1 (ca00fdf). Package not installed on the game folder for this tag (it still runs the 0.8 dev build). Session 1-2 not run. |
+| 2026-12-03 | 0.8.2 beta (package built, notes docs/releases/0.8.2-beta.md; tag pending) | Fixes verified in game with the dev build (user): binding ritual no longer restarted by area activation (castle keyboard), prompt opens when relighting a candle at the pentagram; crash on load after death; collision guard. Zip checked: version string in glide2x.dll and U9Revival.exe, default INI with BindRitualRangeFix=1 and traces off. Package not installed on a stock folder; Session 1-2 not run. |

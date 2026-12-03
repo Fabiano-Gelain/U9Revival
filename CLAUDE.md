@@ -24,6 +24,7 @@ Modernization layer for Ultima IX: Ascension (Steam/GOG build). Ships as a drop-
   time. Ask for another session only when the data raises a question no enabled tool could answer.
 - **Comments: only relevant ones.** Explain *why* (game quirk, RE finding with address, non-obvious API behavior). No comments that restate the code, no banners, no changelogs in code.
 - **English only** for all code, comments, docs, commit messages and identifiers. (Chat with the user is in Portuguese.)
+- **New version on request.** When the user asks for a new version/release, follow `docs/RELEASE_CHECKLIST.md` "Release procedure" completely (version, notes, README, site, package, steps) without asking.
 - **Never commit.** The user handles all git commits. Instead, tell the user when it's a good moment to commit (a roadmap checkbox done and the build passing, before a risky change, at milestone end), with a one-line suggested commit message in English.
 - Keep changes scoped to the current roadmap item. Update its checkbox in `docs/ROADMAP.md` when done.
 - **New session per milestone.** When a roadmap milestone (any `M#` heading) is completed: update `docs/ROADMAP.md` and `docs/RE_NOTES.md`, then stop and ask the user to open a new session for the next milestone, naming it (e.g. "Start a new session: M2 — Image quality"). Don't begin the next milestone in the same session.
