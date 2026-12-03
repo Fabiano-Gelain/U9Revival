@@ -272,12 +272,14 @@ Config load() {
   c.dump_key = read_key(L"Debug", L"DumpKey", c.dump_key, path);
   c.collision_debug_key = GetPrivateProfileIntW(L"Debug", L"CollisionDebugKey", c.collision_debug_key, path) & 0x7ff;
   c.npc_placement_fix = GetPrivateProfileIntW(L"Game", L"NpcPlacementFix", c.npc_placement_fix, path) != 0;
+  c.bind_ritual_range_fix = GetPrivateProfileIntW(L"Game", L"BindRitualRangeFix", c.bind_ritual_range_fix, path) != 0;
   c.collision_debug_rise = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"CollisionDebugRise", c.collision_debug_rise, path), 0, 100000);
   c.trace_actor_height = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"TraceActorHeight", c.trace_actor_height, path), 0, 100000);
   c.actor_check_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"ActorCheck", c.actor_check_s, path), 0, 3600);
   c.memory_map = GetPrivateProfileIntW(L"Debug", L"MemoryMap", c.memory_map, path) != 0;
   c.memory_log_s = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"MemoryLog", c.memory_log_s, path), 0, 3600);
   c.trace_cursor = GetPrivateProfileIntW(L"Debug", L"TraceCursor", c.trace_cursor, path) != 0;
+  c.trace_quest = GetPrivateProfileIntW(L"Debug", L"TraceQuest", c.trace_quest, path) != 0;
   c.trace_journal = GetPrivateProfileIntW(L"Debug", L"TraceJournal", c.trace_journal, path) != 0;
   c.trace_conversation = GetPrivateProfileIntW(L"Debug", L"TraceConversation", c.trace_conversation, path) != 0;
   c.verify_collision = GetPrivateProfileIntW(L"Debug", L"VerifyCollision", c.verify_collision, path) != 0;

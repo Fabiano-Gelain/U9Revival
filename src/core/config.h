@@ -332,12 +332,15 @@ struct Config {
   int collision_debug_key = 0;  // [Debug] CollisionDebugKey: engine collision log for the NPC nearest the Avatar (actor_height.cpp).
   // [Game] NpcPlacementFix: NPC moves to a destination accept ground only up to their walking step above it (npc_placement.cpp).
   bool npc_placement_fix = true;
+  // [Game] BindRitualRangeFix: no spell-binding ritual from an area activation or with the Avatar away (bind_ritual.cpp).
+  bool bind_ritual_range_fix = true;
   int collision_debug_rise = 0;  // [Debug] CollisionDebugRise: first NPC rising >= N units becomes the collision debug actor.
   int trace_actor_height = 0;  // [Debug] TraceActorHeight: minimum NPC rise (world units) to log (actor_height.cpp); 0 = off.
   int actor_check_s = 0;  // [Debug] ActorCheck: seconds between actor consistency scans (actor_check.cpp); 0 = off.
   bool memory_map = false;  // [Debug] MemoryMap: address space by owner with each memory line (memory_log.cpp).
   int memory_log_s = 60;  // [Debug] MemoryLog: seconds between memory lines (memory_log.cpp); 0 = off.
   bool trace_cursor = false;  // [Debug] TraceCursor: free cursor, input mode and UI x range changes (camera_patch.cpp).
+  bool trace_quest = false;  // [Debug] TraceQuest: Spirituality mantra prompt chain (quest_trace.cpp).
   bool trace_journal = false;  // [Debug] TraceJournal: modal gump open/close, mouse and key events it gets (camera_patch.cpp).
   bool trace_conversation = false;  // [Debug] TraceConversation: conversation/freeze state changes (strafe.cpp).
   bool verify_collision = false;  // [Debug] VerifyCollision: CollisionShortcut checked against the stock swap (collision_fast.cpp).

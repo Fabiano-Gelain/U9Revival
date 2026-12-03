@@ -48,6 +48,7 @@ target_link_libraries(u9r_core PUBLIC minhook)
 
 add_library(glide2x SHARED
   src/glide2x/dllmain.cpp
+  src/glide2x/quest_trace.cpp
   src/glide2x/proxy.cpp
   src/glide2x/glide_api.cpp
   src/glide2x/renderer.cpp
@@ -86,6 +87,7 @@ add_library(glide2x SHARED
   src/glide2x/night_lights.cpp
   src/glide2x/actor_height.cpp
   src/glide2x/npc_placement.cpp
+  src/glide2x/bind_ritual.cpp
   src/glide2x/shader_cache.cpp
   src/glide2x/space_trace.cpp
   src/glide2x/interior_view.cpp
