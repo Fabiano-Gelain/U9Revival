@@ -133,6 +133,10 @@ void drain(uint8_t* map) {
   if (map != g_queue_map || g_queue.empty()) return;
   const int cur = at<int>(map, 0x18), old = at<int>(map, 0x1c);
   if (cur < 0 || cur > 1 || old < 0 || old > 1 || cur == old || at<uint8_t*>(list(map, old), 4)) return;
+  if (!at<uint8_t*>(map, 0x44)) {
+    g_queue.clear();
+    return;
+  }
   const int64_t t0 = now();
   int moved = 0;
   // The queue is in leave order: drain while the oldest is due or the keep cap is exceeded.
@@ -162,7 +166,7 @@ void drain(uint8_t* map) {
 
 int active_cells(uint8_t* map) {
   const int cur = at<int>(map, 0x18);
-  if (cur < 0 || cur > 1) return -1;
+  if (cur < 0 || cur > 1 || !at<uint8_t*>(map, 0x44)) return -1;
   int n = 0;
   for (auto* node = at<uint8_t*>(list(map, cur), 4); node; node = at<uint8_t*>(node, 4))
     if (at<uint32_t>(cell(map, node), 0x1c) & 2) ++n;
@@ -184,6 +188,13 @@ int texture_ids(uintptr_t global) {
 }
 
 void __fastcall hk_update(void* map, void* edx, void* viewpoint, int a, int* b, int stream) {
+  // A viewpoint other than map+0x60 (map change, save load after death) frees every cell's nodes and
+  // the cell array itself (+0x44 = 0, width/height kept) before rebuilding: queued nodes are gone.
+  if (viewpoint != at<void*>(map, 0x60) && map == g_queue_map) {
+    if (!g_queue.empty()) U9R_LOG("cell unload: map change, %zu queued cells dropped", g_queue.size());
+    g_queue.clear();
+    g_queue_map = nullptr;
+  }
   orig_update(map, edx, viewpoint, a, b, stream);
   after_map_update(static_cast<uint8_t*>(map));
 }
