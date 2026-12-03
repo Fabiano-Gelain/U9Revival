@@ -225,8 +225,29 @@ struct SetSlot {
 constexpr uint32_t kSetBits = 12, kSetSize = 1u << kSetBits, kSetMax = kSetSize / 2;
 SetSlot g_set[kSetSize];
 
+// A collision object's model (+0x68) is a mesh whose LOD 0 geometry is +0xac; the triangle scan
+// (0x56c18b: [[model+0xac]+0x30]) does not check it, and a mesh without geometry crashed it while
+// 0x4366d0 settled objects around a dropped item (user 2026-12-02, read 0x30 at 0x56c194). With no
+// geometry there are no triangles to overlap, so the contact is left empty.
+uint32_t g_no_geometry = 0;
+bool missing_geometry(const uint8_t* coll, const int* contact) {
+  const uint8_t* model = coll ? *reinterpret_cast<const uint8_t* const*>(coll + 0x68) : nullptr;
+  if (!model || *reinterpret_cast<const void* const*>(model + 0xac)) return false;
+  if (g_no_geometry++ < 16) {
+    const uint8_t* owner = *reinterpret_cast<const uint8_t* const*>(coll + 0x50);
+    U9R_LOG("collision: narrow phase skipped, model %08x has no LOD 0 geometry (contact %08x, collision object "
+            "%08x flags %08x, owner %08x vtable %08x; moving object %08x)",
+            unsigned(uintptr_t(model)), unsigned(uintptr_t(contact)), unsigned(uintptr_t(coll)),
+            *reinterpret_cast<const uint32_t*>(coll + 0x4c), unsigned(uintptr_t(owner)),
+            owner ? *reinterpret_cast<const uint32_t*>(owner) : 0u, unsigned(contact[0]));
+  }
+  return true;
+}
+
 void __fastcall narrow(int* contact) {
   ++g_gen;
+  // Only the other object's triangles are scanned; this object takes part through its box.
+  if (missing_geometry(reinterpret_cast<const uint8_t*>(contact[1]), contact)) return;
   orig_narrow(contact);
 }
 

@@ -193,7 +193,11 @@ Config load() {
 
   Config c;
   c.trace_glide = GetPrivateProfileIntW(L"Debug", L"TraceGlide", c.trace_glide, path) != 0;
-  c.trace_input = GetPrivateProfileIntW(L"Debug", L"TraceInput", c.trace_input, path) != 0;
+  {
+    const int level = GetPrivateProfileIntW(L"Debug", L"TraceInput", c.trace_input ? 1 : 0, path);
+    c.trace_input = level != 0;
+    c.trace_input_cursor = level >= 2;
+  }
   c.trace_present = GetPrivateProfileIntW(L"Debug", L"TracePresent", c.trace_present, path) != 0;
   c.trace_camera = GetPrivateProfileIntW(L"Debug", L"TraceCamera", c.trace_camera, path) != 0;
   c.trace_frames = GetPrivateProfileIntW(L"Debug", L"TraceFrames", c.trace_frames, path) != 0;

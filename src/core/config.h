@@ -316,6 +316,7 @@ struct Config {
 
   bool trace_glide = false;
   bool trace_input = false;
+  bool trace_input_cursor = false;  // TraceInput=2: also every cursor read/warp and mouse move.
   bool trace_present = false;
   bool trace_camera = false;  // Log u9.exe camera viewport/FOV setup calls.
   bool trace_frames = false;  // Per-frame CSV of engine phases, waits and IO (u9r_frames.csv).

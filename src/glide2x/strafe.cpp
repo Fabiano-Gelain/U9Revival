@@ -217,7 +217,9 @@ bool bound(int key) {
 
 int __fastcall hk_keymap(void* self, void* edx, const uint32_t* ev) {
   if (!ev) return g_orig_keymap(self, edx, ev);
-  if (config().trace_input) glide::input_trace_note("kmap vk %02x keys %x", ev[3], ev[5]);
+  if (config().trace_input)
+    glide::input_trace_note("kmap vk %02x keys %x bound %d", ev[3], ev[5],
+                            ev[0] == 0x20000 ? int(bound(binding_key(ev[3] & 0xff, ev[5]))) : -1);
   if (!config().diagonal_movement || ev[0] != 0x20000) return g_orig_keymap(self, edx, ev);
   const uint32_t vk = ev[3] & 0xff, keys = ev[5];
   const unsigned slot = vk | (keys & kExtended ? 256u : 0u);
@@ -326,6 +328,15 @@ void trace_frame() {
   if (!actor) return;
   const float* f = reinterpret_cast<const float*>(actor);
   float* h = heading();
+  // Logged on change only (heading and current facing excluded: mouse look moves them every frame).
+  static uint64_t last = ~0ull;
+  const uint64_t key = uint64_t(c[0x1d]) | uint64_t(lateral(c) & 3) << 1 | uint64_t(forward(c) & 3) << 3 |
+                       uint64_t(*reinterpret_cast<uint16_t*>(actor + 0x144) & 0xff) << 5 |
+                       uint64_t(*reinterpret_cast<uint16_t*>(actor + 0x148) & 0xff) << 13 |
+                       uint64_t(*reinterpret_cast<int16_t*>(actor + 0x5e8) & 0xff) << 21 |
+                       uint64_t(int(f[0x6d] * 20.0f) & 0xffff) << 29 | uint64_t(int(g_face_offset * 100.0f) & 0xff) << 45;
+  if (key == last) return;
+  last = key;
   glide::input_trace_note("avatar latch %d lat %d fwd %d head %.3f face %.3f target %.3f mode %d dir %d queue %d off %.2f",
                    c[0x1d], lateral(c), forward(c), h ? *h : 0.0f, f[0x6a], f[0x6d],
                    *reinterpret_cast<uint16_t*>(actor + 0x144), *reinterpret_cast<uint16_t*>(actor + 0x148),

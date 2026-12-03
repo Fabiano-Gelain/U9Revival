@@ -113,6 +113,11 @@ def main():
         if m and int(m.group(2)) > 0:
             print('  GUARD:', l.split('] ', 1)[-1][:200])
             problems.append('guard hits')
+    skipped = [l for l in lines if 'collision: narrow phase skipped' in l]
+    if skipped:
+        print('  COLLISION GUARD: %d mesh(es) without geometry (crash at 0x56c194 avoided), first:' % len(skipped))
+        print('    ' + skipped[0].split('] ', 1)[-1][:240])
+        problems.append('collision guard hits')
     actor = [l for l in lines if re.search(r'actor check: .*; (no world object|missing cell record|cell not loaded) \d+:', l)]
     if actor:
         print('  ACTOR CHECK:', actor[-1].split('] ', 1)[-1][:200])
