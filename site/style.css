@@ -40,8 +40,9 @@ a:hover { color: var(--gold-hover); text-decoration: underline; }
   max-width: var(--max); margin: 0 auto; padding: 0 16px;
   height: 60px; display: flex; align-items: center; gap: 28px;
 }
-.topbar .logo img { height: 30px; width: auto; }
-.topbar nav { display: flex; gap: 22px; overflow-x: auto; scrollbar-width: none; }
+.topbar .logo { flex: none; }
+.topbar .logo img { height: 30px; width: auto; max-width: none; }
+.topbar nav { display: flex; gap: 22px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .topbar nav a {
   color: var(--dim); white-space: nowrap; font-size: 15px;
   padding: 18px 0 16px; border-bottom: 2px solid transparent;
