@@ -107,6 +107,8 @@ bool Renderer::post_init() {
   const D3D_SHADER_MACRO vert[] = {{"BLOOM_V", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO fxmask[] = {{"FX_MASK", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO fxmask_ms[] = {{"FX_MASK", "1"}, {"FX_MS", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO over[] = {{"OVER_WATER", "1"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO over_ms[] = {{"OVER_WATER", "1"}, {"FX_MS", "1"}, {nullptr, nullptr}};
   struct {
     const char* entry;
     const D3D_SHADER_MACRO* defines;
@@ -131,7 +133,8 @@ bool Renderer::post_init() {
               {"ps_ssr", nullptr, &ps_ssr_},                   {"ps_ssr", ms, &ps_ssr_ms_},
               {"ps_journal_dof", nullptr, &ps_journal_dof_}, {"ps_journal_dof", ms, &ps_journal_dof_ms_},
               {"ps_main", fxmask, &ps_fx_mask_},
-              {"ps_main", fxmask_ms, &ps_fx_mask_ms_}};
+              {"ps_main", fxmask_ms, &ps_fx_mask_ms_},
+              {"ps_main", over, &ps_over_},                    {"ps_main", over_ms, &ps_over_ms_}};
   for (auto& e : list) {
     auto code = compile_post(e.entry, e.defines);
     if (!code) return false;
@@ -358,6 +361,53 @@ void Renderer::fx_mask_draw(UINT count, UINT first) {
   bound_target_ = 0;
   bound_ps_ = nullptr;
   om_valid_ = false;
+}
+
+// A translucent draw without depth write after the deferred water (flush_verts) is split at the water
+// surface: the part behind it stays in the scene, the part in front goes to over_col_, premultiplied,
+// which ps_post_fog lays over the shaded and reflecting water. Blended into the scene in front of the
+// water, the composite took it for the bed under the water and absorbed it: the start-area waterfall
+// seen from behind ended where the pool began (frame dump 2026-12-05: fall batches water=0, drawn after
+// the gpu water, traced pixel holds the fall in the scene, the screenshot shows only the water).
+bool Renderer::over_water_draw(UINT count, UINT first, ID3D11BlendState* blend, ID3D11DepthStencilState* depth) {
+  ID3D11PixelShader* ps = msaa_ > 1 ? ps_over_ms_.Get() : ps_over_.Get();
+  if (!over_rtv_ || !ps || !cb_sky_id_ || !water_depth_srv_ || !config().voodoo_depth || ip_replaying_ || probe_running_)
+    return false;
+  const uint32_t dst = (snap_.blend >> 8) & 0xff;
+  // The layer's alpha is the coverage of what lies behind: alpha blends cover it, additive ones do not.
+  uint32_t a_blend;
+  if (dst == GR_BLEND_ONE_MINUS_SRC_ALPHA) a_blend = (GR_BLEND_ONE << 16) | (GR_BLEND_ONE_MINUS_SRC_ALPHA << 24);
+  else if (dst == GR_BLEND_ONE) a_blend = (GR_BLEND_ZERO << 16) | (GR_BLEND_ONE << 24);
+  else return false;
+  if (!over_drawn_) {
+    const float zero[4] = {};
+    ctx_->ClearRenderTargetView(over_rtv_.Get(), zero);
+    over_drawn_ = true;
+  }
+  ++over_batches_;
+  auto pass = [&](float mode) {
+    const float v[4] = {0.0f, 0.0f, mode, scene_clear_depth_};
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx_->Map(cb_sky_id_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    std::memcpy(m.pData, v, sizeof(v));
+    ctx_->Unmap(cb_sky_id_.Get(), 0);
+    ctx_->Draw(count, first);
+  };
+  bind_target(1);
+  set_om(blend, depth);
+  ctx_->PSSetShader(ps, nullptr, 0);
+  ctx_->PSSetConstantBuffers(7, 1, cb_sky_id_.GetAddressOf());
+  ctx_->PSSetShaderResources(13, 1, water_depth_srv_.GetAddressOf());
+  pass(0.0f);  // Behind the water surface: into the scene.
+  ctx_->OMSetRenderTargets(1, over_rtv_.GetAddressOf(), dsv_.Get());
+  ctx_->OMSetBlendState(blend_state((snap_.blend & 0xffff) | a_blend), nullptr, 0xffffffff);
+  pass(1.0f);  // In front of it: into the layer, depth-tested against the scene.
+  ID3D11ShaderResourceView* none = nullptr;
+  ctx_->PSSetShaderResources(13, 1, &none);
+  bound_target_ = 0;
+  bound_ps_ = nullptr;
+  om_valid_ = false;
+  return true;
 }
 
 void Renderer::post_targets() {
@@ -1061,6 +1111,8 @@ bool Renderer::post_run() {
                                               water_deferred_ ? water_depth_srv_.Get() : nullptr,
                                               water_deferred_ ? water_col_srv_.Get() : nullptr};
   ctx_->PSSetShaderResources(37, 3, extra_depth);
+  ID3D11ShaderResourceView* over_srv = over_drawn_ ? over_srv_.Get() : nullptr;
+  ctx_->PSSetShaderResources(45, 1, &over_srv);
   ID3D11ShaderResourceView* ws_srv[2] = {ws_valid_ ? ws_slope_.srv.Get() : nullptr, ws_valid_ ? ws_aux_.srv.Get() : nullptr};
   ctx_->PSSetShaderResources(42, 2, ws_srv);
   ctx_->PSSetShaderResources(5, 2, srv);
@@ -1275,6 +1327,7 @@ bool Renderer::post_run() {
     post_pass(post_rtv_.Get(), ms ? ps_post_fog_ms_.Get() : ps_post_fog_.Get(),
               ssao ? (hbao || xg ? ao_[0].ao_srv.Get() : at.ao_srv.Get()) : nullptr);
   }
+  if (dump_active_) dump_pixel_from("post composite", post_.Get());
   // Read the copies in order, without stalling.
   while (uwp_read_ < uwp_next_) {
     UwpStaging& st = uwp_staging_[uwp_read_ % 4];
@@ -1301,7 +1354,7 @@ bool Renderer::post_run() {
   post_time(kPmComposite);
   ID3D11ShaderResourceView* none[21] = {};
   ctx_->PSSetShaderResources(5, 21, none);
-  ctx_->PSSetShaderResources(33, 12, none);  // Through t44: the caustic tile is a UAV next frame.
+  ctx_->PSSetShaderResources(33, 13, none);  // Through t45: the caustic tile is a UAV next frame.
   pipeline_bound_ = false;
   snap_ = Snapshot{};
   dirty_ = true;
@@ -1382,6 +1435,7 @@ void Renderer::post_frame_end() {
   dirty_ = true;
   planar_frame_end();
   fx_mask_drawn_ = false;
+  over_drawn_ = false;
   world_drawing_ = false;
   world_depth_saved_ = false;
   if (depth_snapshot_frames_ >= 600) {
@@ -1397,9 +1451,9 @@ void Renderer::post_frame_end() {
   water_seen_ = false;
   if (water_frames_ >= 600) {
     U9R_LOG("water order: %u frames with near translucent water; after its first batch: %u resident, %u depth-writing, "
-            "%u translucent non-water batches",
-            water_frames_, after_water_res_, after_water_depth_, after_water_blend_);
-    water_frames_ = after_water_res_ = after_water_depth_ = after_water_blend_ = 0;
+            "%u translucent non-water batches (%u split at the water surface)",
+            water_frames_, after_water_res_, after_water_depth_, after_water_blend_, over_batches_);
+    water_frames_ = after_water_res_ = after_water_depth_ = after_water_blend_ = over_batches_ = 0;
   }
   view_valid_ = false;
   proj_valid_ = false;

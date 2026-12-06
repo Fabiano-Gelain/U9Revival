@@ -591,6 +591,15 @@ class Renderer {
   Com<ID3D11RenderTargetView> water_rtv_;
   Com<ID3D11ShaderResourceView> water_depth_srv_, water_col_srv_;
   bool water_deferred_ = false;  // Something was drawn into the water targets this frame.
+  // Translucent draws without depth write in front of the deferred water (over_water_draw): kept out of
+  // the scene, which the composite treats as the bed under the water, and laid over the shaded water.
+  Com<ID3D11Texture2D> over_col_;
+  Com<ID3D11RenderTargetView> over_rtv_;
+  Com<ID3D11ShaderResourceView> over_srv_;
+  Com<ID3D11PixelShader> ps_over_, ps_over_ms_;
+  bool over_drawn_ = false;
+  uint32_t over_batches_ = 0;
+  bool over_water_draw(UINT count, UINT first, ID3D11BlendState* blend, ID3D11DepthStencilState* depth);
   uint32_t depth_writes_after_ui_ = 0, depth_snapshot_frames_ = 0;
   // Draw order around the near (translucent) water, for the planned refraction copy: batches after the
   // first translucent water batch of a frame, by kind, logged every 600 frames with near water.
@@ -667,6 +676,7 @@ class Renderer {
   // draw of the dumped frame, logged where it changed.
   void dump_pixel(const char* tag);
   void dump_pixel_log();
+  void dump_pixel_from(const char* tag, ID3D11Texture2D* src);  // Same column of another rt-sized RGBA8 target.
   Com<ID3D11Texture2D> dpx_resolve_, dpx_staging_;
   std::vector<std::string> dpx_tags_;
   Com<ID3D11Buffer> uwp_buf_;

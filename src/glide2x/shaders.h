@@ -166,6 +166,14 @@ float voodoo_w_depth(float oow) {
   return saturate(1.0 - wf / 65536.0);
 }
 
+#ifdef OVER_WATER
+// The deferred water's depth (over_water_draw): the draw is split at the water surface.
+#ifdef FX_MS
+Texture2DMS<float> ow_depth : register(t13);
+#else
+Texture2D<float> ow_depth : register(t13);
+#endif
+#endif
 #ifdef FX_MASK
 // The scene's depth so far (fx_mask_draw unbinds it as DSV): effects hidden behind opaque geometry
 // must not enter the mask.
@@ -418,6 +426,19 @@ PSOut ps_main(PSIn i) {
     // Screen blend: added light never clips (8-bit scene), bright areas gain little.
     c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(sun_inscatter(i.oow, f, i.pos.xy)));
   }
+#ifdef OVER_WATER
+  {
+    // sky_id.z: 0 keeps the part behind the water surface (scene), 1 the part in front (over_col_);
+    // sky_id.w: the water target's clear depth (no water there). Only Voodoo W reaches here.
+#ifdef FX_MS
+    float wv = ow_depth.Load(int2(i.pos.xy), 0);
+#else
+    float wv = ow_depth.Load(int3(i.pos.xy, 0));
+#endif
+    bool front = wv > sky_id.w && voodoo_w_depth(i.oow) > wv;
+    if (front != (sky_id.z != 0)) discard;
+  }
+#endif
   PSOut o;
   o.color = c;
   o.depth = (flags.x & VOODOO_W) ? voodoo_w_depth(i.oow) : i.pos.z;
@@ -2427,6 +2448,18 @@ float3 wt_lin(float3 c) { return pow(saturate(c), 2.2); }
 // hard straight line (user s760, 2026-11-19). A wet band on the ground above the waterline was tried
 // with it and removed (user: ugly).
 Texture2D<float> p_shore : register(t40);
+// Translucent draws in front of the deferred water (renderer over_water_draw), premultiplied.
+#ifdef POST_MS
+Texture2DMS<float4> p_over : register(t45);
+float4 over_at(int2 p, uint n) {
+  float4 s = 0;
+  for (uint i = 0; i < n; ++i) s += p_over.Load(p, i);
+  return s / n;
+}
+#else
+Texture2D<float4> p_over : register(t45);
+float4 over_at(int2 p, uint n) { return p_over.Load(int3(p, 0)); }
+#endif
 float ps_shore(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   int2 f = int2(pos.xy);
   int s = int(p_fx.x);
@@ -2654,6 +2687,11 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
   c.rgb *= wpx ? 1.0 : ao;  // Under deferred water the AO went onto the bed (water_shade).
   c.rgb += fx_add;
   float2 tuv = (pos.xy / p_fx.x) / p_fx_size.xy;
+#ifdef POST_MS
+  float4 ov = over_at(p, n);
+#else
+  float4 ov = over_at(p, 1);
+#endif
   float4 refl = 0;
   if (p_ssr.x > 0 && is_water(p)) {
     refl = p_ssr_tex.SampleLevel(p_lin_smp, (pos.xy / p_ssr2.x) / p_ssr2.yz, 0);
@@ -2712,6 +2750,10 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     // midtones, so bloom and rays keep the calibrated look and only highlights change.
     float3 h = tone_inv(pow(saturate(c.rgb), 2.2), p_tone.z);
     h = (h * (1.0 - refl.a) + refl.rgb) * p_tone.y;
+    // The layer through the same tone curve as the scene, or the split showed at the water line.
+    // Alpha-blended parts unpremultiplied first; additive ones (alpha 0) added.
+    if (ov.a > 1.0 / 255.0) h = h * (1.0 - ov.a) + tone_inv(pow(saturate(ov.rgb / ov.a), 2.2), p_tone.z) * p_tone.y * ov.a;
+    else if (any(ov.rgb > 0.0)) h += tone_inv(pow(saturate(ov.rgb), 2.2), p_tone.z) * p_tone.y;
     // Under water the medium first: uw_apply treats h as a lit surface (divides by the game's light
     // and relights), so added light (bloom, rays) taken in with it was amplified ~3x and tinted by
     // whatever was bright on screen: the beach slope near the surface flipped colors as the camera
@@ -2729,6 +2771,7 @@ float4 ps_post_fog(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     c.rgb = pow(max(tone(h, p_tone.z), 0.0), 1.0 / 2.2);
   } else {
     c.rgb = lerp(c.rgb, pow(saturate(refl.rgb / max(refl.a, 1e-4)), 1.0 / 2.2), refl.a);
+    c.rgb = ov.rgb + c.rgb * (1.0 - ov.a);
     // Screen blend: the 8-bit scene has no headroom, plain addition clipped sunlit sand and sky to white.
     if (p_uw.x != 0) c.rgb = pow(saturate(uw_apply(pow(saturate(c.rgb), 2.2), p)), 1.0 / 2.2);  // Medium first (above).
     c.rgb = 1.0 - (1.0 - saturate(c.rgb)) * (1.0 - saturate(add));

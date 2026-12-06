@@ -326,6 +326,9 @@ Config load() {
   if (int key = int(wcstol(buf, nullptr, 0)); key >= 0 && key < 256) c.texture_array_key = key;
   c.frame_dump_frames = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpFrames", 1, path), 1, 120);
   c.frame_probe = GetPrivateProfileIntW(L"Debug", L"FrameProbe", c.frame_probe, path) != 0;
+  c.frame_dump_px = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpPixelX", c.frame_dump_px, path), 0, 999);
+  c.frame_dump_py = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpPixelY", c.frame_dump_py, path), 0, 999);
+  c.frame_dump_rows = std::clamp<int>(GetPrivateProfileIntW(L"Debug", L"FrameDumpPixelRows", c.frame_dump_rows, path), 1, 512);
 
   c.virtual_cursor = GetPrivateProfileIntW(L"Input", L"VirtualCursor", c.virtual_cursor, path) != 0;
   c.smooth_mouse_look = GetPrivateProfileIntW(L"Input", L"SmoothMouseLook", c.smooth_mouse_look, path) != 0;

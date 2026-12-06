@@ -296,6 +296,12 @@ struct Config {
   int screenshot_key = 0x191;  // [Debug] ScreenshotKey (Shift+Scroll Lock): full-monitor capture to u9r_shots.
   int frame_dump_key = 0;  // [Debug] FrameDumpKey: log every draw batch of the next frame (0x6D = keypad -); off.
   int frame_dump_frames = 1;  // Consecutive frames per F10 press.
+  // [Debug] FrameDumpPixelX/Y: the pixel traced after every dump batch, in permille of the screen
+  // (from the top left); default the lower middle.
+  int frame_dump_px = 500, frame_dump_py = 650;
+  // [Debug] FrameDumpPixelRows: trace a column of this many pixels down from there (> 1: written to
+  // <game>\u9r_dump_column_N.csv, changes only, plus the post composite at the end).
+  int frame_dump_rows = 1;
   bool frame_probe = false;   // [Debug] FrameProbe: F10 dumps also write triangles + images to u9r_probe_N.bin.
   int mesh_path_key = 0;      // Toggle MeshFastPath in game (A/B comparisons); 0 = none.
   int gpu_water_key = 0;      // Toggle GpuWater in game; 0 = none.

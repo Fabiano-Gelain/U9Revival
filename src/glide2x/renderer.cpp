@@ -391,6 +391,10 @@ bool Renderer::create_targets(HWND hwnd) {
       device_->CreateRenderTargetView(water_col_.Get(), nullptr, &water_rtv_);
       device_->CreateShaderResourceView(water_col_.Get(), nullptr, &water_col_srv_);
     }
+    if (SUCCEEDED(device_->CreateTexture2D(&wd, nullptr, &over_col_))) {
+      device_->CreateRenderTargetView(over_col_.Get(), nullptr, &over_rtv_);
+      device_->CreateShaderResourceView(over_col_.Get(), nullptr, &over_srv_);
+    }
     water_deferred_ = true;  // Cleared with the scene's first depth clear.
   }
   post_targets();
@@ -550,6 +554,8 @@ void Renderer::release_targets() {
   world_depth_.Reset();
   water_dsv_.Reset(), water_rtv_.Reset(), water_depth_srv_.Reset(), water_col_srv_.Reset();
   water_depth_.Reset(), water_col_.Reset();
+  over_rtv_.Reset(), over_srv_.Reset(), over_col_.Reset();
+  over_drawn_ = false;
   water_deferred_ = false;
   world_depth_saved_ = false;
   scene_ms_srv_.Reset();
@@ -1141,16 +1147,20 @@ void Renderer::flush_verts() {
       // bed and what lies under the water; the composite puts the water back (WaterLook).
       const bool defer = (snap_.c.flags[0] & 1024) && blended && water_rtv_ && config().water_look && post_active() &&
                          world_drawing_ && !underwater_;
+      bool over = false;
       if (defer) {
         bind_target(3);
         set_om(opaque_.Get(), depth);
         water_deferred_ = true;
+        ctx_->Draw(chunk, first);
+      } else if (fx_tile && water_deferred_ && over_water_draw(chunk, first, blend, depth)) {
+        over = true;
       } else {
         bind_target(1);
         set_om(blend, depth);
+        ctx_->Draw(chunk, first);
       }
-      ctx_->Draw(chunk, first);
-      if (dump_active_) dump_pixel(defer ? "world deferred" : "world");
+      if (dump_active_) dump_pixel(defer ? "world deferred" : over ? "world split at the water" : "world");
       if (fx_tile) fx_mask_draw(chunk, first);
     }
     vb_offset_ += chunk_bytes;
@@ -2458,48 +2468,93 @@ bool Renderer::lfb_read_region(int buffer, uint32_t x, uint32_t y, uint32_t w, u
 }
 
 void Renderer::dump_pixel(const char* tag) {
-  if (!scene_ || dpx_tags_.size() >= 4096) return;
+  if (!scene_) return;
   D3D11_TEXTURE2D_DESC sd;
   scene_->GetDesc(&sd);
-  if (!dpx_staging_) {
+  if (sd.SampleDesc.Count > 1 && !dpx_resolve_) {
     D3D11_TEXTURE2D_DESC d = sd;
     d.SampleDesc.Count = 1, d.SampleDesc.Quality = 0;
     d.MipLevels = d.ArraySize = 1;
     d.BindFlags = 0;
     d.MiscFlags = 0;
-    if (sd.SampleDesc.Count > 1 && FAILED(device_->CreateTexture2D(&d, nullptr, &dpx_resolve_))) return;
-    d.Width = 4096, d.Height = 1;
-    d.Usage = D3D11_USAGE_STAGING;
-    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(device_->CreateTexture2D(&d, nullptr, &dpx_staging_))) return;
+    if (FAILED(device_->CreateTexture2D(&d, nullptr, &dpx_resolve_))) return;
   }
   ID3D11Texture2D* src = scene_.Get();
   if (sd.SampleDesc.Count > 1) {
     ctx_->ResolveSubresource(dpx_resolve_.Get(), 0, scene_.Get(), 0, sd.Format);
     src = dpx_resolve_.Get();
   }
-  const UINT x = sd.Width / 2, y = sd.Height * 13 / 20;
-  const D3D11_BOX box{x, y, 0, x + 1, y + 1, 1};
-  ctx_->CopySubresourceRegion(dpx_staging_.Get(), 0, UINT(dpx_tags_.size()), 0, 0, src, 0, &box);
   char t[96];
   std::snprintf(t, sizeof t, "%s (after dump batch %u, depth key %02x, blend %08x)", tag, dump_batch_, snap_.depth,
                 snap_.blend);
-  dpx_tags_.emplace_back(t);
+  dump_pixel_from(t, src);
+}
+
+// Column x, y .. y + rows - 1 of src (rt-sized, RGBA8, one sample) into staging column dpx_tags_.size().
+void Renderer::dump_pixel_from(const char* tag, ID3D11Texture2D* src) {
+  if (!src || dpx_tags_.size() >= 4096) return;
+  D3D11_TEXTURE2D_DESC sd;
+  src->GetDesc(&sd);
+  const UINT rows = std::min<UINT>(UINT(config().frame_dump_rows), sd.Height);
+  D3D11_TEXTURE2D_DESC cur{};
+  if (dpx_staging_) dpx_staging_->GetDesc(&cur);
+  if (!dpx_staging_ || cur.Height != rows) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = 4096, d.Height = rows, d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dpx_staging_.Reset();
+    if (FAILED(device_->CreateTexture2D(&d, nullptr, &dpx_staging_))) return;
+  }
+  const UINT x = sd.Width * UINT(config().frame_dump_px) / 1000;
+  const UINT y = std::min(sd.Height * UINT(config().frame_dump_py) / 1000, sd.Height - rows);
+  const D3D11_BOX box{x, y, 0, x + 1, y + rows, 1};
+  ctx_->CopySubresourceRegion(dpx_staging_.Get(), 0, UINT(dpx_tags_.size()), 0, 0, src, 0, &box);
+  dpx_tags_.emplace_back(tag);
 }
 
 void Renderer::dump_pixel_log() {
   if (dpx_tags_.empty() || !dpx_staging_) return;
+  D3D11_TEXTURE2D_DESC sd;
+  dpx_staging_->GetDesc(&sd);
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx_->Map(dpx_staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) {
     const uint8_t* p = static_cast<const uint8_t*>(m.pData);
-    uint32_t prev = 0xffffffffu;
-    for (size_t i = 0; i < dpx_tags_.size(); ++i) {
+    auto at = [&](size_t i, UINT r) {
       uint32_t v;
-      std::memcpy(&v, p + i * 4, 4);
-      if (v != prev)
-        U9R_LOG("dump pixel %zu: rgba %u %u %u %u after %s", i, v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, v >> 24,
-                dpx_tags_[i].c_str());
-      prev = v;
+      std::memcpy(&v, p + size_t(r) * m.RowPitch + i * 4, 4);
+      return v;
+    };
+    if (sd.Height == 1) {
+      uint32_t prev = 0xffffffffu;
+      for (size_t i = 0; i < dpx_tags_.size(); ++i) {
+        const uint32_t v = at(i, 0);
+        if (v != prev)
+          U9R_LOG("dump pixel %zu: rgba %u %u %u %u after %s", i, v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, v >> 24,
+                  dpx_tags_[i].c_str());
+        prev = v;
+      }
+    } else {
+      // Columns go to a CSV: row, tag, rgba per change of each row (the first entry has every row).
+      wchar_t path[MAX_PATH];
+      GetModuleFileNameW(nullptr, path, MAX_PATH);
+      if (wchar_t* slash = wcsrchr(path, L'\\'))
+        swprintf_s(slash + 1, MAX_PATH - (slash + 1 - path), L"u9r_dump_column_%u.csv", dump_count_);
+      if (FILE* f = _wfopen(path, L"w")) {
+        std::fprintf(f, "entry,row,r,g,b,a,tag\n");
+        for (size_t i = 0; i < dpx_tags_.size(); ++i)
+          for (UINT r = 0; r < sd.Height; ++r) {
+            const uint32_t v = at(i, r);
+            if (i == 0 || v != at(i - 1, r))
+              std::fprintf(f, "%zu,%u,%u,%u,%u,%u,\"%s\"\n", i, r, v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff,
+                           v >> 24, dpx_tags_[i].c_str());
+          }
+        std::fclose(f);
+        U9R_LOG("dump column: %zu entries x %u rows at %d/%d permille -> u9r_dump_column_%u.csv", dpx_tags_.size(),
+                sd.Height, config().frame_dump_px, config().frame_dump_py, dump_count_);
+      }
     }
     ctx_->Unmap(dpx_staging_.Get(), 0);
   }
