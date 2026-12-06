@@ -76,10 +76,10 @@
     <div>
       <h3>Lighting and atmosphere</h3>
       <ul class="list">
-        <li><b>Ambient occlusion</b> <span>Intel XeGTAO by default, NVIDIA HBAO+ or a built-in GTAO: contact darkening in corners, under eaves and around objects.</span></li>
-        <li><b>Global illumination</b> <span>one bounce of light, sky light, and light from spells and flames, in screen space.</span></li>
-        <li><b>Character sun shadows</b> <span>soft, contact-hardening shadows at the real sun size instead of the round blob (the blob stays at night and under water).</span></li>
-        <li><b>Height fog, distance haze, light shafts, bloom</b> <span>fog that hides the edge of the world, sunlit haze over the far landscape, and a soft glow around bright light.</span></li>
+        <li><b>Ambient occlusion</b> <span>Darker corners and contact shadows. Intel XeGTAO by default; NVIDIA HBAO+ or GTAO optional.</span></li>
+        <li><b>Bounced light</b> <span>Light from the sun, sky, spells and fires bounces once off nearby surfaces.</span></li>
+        <li><b>Character shadows</b> <span>Real sun shadows, soft at a distance and sharp at the feet. The old round blob is still used at night and under water.</span></li>
+        <li><b>Fog, haze, light shafts, bloom</b> <span>Fog hides the edge of the world, far hills get sunlit haze, bright lights glow.</span></li>
       </ul>
     </div>
   </div>
@@ -89,9 +89,9 @@
     <div>
       <h3>Water</h3>
       <ul class="list">
-        <li><b>A surface you can see into</b> <span>the bed through the water with depth absorption and refraction, Fresnel, mirror and screen-space reflections, and sun glints.</span></li>
-        <li><b>Waves that react</b> <span>a wave simulation around the camera: ripples and wakes where characters wade or swim, raindrops and rougher water in storms.</span></li>
-        <li><b>Under water</b> <span>light absorbed with depth, caustics and light from the rippled surface, the sky window seen from below, bubbles, and characters no longer turned black by the engine.</span></li>
+        <li><b>Clear water</b> <span>You see the bottom, with refraction, reflections and sun glints.</span></li>
+        <li><b>Live waves</b> <span>Ripples and wakes around swimmers and waders, raindrops, rougher water in storms.</span></li>
+        <li><b>Under water</b> <span>Light fades with depth, caustics on the bottom, the sky visible through the surface, bubbles.</span></li>
       </ul>
     </div>
   </div>
@@ -101,12 +101,12 @@
     <div>
       <h3>Image and world</h3>
       <ul class="list">
-        <li><b>Native resolution and widescreen</b> <span>borderless fullscreen, Hor+ (the view widens, the original vertical field of view stays).</span></li>
-        <li><b>Anti-aliasing</b> <span>MSAA up to 8x, temporal AA with sharpening, supersampling, or a lower 3D resolution scaled up with the HUD kept sharp.</span></li>
-        <li><b>Sharp textures</b> <span>the crisp pixels of the original art without shimmering in the distance; smooth or original filtering if preferred.</span></li>
-        <li><b>The engine's full draw distance</b> <span>8000 units with full detail (no LOD switches); objects fade in instead of popping up.</span></li>
-        <li><b>Books and the map over the live world</b> <span>instead of a frozen picture, with an even depth-of-field blur; the belt stays sharp, so spells can still be dragged onto it.</span></li>
-        <li><b>Animations at their intended rate</b> <span>fire, spells and water texture animations at 15 fps instead of 12.5.</span></li>
+        <li><b>Widescreen</b> <span>Native resolution, borderless fullscreen. The view gets wider; the vertical view stays the same.</span></li>
+        <li><b>Anti-aliasing</b> <span>MSAA up to 8x, TAA with sharpening, or supersampling. The 3D can also render at a lower resolution with a sharp HUD.</span></li>
+        <li><b>Sharp textures</b> <span>The original pixel art stays crisp without shimmering far away. Smooth or original filtering optional.</span></li>
+        <li><b>Draw distance 8000</b> <span>Full detail all the way out. Objects fade in instead of popping.</span></li>
+        <li><b>Books and map over the live game</b> <span>The world keeps moving behind them, slightly blurred. The belt stays sharp so you can still drag spells onto it.</span></li>
+        <li><b>Correct animation speed</b> <span>Fire, spells and water animate at 15 fps, as intended, instead of 12.5.</span></li>
       </ul>
     </div>
   </div>
@@ -140,16 +140,16 @@
   <p class="lead">Same game, same rules. It just runs and responds better on current hardware.</p>
   <div class="cols">
     <ul class="list">
-      <li><b>A steady 60 fps</b> <span>at the maximum draw distance (99 % of frames under 16.8 ms in the test town): geometry, water and textures live on the GPU and slow engine routines are replaced by faster ones that give the same results.</span></li>
-      <li><b>Fewer hitches</b> <span>world cells unload over several frames, and cells seen in the last 20 seconds are kept, so dialog camera cuts no longer reload the same area (long frames in a church dialog: 17 down to 1).</span></li>
-      <li><b>Fast start</b> <span>a shader cache on disk takes the start to a running world from 18.7 s to 3.7 s after the first launch.</span></li>
-      <li><b>Precise frame timing</b> <span>and smooth mouse look, without the stepping of the original timer.</span></li>
+      <li><b>60 fps</b> <span>At the maximum draw distance, 99% of frames under 16.8 ms in the test town. Geometry, water and textures moved to the GPU; slow engine code rewritten.</span></li>
+      <li><b>Fewer hitches</b> <span>Areas seen in the last 20 seconds stay loaded and unloading is spread out. Dialog camera cuts no longer reload the area (long frames in a church dialog: 17 to 1).</span></li>
+      <li><b>Fast start</b> <span>Shaders are cached on disk: loading into the world takes 3.7 s instead of 18.7 s after the first launch.</span></li>
+      <li><b>Smooth mouse look</b> <span>Precise frame timing, no stutter from the original timer.</span></li>
     </ul>
     <ul class="list">
-      <li><b>Diagonal movement</b> <span>forward and sidestep together, which the original did not allow.</span></li>
-      <li><b>The whole widescreen works</b> <span>the cursor, the backpack and other panels can be used across the full width; books close from clicks in the side bars.</span></li>
-      <li><b>Key remapping</b> <span>24 main commands, an extra key per belt slot and conflict checks, in the launcher; the game's own keymaps stay untouched.</span></li>
-      <li><b>Interiors in doorways</b> <span>the room the Avatar is in stays drawn while the camera sits in the doorway.</span></li>
+      <li><b>Diagonal movement</b> <span>Walk forward and sidestep at the same time.</span></li>
+      <li><b>Full-width UI</b> <span>Cursor, backpack and panels work across the whole screen. Clicking the side bars closes books.</span></li>
+      <li><b>Key remapping</b> <span>24 commands, an extra key per belt slot, conflict checks. Set in the launcher; the game's keymaps are left alone.</span></li>
+      <li><b>Doorways</b> <span>The room no longer disappears when the camera is in a doorway.</span></li>
     </ul>
   </div>
 </section>
@@ -172,14 +172,14 @@
     <div>
       <h3>Engine fixes</h3>
       <ul class="list">
-        <li><b>NPC placement</b> <span>characters moved by their daily schedule land on the floor instead of on counters and tables.</span></li>
-        <li><b>Camera shake</b> <span>the random shake caused by far-away creatures is gone.</span></li>
-        <li><b>Spell binding</b> <span>candles left lit on a binding pentagram no longer restart the ritual each time their area loads, which opened an invisible incantation prompt that took the keyboard (Castle Britannia).</span></li>
-        <li><b>Crashes</b> <span>from characters without a world object, when a dropped item settles against an object without collision geometry, and the movie crash after long sessions (the launcher starts a large-address-aware copy of <code>u9.exe</code>; the original is untouched).</span></li>
-        <li><b>Area music</b> <span>crossing the gap between two areas with the same tune, or a short fight, no longer stops it and starts it again from the beginning; it keeps playing and picks up where it was.</span></li>
-        <li><b>Characters under water</b> <span>are lit instead of turned black.</span></li>
-        <li><b>Swamp mud</b> <span>stays opaque at every distance.</span></li>
-        <li><b>Problem reports</b> <span>a log, crash minidumps and a lost-device message, and a one-click report zip in the launcher.</span></li>
+        <li><b>NPC placement</b> <span>NPCs on their daily schedule end up on the floor, not on tables and counters.</span></li>
+        <li><b>Camera shake</b> <span>No more random shaking from creatures far away.</span></li>
+        <li><b>Spell binding</b> <span>Candles left lit on a pentagram no longer restart the ritual when the area loads (this used to open an invisible prompt that took over the keyboard, in Castle Britannia).</span></li>
+        <li><b>Crashes</b> <span>Fixed: characters without a world object, items dropped against objects without collision, and the movie crash after long sessions (the launcher runs a large-address-aware copy of <code>u9.exe</code>; the original is untouched).</span></li>
+        <li><b>Area music</b> <span>Keeps playing between two areas with the same tune or after a short fight, instead of restarting.</span></li>
+        <li><b>Characters under water</b> <span>Lit properly instead of black.</span></li>
+        <li><b>Swamp mud</b> <span>Stays opaque at any distance.</span></li>
+        <li><b>Problem reports</b> <span>Log, crash dumps and a one-click report zip in the launcher.</span></li>
       </ul>
     </div>
   </div>
@@ -221,23 +221,23 @@
     <div>
       <h3>Planned</h3>
       <ul class="list todo">
-        <li><b>Above 60 fps</b> <span>the game simulates at 60 Hz; frames in between will be interpolated (camera and moving characters are already interpolated and verified identical to the engine frame).</span></li>
-        <li><b>Smooth flipbook animations</b> <span>fire, spells and water interpolated between their texture frames.</span></li>
-        <li><b>Before/after comparisons</b> <span>for every effect and fix on this page.</span></li>
-        <li><b>A long soak test</b> <span>one to two hours of play checked for memory and frame-time growth.</span></li>
-        <li><b>Leaner memory</b> <span>fixed-size pools and caps on the GPU geometry and texture caches.</span></li>
-        <li><b>Automated image tests</b> <span>fixed places compared by image to catch regressions.</span></li>
+        <li><b>Above 60 fps</b> <span>The game runs at 60 Hz; extra frames will be interpolated. Camera and characters already are.</span></li>
+        <li><b>Smoother animations</b> <span>Fire, spells and water blended between their frames.</span></li>
+        <li><b>Before/after shots</b> <span>For every effect and fix on this page.</span></li>
+        <li><b>Long play test</b> <span>One to two hours, checking memory and frame times.</span></li>
+        <li><b>Less memory</b> <span>Fixed pools and limits on the GPU caches.</span></li>
+        <li><b>Image tests</b> <span>Fixed spots compared automatically to catch regressions.</span></li>
       </ul>
     </div>
     <div>
       <h3>In the code, off for now</h3>
       <ul class="list off">
-        <li><b>Sun shadows for the whole scene</b> <span>buildings and trees keep the game's baked lighting; scene shadows exist but did not look right yet.</span></li>
-        <li><b>Per-pixel point lights</b> <span>and their shadows, terrain shadows.</span></li>
+        <li><b>Shadows for buildings and trees</b> <span>Working, but not good enough yet. The game's baked lighting is used for now.</span></li>
+        <li><b>Per-pixel point lights</b> <span>With shadows, plus terrain shadows.</span></li>
       </ul>
       <h3>Not planned</h3>
       <ul class="list off">
-        <li><b>A larger world view than the engine's</b> <span>see why the draw distance stops at 8000.</span></li>
+        <li><b>Draw distance above 8000</b> <span>See why it stops at 8000.</span></li>
         <li><b>Changes to game content</b> <span>beyond the community patch.</span></li>
       </ul>
     </div>
