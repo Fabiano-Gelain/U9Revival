@@ -5,7 +5,7 @@ A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases
 exactly as it was made.</p>
 
 <p align="center">
-<a href="https://github.com/Fabiano-Gelain/U9Revival/releases"><b>Download beta 0.8.2</b></a> ·
+<a href="https://github.com/Fabiano-Gelain/U9Revival/releases"><b>Download beta 0.8.3</b></a> ·
 <a href="https://fabiano-gelain.github.io/U9Revival/">Website and screenshots</a> ·
 <a href="https://github.com/Fabiano-Gelain/U9Revival/issues">Report a problem</a>
 </p>
@@ -116,6 +116,8 @@ The rune/sigil and Mariah/Jaana fixes need a new game.
 - Crashes from characters without a world object, when a dropped item settles against an object
   without collision geometry, and the movie crash after long sessions (the
   launcher starts a large-address-aware copy of `u9.exe`; the original is untouched).
+- Area music: crossing the gap between two areas with the same tune, or a short fight, no longer
+  stops it and starts it again from the beginning; it keeps playing and picks up where it was.
 - Characters under water are lit instead of turned black; swamp mud stays opaque at every distance.
 - Problem reports: a log, crash minidumps, a lost-device message, and a one-click report zip in the
   launcher.
@@ -134,7 +136,7 @@ open so Steam counts play time.
 Requires the Steam or GOG release of Ultima IX (1.19), Windows 10 or 11 and a Direct3D 11 GPU. nGlide,
 which ships with both releases, stays installed: U9 Revival keeps it as the way back.
 
-1. Download `U9Revival-0.8.2-beta.zip` from the [releases page](https://github.com/Fabiano-Gelain/U9Revival/releases).
+1. Download `U9Revival-0.8.3-beta.zip` from the [releases page](https://github.com/Fabiano-Gelain/U9Revival/releases).
 2. Extract the whole zip into the game folder, next to `u9.exe` (Steam:
    `Steam\steamapps\common\Ultima IX`; GOG: the folder you installed to). Nothing in it replaces a game
    file: the renderer and the default settings wait inside the `u9revival` folder.
@@ -158,7 +160,7 @@ Galaxy: Manage installation > Verify / Repair).
 Every setting and the troubleshooting steps are in the release's `U9Revival_README.md`
 ([dist/README.md](dist/README.md)).
 
-## Beta 0.8.2: known limitations
+## Beta 0.8.3: known limitations
 
 - **60 fps.** The game simulates at 60 Hz; displaying more frames needs frame interpolation, which is in
   progress.

@@ -1919,7 +1919,15 @@ int uw_probe_slot(int2 p) {
 }
 
 float3 uw_apply(float3 h, int2 p) {
-  float3 L0 = p_uw5.xyz;  // Light in the water: the sky's color for the time and weather (clear noon 0.95).
+  // Light in the water from the sky's color (clear noon 0.95). The table is normalized per channel by the
+  // blue noon sky, so morning came out 27% brighter than noon (09:00: 1.16 1.21 1.20) and dawn's red above
+  // noon's (06:48: 1.29 0.43 0.20, the bright sepia water of s1060): brightness capped at noon's, the
+  // sky's tint kept at half strength (sqrt; the captured 5-40 degree band is more saturated than the
+  // whole dome lighting the water). Ls keeps the real sky for what is seen through Snell's window.
+  float3 Ls = p_uw5.xyz;
+  float lr = dot(Ls, float3(0.2126, 0.7152, 0.0722)) / 0.95;
+  float3 tint = sqrt(Ls / (0.95 * max(lr, 1e-4)));
+  float3 L0 = 0.95 * min(lr, 1.0) * tint / max(dot(tint, float3(0.2126, 0.7152, 0.0722)), 1e-4);
   float H = p_uw2.x;
   float zc = max(H - p_cam.z, 0.0);
   float vis_deep = p_uw3.y > 0 ? p_uw3.y : 2500.0;
@@ -1936,7 +1944,10 @@ float3 uw_apply(float3 h, int2 p) {
   // Scattering share toward the eye: the water body's color. Half the clear water's turquoise filter
   // (user's choice 2026-11-29, palette B: the water keeps the sky's tone at dawn and dusk), going to a
   // neutral 0.14 in storms, which gives the approved rain (far water ~44 grey at 09:20, the game's fog).
-  float3 alb = lerp(float3(0.28, 0.48, 0.52), 0.14, p_uw5.w);
+  // Clear water at 0.45 of that (2026-12-06, s1061-s1063 at 09:07): open water 160 deep measured
+  // luminance 0.35, brighter than the same sea seen from above (0.12-0.24); now 0.17 at 30 deep, 0.10 at
+  // 160. The storm grey stays as approved.
+  float3 alb = lerp(0.45 * float3(0.28, 0.48, 0.52), 0.14, p_uw5.w);
   float3 rc = ray_at(game_xy(float2(p) + 0.5));
   float3 rw = normalize(float3(dot(p_inv0.xyz, rc), dot(p_inv1.xyz, rc), dot(p_inv2.xyz, rc)));
   float rz = rw.z;
@@ -2022,11 +2033,13 @@ float3 uw_apply(float3 h, int2 p) {
     // Sun shafts (ps_uw_shafts): the sun light scattered toward the eye, forward-peaked (Henyey-
     // Greenstein, g 0.5, 1 = isotropic) around the refracted sun, times the mean beam light along the
     // ray; short runs (near objects, looking up close under the surface) hold less of it.
+    // Scaled by the water's own scattering share (alb): without it the shafts were ~0.23 x phase of the
+    // whole water body, +45% toward the low sun at dawn (s1060) and +20% at 09:07 (s1063).
     float2 suv = (float2(p) + 0.5) / (p_fx_size.xy * p_fx.x);
     float S = 4.0 * p_rays.SampleLevel(p_lin_smp, suv, 0);
     float mu = dot(rw, uw_sun_dir());
     float ph = 0.75 / pow(1.25 - mu, 1.5);
-    ins += (0.1 * p_uw.w * p_uw3.x) * Lc * float3(0.55, 0.95, 1.0) * (ph * S * (1.0 - exp(-tm / 150.0)));
+    ins += (0.1 * p_uw.w * p_uw3.x) * Lc * alb * (ph * S * (1.0 - exp(-tm / 150.0)));
   }
   float3 T = exp(-sig * tm);
   float3 beyond = h;
@@ -2057,11 +2070,11 @@ float3 uw_apply(float3 h, int2 p) {
     // Leaving direction for the sky color; past the critical angle the grazing horizon.
     float3 tdir = refract(rw, -n, 1.333);
     if (dot(tdir, tdir) < 1e-4) tdir = normalize(float3(rw.xy, 1e-3));
-    float3 air = L0 * lerp(float3(0.55, 0.68, 0.80), float3(0.30, 0.50, 0.85), saturate(tdir.z));
-    // An overcast sky is an even grey: 0.28 x L0 is the measured storm sky itself (L0 = 0.95 x sky /
+    float3 air = Ls * lerp(float3(0.55, 0.68, 0.80), float3(0.30, 0.50, 0.85), saturate(tdir.z));
+    // An overcast sky is an even grey: 0.28 x Ls is the measured storm sky itself (Ls = 0.95 x sky /
     // clear noon sky ~0.28).
-    air = lerp(air, 0.28 * L0, p_uw5.w);
-    if (p_uw2.w != 1.0) air += L0 * p_wat2.y * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
+    air = lerp(air, 0.28 * Ls, p_uw5.w);
+    if (p_uw2.w != 1.0) air += Ls * p_wat2.y * (4.0 * pow(saturate(dot(tdir, p_uw2.yzw)), 120.0));
     // What stands above the water inside the window (not the surface plane itself).
     if (p_uw3.w >= 2 && d > 0.0 && t > tw + 8.0) air = lerp(air, h, 0.8);
     beyond = lerp(air, mirror, F);

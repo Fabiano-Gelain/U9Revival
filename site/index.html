@@ -36,9 +36,9 @@
   <img src="img/hero.jpg" alt="The Avatar on the shore at dusk under pink clouds, a lighthouse and a wooden pier beside the calm sea" width="2000" height="945">
   <div class="copy">
     <img class="title" src="img/title.png" alt="U9 Revival" width="1220" height="220">
-    <p class="tag">Ultima IX: Ascension, preserved and gently restored. A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases, with the game left exactly as it was made. <span class="badge">Beta 0.8.2</span></p>
+    <p class="tag">Ultima IX: Ascension, preserved and gently restored. A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases, with the game left exactly as it was made. <span class="badge">Beta 0.8.3</span></p>
     <div class="buttons">
-      <a class="btn gold" href="https://github.com/Fabiano-Gelain/U9Revival/releases">Download beta 0.8.2</a>
+      <a class="btn gold" href="https://github.com/Fabiano-Gelain/U9Revival/releases">Download beta 0.8.3</a>
       <a class="btn" href="https://github.com/Fabiano-Gelain/U9Revival">Source on GitHub</a>
     </div>
   </div>
@@ -176,6 +176,7 @@
         <li><b>Camera shake</b> <span>the random shake caused by far-away creatures is gone.</span></li>
         <li><b>Spell binding</b> <span>candles left lit on a binding pentagram no longer restart the ritual each time their area loads, which opened an invisible incantation prompt that took the keyboard (Castle Britannia).</span></li>
         <li><b>Crashes</b> <span>from characters without a world object, when a dropped item settles against an object without collision geometry, and the movie crash after long sessions (the launcher starts a large-address-aware copy of <code>u9.exe</code>; the original is untouched).</span></li>
+        <li><b>Area music</b> <span>crossing the gap between two areas with the same tune, or a short fight, no longer stops it and starts it again from the beginning; it keeps playing and picks up where it was.</span></li>
         <li><b>Characters under water</b> <span>are lit instead of turned black.</span></li>
         <li><b>Swamp mud</b> <span>stays opaque at every distance.</span></li>
         <li><b>Problem reports</b> <span>a log, crash minidumps and a lost-device message, and a one-click report zip in the launcher.</span></li>
@@ -203,7 +204,7 @@
   <h2>Install</h2>
   <p class="lead">Requires the Steam or GOG release of Ultima IX (1.19), Windows 10 or 11 and a Direct3D 11 GPU.</p>
   <ol class="steps">
-    <li>Download <code>U9Revival-0.8.2-beta.zip</code> from the <a href="https://github.com/Fabiano-Gelain/U9Revival/releases">releases page</a>.</li>
+    <li>Download <code>U9Revival-0.8.3-beta.zip</code> from the <a href="https://github.com/Fabiano-Gelain/U9Revival/releases">releases page</a>.</li>
     <li>Extract the whole zip into the game folder, next to <code>u9.exe</code> (Steam: <code>Steam\steamapps\common\Ultima IX</code>). Nothing in it replaces a game file.</li>
     <li>Start <code>U9Revival.exe</code>. On its first start it installs the renderer and keeps the game's own <code>glide2x.dll</code> (nGlide) as <code>glide2x_nglide.dll</code>, the way back. The footer then says <i>Installation OK</i>.</li>
     <li>Always start the game through the launcher; started directly, <code>u9.exe</code> can crash when a movie plays after a long session. On Steam, set it as the launch option so play time is counted: Library &gt; Ultima IX &gt; Properties &gt; Launch Options, <code>"C:\Program Files (x86)\Steam\steamapps\common\Ultima IX\U9Revival.exe" %command%</code> (adjust the path to your game folder).</li>
@@ -266,7 +267,7 @@
 <footer>
   <div class="in">
     <span>U9 Revival is a fan project, not affiliated with or endorsed by Electronic Arts. No game files are distributed.</span>
-    <span><span class="ok">Beta 0.8.2</span> · <a href="https://github.com/Fabiano-Gelain/U9Revival">github.com/Fabiano-Gelain/U9Revival</a></span>
+    <span><span class="ok">Beta 0.8.3</span> · <a href="https://github.com/Fabiano-Gelain/U9Revival">github.com/Fabiano-Gelain/U9Revival</a></span>
   </div>
 </footer>
 
