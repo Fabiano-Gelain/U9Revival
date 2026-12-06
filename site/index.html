@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>U9 Revival</title>
-<meta name="description" content="A drop-in modernization of Ultima IX: Ascension that preserves the original game: Direct3D 11 renderer, widescreen, new lighting and water, a steady 60 fps and engine fixes. No game file is modified.">
-<meta property="og:title" content="U9 Revival — Ultima IX: Ascension, preserved">
+<meta name="description" content="A drop-in mod for Ultima IX: Ascension: Direct3D 11 renderer, widescreen, new lighting and water, 60 fps and fixes for old engine bugs. Game files are not modified.">
+<meta property="og:title" content="U9 Revival — Ultima IX: Ascension on modern PCs">
 <meta property="og:description" content="Direct3D 11 renderer, widescreen, new lighting and water, a steady 60 fps and engine fixes for the Steam and GOG releases. No game file is modified.">
 <meta property="og:image" content="img/hero.jpg">
 <link rel="icon" href="img/icon.png">
@@ -36,7 +36,7 @@
   <img src="img/hero.jpg" alt="The Avatar on the shore at dusk under pink clouds, a lighthouse and a wooden pier beside the calm sea" width="2000" height="945">
   <div class="copy">
     <img class="title" src="img/title.png" alt="U9 Revival" width="1220" height="220">
-    <p class="tag">Ultima IX: Ascension, preserved and gently restored. A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases, with the game left exactly as it was made. <span class="badge">Beta 0.8.3</span></p>
+    <p class="tag">A new renderer for Ultima IX: Ascension (Steam and GOG): widescreen, 60 fps, better lighting and water, and fixes for old bugs. The game itself stays the same. <span class="badge">Beta 0.8.3</span></p>
     <div class="buttons">
       <a class="btn gold" href="https://github.com/Fabiano-Gelain/U9Revival/releases">Download beta 0.8.3</a>
       <a class="btn" href="https://github.com/Fabiano-Gelain/U9Revival">Source on GitHub</a>
@@ -47,29 +47,29 @@
 <main>
 
 <section id="idea">
-  <h2>Preserve first, improve with care</h2>
-  <p class="lead">Ultima IX has a world worth seeing again, but on a modern PC it runs through a Glide wrapper at 4:3, stutters, and carries bugs it shipped with in 1999. U9 Revival is a drop-in layer that fixes that without turning it into a different game.</p>
+  <h2>What this is</h2>
+  <p class="lead">On a modern PC, Ultima IX runs through a Glide wrapper at 4:3, stutters, and still has bugs from 1999. U9 Revival replaces that wrapper and fixes what it can. It is still the same game.</p>
   <div class="principles">
     <div>
-      <h3>Nothing on disk changes</h3>
-      <p>U9 Revival is a replacement <code>glide2x.dll</code> and a launcher. No game file is modified or distributed; patches are applied in memory. Remove the files and the original game is back. Saved games work in both directions.</p>
+      <h3>No game files are changed</h3>
+      <p>U9 Revival is a replacement <code>glide2x.dll</code> and a launcher. Patches are applied in memory, and no game files are modified or shipped. Delete the files and you are back to the original game. Saves work both ways.</p>
     </div>
     <div>
-      <h3>The game's look, not a new one</h3>
-      <p>The original textures stay crisp, the art direction and the baked lighting stay. Effects add what the 1999 hardware could not draw (light that bounces, water you can see into, shadows under characters) and every one of them can be switched off.</p>
+      <h3>Same art</h3>
+      <p>The original textures, art direction and baked lighting are kept. The new effects add things 1999 hardware couldn't do, like bounced light, clear water and character shadows. Each one can be turned off.</p>
     </div>
     <div>
-      <h3>The engine's world, untouched</h3>
-      <p>The engine still decides which world cells exist and when they load. U9 Revival only keeps recently seen cells a little longer and spreads unloads over several frames. Changes that would alter the fundamental cell streaming were left out on purpose, so the world behaves as it always has.</p>
+      <h3>Same world streaming</h3>
+      <p>The engine still decides which world cells exist and when they load. U9 Revival only keeps recently seen cells around a bit longer and spreads unloading over several frames. The streaming itself is left alone, so the world behaves the way it always did.</p>
     </div>
   </div>
-  <div class="note"><b>Why the draw distance stops at 8000.</b> That is the game's own maximum. Beyond it the engine streams and simulates a world it was never built for: at 20000, characters outside the loaded world crashed the game. U9 Revival goes as far as the engine was designed to go, with full detail and no popping, and no further.</div>
-  <p>Every replacement of an engine routine is exact: it was checked against the original code, result for result, before it shipped. Every engine patch first verifies the original bytes of the 1.19 <code>u9.exe</code> and switches itself off on any other build.</p>
+  <div class="note"><b>Why is the draw distance capped at 8000?</b> That's the game's own maximum. Past it, the engine has to stream and simulate more world than it was built for, and at 20000 characters outside the loaded area crashed the game. So it stops at 8000, with full detail and no pop-in.</div>
+  <p>Engine routines rewritten for speed were tested against the original code and give the same results. Each patch also checks the original bytes of the 1.19 <code>u9.exe</code> and turns itself off on any other build.</p>
 </section>
 
 <section id="visuals">
   <h2>What it looks like now</h2>
-  <p class="lead">All screenshots are from the current beta at 2560x1440, taken in the game with U9 Revival's capture key. The HUD and art are the original game's.</p>
+  <p class="lead">All screenshots come from the current beta at 2560x1440, taken in-game with U9 Revival's capture key. The HUD and art are from the original game.</p>
 
   <div class="feature">
     <figure><img src="img/moongate.jpg" alt="A purple moongate glowing on a riverbank at dusk, swans on the water and the Avatar on a wooden jetty" loading="lazy" width="1600" height="756"><figcaption>A moongate at dusk: its light on the riverbank, sunlit haze in the distance.</figcaption></figure>
@@ -137,10 +137,10 @@
 
 <section id="play">
   <h2>Smoother to play</h2>
-  <p class="lead">The same game, the same rules: it just responds and runs the way it should on today's hardware.</p>
+  <p class="lead">Same game, same rules. It just runs and responds better on current hardware.</p>
   <div class="cols">
     <ul class="list">
-      <li><b>A steady 60 fps</b> <span>at the maximum draw distance (99 % of frames under 16.8 ms in the test town): geometry, water and textures live on the GPU and slow engine routines are replaced by exact faster versions.</span></li>
+      <li><b>A steady 60 fps</b> <span>at the maximum draw distance (99 % of frames under 16.8 ms in the test town): geometry, water and textures live on the GPU and slow engine routines are replaced by faster ones that give the same results.</span></li>
       <li><b>Fewer hitches</b> <span>world cells unload over several frames, and cells seen in the last 20 seconds are kept, so dialog camera cuts no longer reload the same area (long frames in a church dialog: 17 down to 1).</span></li>
       <li><b>Fast start</b> <span>a shader cache on disk takes the start to a running world from 18.7 s to 3.7 s after the first launch.</span></li>
       <li><b>Precise frame timing</b> <span>and smooth mouse look, without the stepping of the original timer.</span></li>
@@ -156,7 +156,7 @@
 
 <section id="fixes">
   <h2>Fixes for the game itself</h2>
-  <p class="lead">Long-standing bugs of the 1.19 release, fixed in memory and on by default.</p>
+  <p class="lead">Old bugs in the 1.19 release, fixed in memory. All on by default.</p>
   <div class="cols">
     <div>
       <h3>Community patch 1.19h</h3>
@@ -187,7 +187,7 @@
 
 <section id="launcher">
   <h2>The launcher</h2>
-  <p class="lead">Every option in one place, in the colors of the old Ultima leather. It sets up the game correctly (Glide selected, the large-address-aware copy) and stays open so Steam counts play time.</p>
+  <p class="lead">All the options in one place, styled after the old Ultima leather. It sets up the game for you (Glide selected, the large-address-aware copy) and stays open so Steam still counts play time.</p>
   <div class="seg" role="tablist">
     <button role="tab" aria-selected="true" data-shot="0">Display</button>
     <button role="tab" aria-selected="false" data-shot="1">Effects</button>
@@ -246,7 +246,7 @@
 
 <section id="credits">
   <h2>Credits</h2>
-  <p class="lead">U9 Revival stands on the work of others. Thank you.</p>
+  <p class="lead">U9 Revival uses work from these people and projects. Thanks to all of them.</p>
   <div class="credits">
     <div><b>Ultima IX: Ascension</b><span>Origin Systems, 1999. Ultima is a trademark of Electronic Arts.</span></div>
     <div><b>Community patch 1.19h</b><span>The <a href="http://www.forgottenworld.de">Forgotten World</a> team. Shipped unchanged with its original readme.</span></div>
