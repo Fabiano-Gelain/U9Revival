@@ -49,6 +49,7 @@ target_link_libraries(u9r_core PUBLIC minhook)
 add_library(glide2x SHARED
   src/glide2x/dllmain.cpp
   src/glide2x/quest_trace.cpp
+  src/glide2x/music.cpp
   src/glide2x/proxy.cpp
   src/glide2x/glide_api.cpp
   src/glide2x/renderer.cpp

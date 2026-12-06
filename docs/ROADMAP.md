@@ -80,6 +80,7 @@ M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw
 - [x] NPCs moved by their schedule land on the floor instead of counters and tables (`NpcPlacementFix`)
 - [x] Crash guards for actors without world objects; random camera shake from far creatures (`FarShakeFix`); movie crash after long sessions (large-address-aware copy)
 - [x] Saved games compatible with the unmodified game in both directions
+- [x] Area music no longer stops at once and restarts from the beginning at the edge of its trigger regions: it lingers after the last region and resumes where it was (`AreaMusicHoldMs` 45 s, `AreaMusicResumeSeconds`); `TraceMusic` logs every music request with its cause
 
 ## Diagnostics and regression protection
 
