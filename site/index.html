@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>U9 Revival</title>
 <meta name="description" content="A drop-in mod for Ultima IX: Ascension: Direct3D 11 renderer, widescreen, new lighting and water, 60 fps and fixes for old engine bugs. Game files are not modified.">
-<meta property="og:title" content="U9 Revival — Ultima IX: Ascension on modern PCs">
-<meta property="og:description" content="Direct3D 11 renderer, widescreen, new lighting and water, a steady 60 fps and engine fixes for the Steam and GOG releases. No game file is modified.">
+<meta property="og:title" content="U9 Revival, a mod for Ultima IX: Ascension">
+<meta property="og:description" content="Direct3D 11 renderer, widescreen, new lighting and water, 60 fps and engine fixes for the Steam and GOG releases. No game file is modified.">
 <meta property="og:image" content="img/hero.jpg">
 <link rel="icon" href="img/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,7 +20,7 @@
   <div class="in">
     <a class="logo" href="#top" aria-label="U9 Revival"><img src="img/title.png" alt="U9 Revival" width="1220" height="220"></a>
     <nav>
-      <a href="#idea">The idea</a>
+      <a href="#about">About</a>
       <a href="#visuals">Visuals</a>
       <a href="#play">Gameplay</a>
       <a href="#fixes">Fixes</a>
@@ -36,7 +36,7 @@
   <img src="img/hero.jpg" alt="The Avatar on the shore at dusk under pink clouds, a lighthouse and a wooden pier beside the calm sea" width="2000" height="945">
   <div class="copy">
     <img class="title" src="img/title.png" alt="U9 Revival" width="1220" height="220">
-    <p class="tag">A new renderer for Ultima IX: Ascension (Steam and GOG): widescreen, 60 fps, better lighting and water, and fixes for old bugs. The game itself stays the same. <span class="badge">Beta 0.8.3</span></p>
+    <p class="tag">A new renderer for Ultima IX: Ascension (Steam and GOG): widescreen, 60 fps, new lighting and water effects, and fixes for old bugs. <span class="badge">Beta 0.8.3</span></p>
     <div class="buttons">
       <a class="btn gold" href="https://github.com/Fabiano-Gelain/U9Revival/releases">Download beta 0.8.3</a>
       <a class="btn" href="https://github.com/Fabiano-Gelain/U9Revival">Source on GitHub</a>
@@ -46,9 +46,9 @@
 
 <main>
 
-<section id="idea">
+<section id="about">
   <h2>What this is</h2>
-  <p class="lead">On a modern PC, Ultima IX runs through a Glide wrapper at 4:3, stutters, and still has bugs from 1999. U9 Revival replaces that wrapper and fixes what it can. It is still the same game.</p>
+  <p class="lead">On a modern PC, Ultima IX runs through a Glide wrapper at 4:3, stutters, and still has bugs from 1999. U9 Revival replaces that wrapper and fixes the bugs I could track down.</p>
   <div class="principles">
     <div>
       <h3>No game files are changed</h3>
@@ -63,16 +63,16 @@
       <p>The engine still decides which world cells exist and when they load. U9 Revival only keeps recently seen cells around a bit longer and spreads unloading over several frames. The streaming itself is left alone, so the world behaves the way it always did.</p>
     </div>
   </div>
-  <div class="note"><b>Why is the draw distance capped at 8000?</b> That's the game's own maximum. Past it, the engine has to stream and simulate more world than it was built for, and at 20000 characters outside the loaded area crashed the game. So it stops at 8000, with full detail and no pop-in.</div>
+  <div class="note"><b>Why is the draw distance capped at 8000?</b> That's the game's own maximum. I tried 20000: the engine then has to simulate more of the world than it was built for, and characters outside the loaded area crashed the game.</div>
   <p>Engine routines rewritten for speed were tested against the original code and give the same results. Each patch also checks the original bytes of the 1.19 <code>u9.exe</code> and turns itself off on any other build.</p>
 </section>
 
 <section id="visuals">
-  <h2>What it looks like now</h2>
-  <p class="lead">All screenshots come from the current beta at 2560x1440, taken in-game with U9 Revival's capture key. The HUD and art are from the original game.</p>
+  <h2>Visuals</h2>
+  <p class="lead">Screenshots are from the current beta at 2560x1440, taken in the game with the mod's screenshot key.</p>
 
   <div class="feature">
-    <figure><img src="img/moongate.jpg" alt="A purple moongate glowing on a riverbank at dusk, swans on the water and the Avatar on a wooden jetty" loading="lazy" width="1600" height="756"><figcaption>A moongate at dusk: its light on the riverbank, sunlit haze in the distance.</figcaption></figure>
+    <figure><img src="img/moongate.jpg" alt="A purple moongate glowing on a riverbank at dusk, swans on the water and the Avatar on a wooden jetty" loading="lazy" width="1600" height="756"><figcaption>A moongate at dusk lighting the riverbank.</figcaption></figure>
     <div>
       <h3>Lighting and atmosphere</h3>
       <ul class="list">
@@ -85,19 +85,19 @@
   </div>
 
   <div class="feature flip">
-    <figure><img src="img/swim.jpg" alt="The Avatar swimming in a clear town pond, the bed visible through the water, a swan nearby" loading="lazy" width="1600" height="756"><figcaption>Swimming in a town pond: the wake, and the bed seen through clear water.</figcaption></figure>
+    <figure><img src="img/swim.jpg" alt="The Avatar swimming in a clear town pond, the bed visible through the water, a swan nearby" loading="lazy" width="1600" height="756"><figcaption>Swimming in a town pond.</figcaption></figure>
     <div>
       <h3>Water</h3>
       <ul class="list">
         <li><b>Clear water</b> <span>You see the bottom, with refraction, reflections and sun glints.</span></li>
-        <li><b>Live waves</b> <span>Ripples and wakes around swimmers and waders, raindrops, rougher water in storms.</span></li>
+        <li><b>Waves</b> <span>Ripples and wakes around swimmers and waders, raindrops, rougher water in storms.</span></li>
         <li><b>Under water</b> <span>Light fades with depth, caustics on the bottom, the sky visible through the surface, bubbles.</span></li>
       </ul>
     </div>
   </div>
 
   <div class="feature">
-    <figure><img src="img/spellbook.jpg" alt="The spellbook open over a castle hall, which stays live and softly out of focus behind it" loading="lazy" width="1600" height="1141"><figcaption>The spellbook over the live castle hall, softly out of focus.</figcaption></figure>
+    <figure><img src="img/spellbook.jpg" alt="The spellbook open over a castle hall, which stays live and softly out of focus behind it" loading="lazy" width="1600" height="1141"><figcaption>The spellbook open in a castle hall.</figcaption></figure>
     <div>
       <h3>Image and world</h3>
       <ul class="list">
@@ -111,7 +111,7 @@
     </div>
   </div>
 
-  <h3>One place, three times of day</h3>
+  <h3>The same place at different times</h3>
   <div class="gallery three">
     <figure><img src="img/time-night.jpg" alt="A riverside house and a stone bridge at night under a starry sky" loading="lazy" width="1600" height="756"><figcaption>Night.</figcaption></figure>
     <figure><img src="img/time-dusk.jpg" alt="The same riverside house at dusk, the low sun behind a tree" loading="lazy" width="1600" height="756"><figcaption>Dusk.</figcaption></figure>
@@ -122,7 +122,7 @@
   <div class="gallery">
     <figure><img src="img/ship.jpg" alt="The Avatar on a beach at dusk in front of a ship with a white sail" loading="lazy" width="1600" height="756"><figcaption>A ship at the pier at dusk.</figcaption></figure>
     <figure><img src="img/torch.jpg" alt="The Avatar on a beach at night holding a burning flame that lights the sand around" loading="lazy" width="1600" height="756"><figcaption>Firelight on the sand at night.</figcaption></figure>
-    <figure><img src="img/underwater.jpg" alt="The Avatar swimming under water in blue light, the sea bed fading into the distance" loading="lazy" width="1600" height="756"><figcaption>Under water: light absorbed with depth.</figcaption></figure>
+    <figure><img src="img/underwater.jpg" alt="The Avatar swimming under water in blue light, the sea bed fading into the distance" loading="lazy" width="1600" height="756"><figcaption>Under water.</figcaption></figure>
     <figure><img src="img/pier.jpg" alt="The Avatar on white sand beside clear sea water and a wooden pier with a sailing ship" loading="lazy" width="1600" height="756"><figcaption>Clear water over the sand.</figcaption></figure>
     <figure><img src="img/castle.jpg" alt="The Avatar in a stone castle hall with candles, benches and a large wooden door" loading="lazy" width="1600" height="756"><figcaption>A castle hall.</figcaption></figure>
     <figure><img src="img/swamp.jpg" alt="A stone house in a misty swamp with green light and fog" loading="lazy" width="1600" height="756"><figcaption>Fog in the swamp.</figcaption></figure>
@@ -132,12 +132,11 @@
     <figure><img src="img/pass.jpg" alt="The Avatar in a narrow mountain pass under a blue sky with clouds" loading="lazy" width="1600" height="756"><figcaption>A mountain pass.</figcaption></figure>
     <figure><img src="img/map.jpg" alt="The map of Britannia open over the live world" loading="lazy" width="1600" height="1141"><figcaption>The map of Britannia over the live world.</figcaption></figure>
   </div>
-  <div class="note"><b>Side-by-side comparisons are coming.</b> Before/after pairs from the same place and time of day (the original Glide look against U9 Revival) are being captured from fixed saves for every effect and fix.</div>
+  <div class="note">Before/after comparisons with the original Glide renderer, taken at the same place and time of day, aren't ready yet.</div>
 </section>
 
 <section id="play">
-  <h2>Smoother to play</h2>
-  <p class="lead">Same game, same rules. It just runs and responds better on current hardware.</p>
+  <h2>Performance and controls</h2>
   <div class="cols">
     <ul class="list">
       <li><b>60 fps</b> <span>At the maximum draw distance, 99% of frames under 16.8 ms in the test town. Geometry, water and textures moved to the GPU; slow engine code rewritten.</span></li>
@@ -155,7 +154,7 @@
 </section>
 
 <section id="fixes">
-  <h2>Fixes for the game itself</h2>
+  <h2>Game fixes</h2>
   <p class="lead">Old bugs in the 1.19 release, fixed in memory. All on by default.</p>
   <div class="cols">
     <div>
@@ -187,7 +186,7 @@
 
 <section id="launcher">
   <h2>The launcher</h2>
-  <p class="lead">All the options in one place, styled after the old Ultima leather. It sets up the game for you (Glide selected, the large-address-aware copy) and stays open so Steam still counts play time.</p>
+  <p class="lead">Display options, a switch for each effect, and key bindings. It also selects Glide in the game's options, starts the large-address-aware copy of <code>u9.exe</code>, and stays open so Steam counts play time.</p>
   <div class="seg" role="tablist">
     <button role="tab" aria-selected="true" data-shot="0">Display</button>
     <button role="tab" aria-selected="false" data-shot="1">Effects</button>
@@ -206,17 +205,17 @@
   <ol class="steps">
     <li>Download <code>U9Revival-0.8.3-beta.zip</code> from the <a href="https://github.com/Fabiano-Gelain/U9Revival/releases">releases page</a>.</li>
     <li>Extract the whole zip into the game folder, next to <code>u9.exe</code> (Steam: <code>Steam\steamapps\common\Ultima IX</code>). Nothing in it replaces a game file.</li>
-    <li>Start <code>U9Revival.exe</code>. On its first start it installs the renderer and keeps the game's own <code>glide2x.dll</code> (nGlide) as <code>glide2x_nglide.dll</code>, the way back. The footer then says <i>Installation OK</i>.</li>
+    <li>Start <code>U9Revival.exe</code>. On its first start it installs the renderer and keeps the game's own <code>glide2x.dll</code> (nGlide) as <code>glide2x_nglide.dll</code>. The footer should then say <i>Installation OK</i>.</li>
     <li>Always start the game through the launcher; started directly, <code>u9.exe</code> can crash when a movie plays after a long session. On Steam, set it as the launch option so play time is counted: Library &gt; Ultima IX &gt; Properties &gt; Launch Options, <code>"C:\Program Files (x86)\Steam\steamapps\common\Ultima IX\U9Revival.exe" %command%</code> (adjust the path to your game folder).</li>
   </ol>
   <p><b>Update:</b> extract the new zip over the old files and start <code>U9Revival.exe</code>; it installs the newer renderer and keeps your settings.</p>
   <p><b>Uninstall:</b> delete the U9 Revival files (<code>glide2x.dll</code>, <code>GFSDK_SSAO_D3D11.win32.dll</code>, <code>U9Revival.exe</code>, <code>U9Revival_README.md</code>, <code>u9revival_boot.dll</code>, <code>u9_laa.exe</code>, <code>u9revival.ini</code>, the <code>licenses</code> and <code>u9revival</code> folders) and rename <code>glide2x_nglide.dll</code> back to <code>glide2x.dll</code>. If it was lost, the game's file check brings nGlide back (Steam: Properties &gt; Installed Files &gt; Verify; GOG Galaxy: Verify / Repair).</p>
   <p><code>U9Revival_README.md</code> in the zip has every setting and the troubleshooting steps.</p>
-  <div class="note"><b>Beta.</b> Ultrawide screens are untested, menus, HUD and movies keep their 4:3 layout (centered), and a long soak session is still to come. Please report problems with the launcher's <i>Problem report</i> button on the <a href="https://github.com/Fabiano-Gelain/U9Revival/issues">issue tracker</a>.</div>
+  <div class="note"><b>Beta.</b> Ultrawide screens are untested, menus, HUD and movies keep their 4:3 layout (centered), and I haven't tested memory use over long sessions yet. Please report problems with the launcher's <i>Problem report</i> button on the <a href="https://github.com/Fabiano-Gelain/U9Revival/issues">issue tracker</a>.</div>
 </section>
 
 <section id="next">
-  <h2>What comes next</h2>
+  <h2>To do</h2>
   <div class="cols">
     <div>
       <h3>Planned</h3>
@@ -246,7 +245,7 @@
 
 <section id="credits">
   <h2>Credits</h2>
-  <p class="lead">U9 Revival uses work from these people and projects. Thanks to all of them.</p>
+  <p class="lead">Projects, libraries and papers used in U9 Revival.</p>
   <div class="credits">
     <div><b>Ultima IX: Ascension</b><span>Origin Systems, 1999. Ultima is a trademark of Electronic Arts.</span></div>
     <div><b>Community patch 1.19h</b><span>The <a href="http://www.forgottenworld.de">Forgotten World</a> team. Shipped unchanged with its original readme.</span></div>

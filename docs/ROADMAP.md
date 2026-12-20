@@ -1,12 +1,12 @@
 # Roadmap
 
-What the current version of U9 Revival contains, by area. Each line is done and ships (default on unless
-noted); INI keys in `u9revival.ini`, details and measurements in `RE_NOTES.md`. What is still to do is
-at the end ("Not done yet").
+What is in the current version, by area, with the remaining work at the end ("Not done yet"). Finished
+items are on by default unless noted. The names in backticks are keys in `u9revival.ini`; measurements and
+details are in `RE_NOTES.md`.
 
-History is archived: milestones M0-M12 with every refuted attempt in `docs/archive/ROADMAP_2026-11-17.md`;
-M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw distance in
-`docs/archive/DRAW_DISTANCE.md`.
+Older versions of this file are in `docs/archive/`: `ROADMAP_2026-11-17.md` (M0-M12, including the attempts
+that failed) and `ROADMAP_2026-12-01.md` (M13-M22). The 20000 draw distance work, which I put aside, is in
+`DRAW_DISTANCE.md` there.
 
 ## Installation and launcher
 
@@ -64,7 +64,7 @@ M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw
 - [x] Cell unloads spread over frames (`CellUnloadBudget`) and recently seen cells kept 20 s (`CellKeepSeconds`): dialog camera cuts no longer reload the same cells (frames > 50 ms 17 -> 1 in a church dialog)
 - [x] Interiors: the room the Avatar is in stays drawn while the camera sits in a doorway (`InteriorFollowsAvatar`)
 
-## Performance (exact engine replacements)
+## Performance (engine routines replaced, same results)
 
 - [x] GPU-resident geometry (`GpuMeshes`) and texture arrays; `MeshFastPath` (bit-exact replacement of 0x5624e0), fast `__ftol`, texture lookup from the MRU end
 - [x] `CollisionShortcut` (+ exact narrow-phase duplicate index), `LightingBudget`, `SoundPumpMs`, `ResourceSpinUs`, GPU LFB read for the journal capture; steady 60 fps at the game maximum (p99 16.8 ms)
@@ -74,7 +74,7 @@ M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw
 - [x] Precise timestep (`PreciseTimestep`), smooth mouse look (`SmoothMouseLook`), diagonal movement (`DiagonalMovement`)
 - [x] Hotkeys only on keys the game does not use (Shift+Insert, Shift+Scroll Lock, Shift+Pause by default)
 
-## Game fixes (always on)
+## Game fixes
 
 - [x] Community patch 1.19h by the Forgotten World team: its 5 data files read in place of the 1.19F originals by `u9revival_boot.dll` (only when the installed file is the unmodified original), credited in the README
 - [x] NPCs moved by their schedule land on the floor instead of counters and tables (`NpcPlacementFix`)
@@ -82,14 +82,14 @@ M13-M22 as worked in `docs/archive/ROADMAP_2026-12-01.md`; the parked 20000 draw
 - [x] Saved games compatible with the unmodified game in both directions
 - [x] Area music no longer stops at once and restarts from the beginning at the edge of its trigger regions: it lingers after the last region and resumes where it was (`AreaMusicHoldMs` 45 s, `AreaMusicResumeSeconds`); `TraceMusic` logs every music request with its cause
 
-## Diagnostics and regression protection
+## Diagnostics and checks
 
 - [x] Log, crash minidumps, memory snapshot key, memory and D3D resource accounting, guard hit counters, actor consistency check
 - [x] `tools/check.ps1` (build, shader check, static checks, deploy) and `tools/logcheck.py`; hook integrity checks (a different u9.exe build disables the patch); verify modes for the exact replacements (`VerifyCollision`, `VerifyMeshPath`); `docs/RELEASE_CHECKLIST.md`
 - [x] Trace tools: `TraceFrames` (per-frame CSV, stack samples, `TraceStartup`), `TraceActorHeight` / `CollisionDebugKey` / `CollisionDebugRise` (NPC placement and the engine's collision log), `TraceSpaces` (portal visibility), `TraceFileOpens` (boot DLL), frame dumps, sky sweep
 - [x] Frame interpolation infrastructure (not active yet): frame recorder replayed at an interpolated camera with movers lerped per vertex, verified identical to the engine frame (`InterpProbe`, `InterpVerify`, `InterpShow`)
 
-In the code but off by default (user decision 2026-11-16, the release look): scene sun shadows (cascades, tree canopy), terrain heightmap shadows, per-pixel point lights and their cube shadows, interior shadow mark.
+In the code but off by default (decided 2026-11-16, I preferred the look without them): scene sun shadows (cascades, tree canopy), terrain heightmap shadows, per-pixel point lights and their cube shadows, interior shadow mark.
 
 ## Not done yet
 
@@ -100,10 +100,10 @@ High framerate, part 2 (the recorder, camera and mover interpolation above are i
 - [ ] Deferred water target comparison in InterpVerify; water waves and screen-space effects moving on their own
 
 Stability and memory
-- [ ] Long soak session (1-2 h of normal play, lightweight logging): no crash, no growth in memory or frame time (user: run once at the end of the project)
+- [ ] Long soak session (1-2 h of normal play, lightweight logging): no crash, no growth in memory or frame time (to run once at the end of the project)
 - [ ] Reduce what the memory measurement points to: fixed-size pools allocated at start, staging released, LRU caps on the geometry pool and texture arrays
 - [ ] Offline image tests (blocked: most drawing no longer goes through Glide calls, so a Glide-stream replay would not reproduce a frame; needs another design, e.g. RenderDoc captures of fixed places compared by image)
 
 Mod page
-- [x] GitHub Pages site in the launcher's look (`site/`, deployed by `.github/workflows/pages.yml`): idea, visuals, gameplay, fixes, launcher, install, roadmap, credits; beta 0.8
+- [x] GitHub Pages site styled like the launcher (`site/`, deployed by `.github/workflows/pages.yml`): about, visuals, gameplay, fixes, launcher, install, roadmap, credits; beta 0.8
 - [ ] Site screenshots taken for the page (water, under water, GI, light shafts, widescreen UI) and a before/after comparison for every effect and fix (same place and time, stock nGlide vs U9 Revival) and the launcher (old vs new), at fixed saves

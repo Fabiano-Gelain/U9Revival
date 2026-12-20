@@ -1,212 +1,173 @@
 <p align="center"><img src="site/img/title.png" alt="U9 Revival" width="420"></p>
 
-<p align="center"><b>Ultima IX: Ascension, preserved and gently restored.</b><br>
-A modern renderer, widescreen and a steady 60 fps for the Steam and GOG releases, with the game left
-exactly as it was made.</p>
+U9 Revival is a mod for Ultima IX: Ascension (the Steam and GOG releases). It replaces the Glide
+wrapper the game ships with by a Direct3D 11 renderer, adds widescreen, and fixes a number of engine
+bugs. It's in beta; the current version is 0.8.3.
 
-<p align="center">
-<a href="https://github.com/Fabiano-Gelain/U9Revival/releases"><b>Download beta 0.8.3</b></a> ·
-<a href="https://fabiano-gelain.github.io/U9Revival/">Website and screenshots</a> ·
-<a href="https://github.com/Fabiano-Gelain/U9Revival/issues">Report a problem</a>
-</p>
+[Download](https://github.com/Fabiano-Gelain/U9Revival/releases) ·
+[Website and screenshots](https://fabiano-gelain.github.io/U9Revival/) ·
+[Report a problem](https://github.com/Fabiano-Gelain/U9Revival/issues)
 
 ![The Avatar on a beach at sunset beside a ship at the pier](site/img/hero.jpg)
 
-## Preserve first, improve with care
+## How it works
 
-Ultima IX has a world worth seeing again, but on a modern PC it runs through a Glide wrapper at 4:3,
-stutters, and carries bugs it shipped with in 1999. U9 Revival is a drop-in layer that fixes that
-without turning it into a different game.
+On a current PC the game runs through nGlide at 4:3, stutters, and still has the bugs of the 1.19
+release. U9 Revival is a replacement `glide2x.dll` plus a launcher. Engine patches are applied in
+memory, so no game file is modified, and removing the mod's files gives you the original game back.
+Saves work in both directions.
 
-- **Nothing on disk changes.** U9 Revival is a replacement `glide2x.dll` and a launcher. No game file is
-  modified or distributed; patches are applied in memory. Remove the files and the original game is
-  back. Saved games work in both directions.
-- **The game's look, not a new one.** The original textures stay crisp, the art direction and the baked
-  lighting stay. Effects add what the 1999 hardware could not draw (light that bounces, water you can
-  see into, shadows under characters), and every one of them can be switched off.
-- **The engine's world, untouched.** The engine still decides which world cells exist and when they
-  load. U9 Revival only keeps recently seen cells a little longer and spreads unloads over several
-  frames. Changes that would alter the fundamental cell streaming were left out on purpose, so the
-  world behaves as it always has.
+The textures, art and baked lighting are the original ones. The added effects can each be turned off.
 
-**Why the draw distance stops at 8000.** That is the game's own maximum. Beyond it the engine streams
-and simulates a world it was never built for: at 20000, characters outside the loaded world crashed the
-game. U9 Revival goes as far as the engine was designed to go, with full detail and no popping.
+Every patch checks the original bytes of the 1.19 `u9.exe` first and disables itself if they don't
+match. Engine routines that were rewritten for speed were compared with the original code and give the
+same results.
 
-Every replacement of an engine routine is exact: it was checked against the original code, result for
-result, before it shipped. Every engine patch first verifies the original bytes of the 1.19 `u9.exe`
-and switches itself off on any other build.
+The draw distance goes up to 8000, which is the game's own maximum. I tried 20000: the engine then has
+to simulate far more of the world than it was built for, and characters outside the loaded area crashed
+the game. Which map cells exist and when they load is still up to the engine. The mod only keeps
+recently seen cells loaded a bit longer and spreads unloading over several frames.
 
-## What it looks like now
+## Features
 
 | | |
 |---|---|
 | ![A moongate glowing at dusk on a riverbank](site/img/moongate.jpg) | ![The Avatar swimming in a clear town pond](site/img/swim.jpg) |
 | ![The spellbook open over the live castle hall](site/img/spellbook.jpg) | ![A riverside house at sunset](site/img/time-sunset.jpg) |
 
-More on the [website](https://fabiano-gelain.github.io/U9Revival/#visuals).
+### Lighting
 
-**Lighting and atmosphere**
-- Ambient occlusion: Intel XeGTAO by default, NVIDIA HBAO+ or a built-in GTAO.
-- Global illumination: one bounce of light, sky light, and light from spells and flames, in screen space.
-- Character sun shadows: soft, contact-hardening shadows at the real sun size instead of the round blob
-  (the blob stays at night and under water).
-- Height fog that hides the edge of the world, sunlit distance haze, light shafts, bloom.
+- Ambient occlusion: XeGTAO by default, with HBAO+ and a built-in GTAO as alternatives.
+- Screen-space global illumination (one bounce), including light from the sky, spells and flames.
+- Sun shadows for characters, sharper near the feet and softer further away. The original round blob is
+  still used at night and under water.
+- Height fog that hides the edge of the world, distance haze, light shafts and bloom.
 
-**Water**
-- A surface you can see into: the bed through the water with depth absorption and refraction, Fresnel,
-  mirror and screen-space reflections, sun glints.
-- Waves that react: a wave simulation around the camera with ripples and wakes where characters wade or
-  swim, raindrops and rougher water in storms.
-- Under water: light absorbed with depth, caustics and light from the rippled surface, the sky window
-  seen from below, bubbles, and characters no longer turned black by the engine.
+### Water
 
-**Image and world**
-- Native resolution, borderless fullscreen, Hor+ widescreen (the view widens, the original vertical
-  field of view stays).
-- Anti-aliasing: MSAA up to 8x, temporal AA with sharpening, supersampling, or a lower 3D resolution
-  scaled up with the HUD kept sharp.
-- Sharp textures: the crisp pixels of the original art without shimmering in the distance; smooth or
-  original filtering if preferred.
-- The engine's full draw distance (8000) with full detail (no LOD switches); objects fade in instead of
-  popping up.
-- Books and the map over the live world instead of a frozen picture, with an even depth-of-field blur; the belt
-  stays sharp, so spells can still be dragged onto it.
-- Fire, spells and water texture animations at their intended 15 fps instead of 12.5.
+- You can see the bottom through the water, with refraction, reflections and sun glints.
+- Waves are simulated around the camera. Characters leave ripples and wakes, rain makes rings, and
+  storms make the water rougher.
+- Under water: light fades with depth, caustics, bubbles, and the sky seen through the surface.
 
-## Smoother to play
+### Image
 
-- **A steady 60 fps** at the maximum draw distance (99 % of frames under 16.8 ms in the test town):
-  geometry, water and textures live on the GPU and slow engine routines are replaced by exact faster
-  versions.
-- **Fewer hitches:** world cells unload over several frames, and cells seen in the last 20 seconds are
-  kept, so dialog camera cuts no longer reload the same area (long frames in a church dialog: 17 down
-  to 1).
-- **Fast start:** a shader cache on disk takes the start to a running world from 18.7 s to 3.7 s after
-  the first launch.
-- **Precise frame timing** and smooth mouse look.
-- **Diagonal movement:** forward and sidestep together, which the original did not allow.
-- **The whole widescreen works:** the cursor, the backpack and other panels across the full width; books
-  close from clicks in the side bars.
-- **Key remapping:** 24 main commands, an extra key per belt slot and conflict checks, in the launcher;
-  the game's own keymaps stay untouched.
-- **Interiors in doorways:** the room the Avatar is in stays drawn while the camera sits in the doorway.
+- Native resolution, borderless fullscreen and widescreen. The view gets wider; the vertical field of
+  view stays the same (Hor+).
+- MSAA up to 8x, TAA with sharpening, or supersampling. On a slow GPU the 3D can also be rendered at a
+  lower resolution while the HUD stays sharp.
+- A "sharp" texture filter that keeps the original pixels crisp without shimmering in the distance.
+  Smooth and original filtering are also available.
+- Full detail at any distance (no LOD switches). Objects fade in instead of popping up.
+- Books and the map open over the live world, blurred, instead of a frozen picture. The belt isn't
+  blurred, so you can still drag spells onto it.
+- Fire, spell and water textures animate at 15 fps as intended; the original ran them at 12.5.
 
-## Fixes for the game itself
+### Performance and controls
 
-Long-standing bugs of the 1.19 release, fixed in memory and on by default.
+- 60 fps at the maximum draw distance. In my test town 99% of frames took less than 16.8 ms.
+- Cells seen in the last 20 seconds stay loaded, so camera cuts in dialogs no longer reload the area. In
+  one church dialog this took the number of long frames from 17 to 1.
+- Compiled shaders are cached on disk. After the first launch, getting into the world takes 3.7 s
+  instead of 18.7 s.
+- Smoother mouse look and more precise frame timing.
+- You can walk forward and sidestep at the same time.
+- The cursor, backpack and other panels work across the full screen width. Clicking the side bars closes
+  books.
+- 24 commands can be remapped in the launcher, plus an extra key for each belt slot. The game's own
+  keymaps aren't changed.
+- The room you're in no longer disappears when the camera is in a doorway.
 
-**Community patch 1.19h** by the Forgotten World team, included unchanged and read in place of the
-original files only where the installed file is the unmodified 1.19F one (a hand-installed 1.19h or
-other data mods are left alone):
+## Game fixes
+
+These are on by default.
+
+The unofficial patch 1.19h by the Forgotten World team is included, unchanged. Its files are read in
+place of the originals only if yours are the unmodified 1.19F ones, so a manually installed 1.19h or
+other data mods are left alone. It fixes:
+
 - The towns' positive music after shrine cleansings (Minoc/Cove, Valoria, Skara Brae).
-- The rune and sigil appear near the top of the shrine instead of floating out of reach.
-- Mariah and Jaana in Moonglow and Yew.
-- The Moonglow Catacombs can be revisited.
-- Dermot keeps his pub and cemetery schedule; Vasagralem appears at the first Yew trial.
+- The rune and sigil floating out of reach at the shrine (needs a new game).
+- Mariah and Jaana in Moonglow and Yew (needs a new game).
+- The Moonglow Catacombs, which can now be revisited.
+- Dermot's pub and cemetery schedule, and Vasagralem missing from the first Yew trial.
 
-The rune/sigil and Mariah/Jaana fixes need a new game.
+Fixed in the engine by U9 Revival:
 
-**Engine fixes**
-- NPC placement: characters moved by their daily schedule land on the floor instead of on counters and
-  tables.
-- Camera shake: the random shake caused by far-away creatures is gone.
-- Spell binding: candles left lit on a binding pentagram no longer restart the ritual each time their
-  area loads, which opened an invisible incantation prompt that took the keyboard (Castle Britannia).
-- Crashes from characters without a world object, when a dropped item settles against an object
-  without collision geometry, and the movie crash after long sessions (the
-  launcher starts a large-address-aware copy of `u9.exe`; the original is untouched).
-- Area music: crossing the gap between two areas with the same tune, or a short fight, no longer
-  stops it and starts it again from the beginning; it keeps playing and picks up where it was.
-- Characters under water are lit instead of turned black; swamp mud stays opaque at every distance.
-- Problem reports: a log, crash minidumps, a lost-device message, and a one-click report zip in the
-  launcher.
+- NPCs following their daily schedule ended up standing on counters and tables.
+- The camera shook at random because of creatures far away.
+- Candles left lit on a binding pentagram restarted the ritual every time the area loaded. That opened
+  an invisible incantation prompt that took over the keyboard (Castle Britannia).
+- Crashes with characters that have no world object, with items dropped against an object without
+  collision, and when a movie plays after a long session. For the last one, the launcher runs a
+  large-address-aware copy of `u9.exe`.
+- Area music stopped and restarted from the beginning when you crossed between two areas with the same
+  tune, or after a short fight.
+- Characters turned black under water.
+- Swamp mud became see-through near the camera.
 
-## The launcher
+## Launcher
 
 ![The launcher's Effects tab](site/img/launcher-effects.png)
 
-Every option in one place: resolution, supersampling, vertical sync, draw distance, anti-aliasing,
-textures and sharpness, every effect on or off, key bindings. Everything else is in the commented
-`u9revival.ini`. It sets up the game correctly (Glide selected, the large-address-aware copy) and stays
-open so Steam counts play time.
+The launcher has the display options, a switch for each effect, and the key bindings. The rest of the
+settings are in `u9revival.ini`, which has comments. It also selects Glide in the game's options, and it
+stays open while you play so Steam counts the time. If something goes wrong, it can pack the log and
+crash dumps into a zip for a bug report.
 
 ## Install
 
-Requires the Steam or GOG release of Ultima IX (1.19), Windows 10 or 11 and a Direct3D 11 GPU. nGlide,
-which ships with both releases, stays installed: U9 Revival keeps it as the way back.
+You need the Steam or GOG release of Ultima IX (1.19), Windows 10 or 11 and a Direct3D 11 GPU. Leave
+nGlide, which comes with both releases, installed.
 
 1. Download `U9Revival-0.8.3-beta.zip` from the [releases page](https://github.com/Fabiano-Gelain/U9Revival/releases).
 2. Extract the whole zip into the game folder, next to `u9.exe` (Steam:
-   `Steam\steamapps\common\Ultima IX`; GOG: the folder you installed to). Nothing in it replaces a game
-   file: the renderer and the default settings wait inside the `u9revival` folder.
-3. Start `U9Revival.exe`. On its first start it installs the renderer: the game's own `glide2x.dll`
-   (nGlide) is kept as `glide2x_nglide.dll` and `u9revival\glide2x.dll` takes its place. The footer
-   then says "Installation OK". Pick the options and press Play.
-4. Always start the game through the launcher; started directly, `u9.exe` can crash when a movie plays
-   after a long session. Steam: Library > Ultima IX > Properties > Launch Options:
+   `Steam\steamapps\common\Ultima IX`; GOG: the folder you installed to). It doesn't overwrite any game
+   file.
+3. Start `U9Revival.exe`. The first time, it renames the game's `glide2x.dll` (nGlide) to
+   `glide2x_nglide.dll` and puts its own in place. The footer should then say "Installation OK". Choose
+   your options and press Play.
+4. Always start the game through the launcher. If you run `u9.exe` directly, it can crash when a movie
+   plays after a long session. To have Steam count play time, go to Library > Ultima IX > Properties >
+   Launch Options and enter
    `"C:\Program Files (x86)\Steam\steamapps\common\Ultima IX\U9Revival.exe" %command%` (adjust the path
-   to your game folder), so play time is counted.
+   to your game folder).
 
-**Update:** extract the new zip over the old files and start `U9Revival.exe`; it installs the newer
-renderer and keeps your settings.
+To update, extract the new zip over the old files and start `U9Revival.exe`. Your settings are kept.
 
-**Uninstall:** delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`,
-`U9Revival_README.md`, `u9revival_boot.dll`, `u9_laa.exe`, `u9revival.ini`, the `licenses` and
-`u9revival` folders, and rename `glide2x_nglide.dll` back to `glide2x.dll`. If `glide2x_nglide.dll` was
-lost, the game's file check brings nGlide back (Steam: Properties > Installed Files > Verify; GOG
-Galaxy: Manage installation > Verify / Repair).
+To uninstall, delete `glide2x.dll`, `GFSDK_SSAO_D3D11.win32.dll`, `U9Revival.exe`,
+`U9Revival_README.md`, `u9revival_boot.dll`, `u9_laa.exe`, `u9revival.ini` and the `licenses` and
+`u9revival` folders, then rename `glide2x_nglide.dll` back to `glide2x.dll`. If you no longer have
+`glide2x_nglide.dll`, verify the game files to get nGlide back (Steam: Properties > Installed Files >
+Verify; GOG Galaxy: Manage installation > Verify / Repair).
 
-Every setting and the troubleshooting steps are in the release's `U9Revival_README.md`
-([dist/README.md](dist/README.md)).
+Hotkeys, the main settings and troubleshooting are covered in [dist/README.md](dist/README.md), which
+is also in the zip as `U9Revival_README.md`.
 
-## Beta 0.8.3: known limitations
+## Known limitations (beta 0.8.3)
 
-- **60 fps.** The game simulates at 60 Hz; displaying more frames needs frame interpolation, which is in
-  progress.
-- **Menus, HUD and movies keep their 4:3 layout** (centered; movies letterboxed). Ultrawide screens are
-  untested.
-- **Only the Steam/GOG 1.19 `u9.exe`.** Every engine patch checks the original bytes and switches itself
-  off on any other build.
-- **Scene sun shadows are off.** Only characters cast real shadows; buildings and trees keep the game's
-  baked lighting.
-- **No controller support yet.**
-- A 1-2 hour soak test for memory growth over long sessions is still to come.
+- Limited to 60 fps. The game simulates at 60 Hz, so going higher needs frame interpolation, which I'm
+  still working on.
+- Menus, HUD and movies keep their 4:3 layout, centered. I haven't tested ultrawide screens.
+- Only the Steam/GOG 1.19 `u9.exe` is supported.
+- Only characters cast real sun shadows. Buildings and trees use the game's baked lighting.
+- No controller support.
+- I haven't done a 1-2 hour session to check for memory growth yet.
 
-## What comes next
+## To do
 
-- Above 60 fps: frames in between interpolated (camera and moving characters are already interpolated
-  and verified identical to the engine frame).
-- Smooth flipbook animations: fire, spells and water interpolated between their texture frames.
-- Before/after comparisons for every effect and fix.
-- A long soak test, leaner memory (fixed-size pools, caps on the GPU caches), automated image tests.
-- In the code but off for now: sun shadows for the whole scene, per-pixel point lights.
-- Not planned: a larger world view than the engine's, or changes to game content beyond the community
-  patch.
+- More than 60 fps. Interpolating the camera and moving characters works, but isn't enabled yet.
+- Interpolate the texture animations (fire, spells, water).
+- Before/after screenshots for the effects and fixes.
+- The long session test, lower memory use, and automated image tests.
+- Sun shadows for the whole scene and per-pixel point lights. Both are in the code but turned off,
+  because the results aren't good enough.
 
-## Credits
+I don't plan to go past the engine's draw distance, or to change game content beyond the community patch.
 
-- **Ultima IX: Ascension:** Origin Systems, 1999.
-- **Community patch 1.19h:** the [Forgotten World](http://www.forgottenworld.de) team, shipped unchanged
-  with its original readme.
-- **XeGTAO:** Intel (Filip Strugar), MIT license; the default ambient occlusion.
-- **HBAO+:** NVIDIA GameWorks; the alternative ambient occlusion.
-- **Visibility bitmask GI:** after "Screen Space Indirect Lighting with Visibility Bitmask" by
-  O. Therrien, Y. Levesque and G. Gilet, with Blender EEVEE's cosine weighting.
-- **Contact-hardening shadows:** percentage-closer soft shadows, after R. Fernando (NVIDIA).
-- **Bloom:** after J. Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare".
-- **Water waves:** spectral waves after J. Tessendorf, "Simulating Ocean Water".
-- **MinHook:** Tsuda Kageyu, BSD 2-clause license. **Dear ImGui:** Omar Cornut, MIT license.
-- **nGlide:** Zeus Software; shipped with the Steam and GOG releases, not part of this project.
+## Building
 
-Licenses are in the package's `licenses` folder.
-
-Ultima and Ultima IX: Ascension are trademarks of Electronic Arts. U9 Revival is a fan project, not
-affiliated with or endorsed by Electronic Arts. No game files are distributed.
-
-## Build
-
-Requires Visual Studio 2022 (or Build Tools) with the C++ workload. The target is 32-bit (Win32).
+You need Visual Studio 2022 (or the Build Tools) with the C++ workload. The target is 32-bit (Win32).
 
 ```
 cmake --preset x86
@@ -217,7 +178,32 @@ powershell -File tools\deploy.ps1 -Restore  # restore the original DLL
 powershell -File tools\package.ps1          # release folder and U9Revival-<version>.zip in build\package
 ```
 
-Layout: `src/glide2x` is the renderer and the engine patches (`glide2x.dll`), `src/launcher` the
-launcher, `src/boot` the boot DLL (community patch redirect), `src/core` logging, settings, hooking and
-the version (`version.h`), `site` the website (GitHub Pages), `tools` build and analysis scripts, `docs`
-the roadmap and reverse-engineering notes.
+| Folder | Contents |
+|---|---|
+| `src/glide2x` | Renderer and engine patches (`glide2x.dll`) |
+| `src/launcher` | Launcher |
+| `src/boot` | Boot DLL that redirects the community patch files |
+| `src/core` | Logging, settings, hooking, version number (`version.h`) |
+| `site` | Website (GitHub Pages) |
+| `tools` | Build and analysis scripts |
+| `docs` | Roadmap and reverse engineering notes |
+
+## Credits
+
+- Ultima IX: Ascension: Origin Systems, 1999.
+- Patch 1.19h: the [Forgotten World](http://www.forgottenworld.de) team. Shipped with its original readme.
+- XeGTAO: Intel (Filip Strugar), MIT license.
+- HBAO+: NVIDIA GameWorks.
+- Global illumination: based on "Screen Space Indirect Lighting with Visibility Bitmask" by O. Therrien,
+  Y. Levesque and G. Gilet, with the cosine weighting from Blender's EEVEE.
+- Soft shadows: percentage-closer soft shadows, R. Fernando (NVIDIA).
+- Bloom: J. Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare".
+- Waves: J. Tessendorf, "Simulating Ocean Water".
+- MinHook: Tsuda Kageyu, BSD 2-clause license.
+- Dear ImGui: Omar Cornut, MIT license.
+- nGlide: Zeus Software. It comes with the Steam and GOG releases and isn't part of this project.
+
+The license texts are in the `licenses` folder of the zip.
+
+Ultima and Ultima IX: Ascension are trademarks of Electronic Arts. This is a fan project, not affiliated
+with or endorsed by Electronic Arts, and it doesn't distribute any game files.

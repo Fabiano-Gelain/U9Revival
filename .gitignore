@@ -6,3 +6,7 @@ re/exports/
 *.rdc
 __pycache__/
 re/bench/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.mcp.json
